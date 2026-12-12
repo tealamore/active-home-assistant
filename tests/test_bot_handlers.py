@@ -1,7 +1,8 @@
 """The Telegram handlers, driven with fake updates against the real test database."""
 from zoneinfo import ZoneInfo
 
-from assistant import bot, scheduler
+from assistant import bot, commands, scheduler
+from assistant.commands import laundry, start, sync, timer
 from tests.fakes import FakePool, make_context, make_update, replies
 
 CHI = ZoneInfo("America/Chicago")
@@ -13,7 +14,7 @@ def ctx(conn, **extra):
 
 async def test_start_replies():
     u = make_update()
-    await bot.cmd_start(u, make_context({}))
+    await start.cmd_start(u, make_context({}))
     assert "connected" in replies(u)[0]
 
 
@@ -21,20 +22,20 @@ async def test_timer_command_with_and_without_args(conn):
     c = ctx(conn)
     u = make_update()
     c.args = ["10m", "tea"]
-    await bot.cmd_timer(u, c)
+    await timer.cmd_timer(u, c)
     assert replies(u)[0].startswith("Timer set: tea, in 10m")
 
     u = make_update()
     c.args = []
-    await bot.cmd_timer(u, c)
-    assert replies(u) == [bot.TIMER_PROMPT] and c.chat_data["awaiting"] == "timer"
+    await timer.cmd_timer(u, c)
+    assert replies(u) == [timer.TIMER_PROMPT] and c.chat_data["awaiting"] == "timer"
 
 
 async def test_timers_and_cancel_callback(conn):
     c = ctx(conn)
     eid = await scheduler.schedule(conn, "timer", __import__("datetime").datetime.now(CHI), {"label": "x"})
     u = make_update()
-    await bot.cmd_timers(u, c)
+    await timer.cmd_timers(u, c)
     assert "x" in replies(u)[0]
     u = make_update(data=f"tcancel:{eid}")
     await bot.on_callback(u, c)
@@ -55,12 +56,12 @@ async def test_sync_command_uses_service():
         return "Synced 3 tasks from Asana."
 
     u = make_update()
-    await bot.cmd_sync(u, make_context({"sync_now": sync_now}))
+    await sync.cmd_sync(u, make_context({"sync_now": sync_now}))
     assert replies(u) == ["Synced 3 tasks from Asana."]
 
 
 async def test_text_routing(conn):
-    app = bot.build_app("123:abc", 42, bot.core_commands(), {"pool": FakePool(conn), "tz": CHI})
+    app = bot.build_app("123:abc", 42, commands.all_commands(), {"pool": FakePool(conn), "tz": CHI})
     on_text = [h for h in app.handlers[0] if h.__class__.__name__ == "MessageHandler"][0].callback
 
     c = make_context(app.bot_data)
@@ -85,7 +86,7 @@ async def test_laundry_command_and_button(conn):
     n = FakeNotifier()
     c = ctx(conn, workflows=Engine(n, CHI, {"wash_minutes": 1}))
     u = make_update()
-    await bot.cmd_laundry(u, c)
+    await laundry.cmd_laundry(u, c)
     assert replies(u)[0].startswith("Started. Laundry: Washing")
     (wf,) = await c.bot_data["workflows"].open_all(conn)
     u = make_update(data=f"wf:{wf['id']}:0:0")  # stale seq

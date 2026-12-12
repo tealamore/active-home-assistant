@@ -1,11 +1,11 @@
-"""Telegram interface: commands, the button keyboard, and inline buttons.
+"""Telegram wiring: the chat lock, the keyboard, and routing to commands.
+
+Each command lives in its own module under assistant/commands/. This file only
+holds what they share.
 
 Only the configured chat is served. A gate handler runs before everything
 else and silently drops updates from any other chat, so strangers who find
 the bot get no reply at all.
-
-Command logic lives in small functions that take a DB connection and return
-text, so it can be tested without Telegram.
 """
 from __future__ import annotations
 
@@ -15,67 +15,28 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
-from telegram import BotCommand, ForceReply, ReplyKeyboardMarkup, Update
+from telegram import BotCommand, ReplyKeyboardMarkup, Update
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
-from . import scheduler
 from .notify import Button, keyboard
-from .timeutil import fmt_duration, parse_duration
 
 log = logging.getLogger(__name__)
-
-TIMER_PROMPT = "How long? For example: 20m water the plants"
-MAX_LABEL = 200
 
 # Inline button callbacks: prefix -> handler(update, context, *int_args)
 # Callback data is `prefix:n[:n[:n]]`; anything else is ignored.
 CALLBACKS: dict[str, Callable] = {}
 _CALLBACK = re.compile(r"^([a-z_]{1,20})((?::\d{1,18}){1,3})$")
+# Text answers to a follow-up question ("How long?"): state name -> handler(update, context, text)
+FOLLOW_UPS: dict[str, Callable] = {}
+
+HELP = "I only understand the buttons and commands for now. Tap the menu to see them."
+ERROR_REPLY = "Something went wrong on my side. I've logged it and sent you the details."
 
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
-
-# ---------- command logic (testable) ----------
-
-async def start_timer(conn, text: str, now: datetime, tz) -> str:
-    parsed = parse_duration(text)
-    if parsed is None:
-        return f"I couldn't read a duration there. {TIMER_PROMPT}"
-    delta, label = parsed
-    label = label[:MAX_LABEL] or "Timer"
-    due = now + delta
-    await scheduler.schedule(conn, "timer", due, {"label": label})
-    return f"Timer set: {label}, in {fmt_duration(delta)} (at {due.astimezone(tz):%H:%M})."
-
-
-async def list_timers(conn, tz) -> tuple[str, list[list[Button]]]:
-    rows = await scheduler.pending(conn, kind="timer")
-    if not rows:
-        return "No timers running.", []
-    lines = ["Timers:"]
-    buttons = []
-    for r in rows:
-        label = r["payload"].get("label", "Timer")
-        lines.append(f"• {r['due_at'].astimezone(tz):%a %H:%M}  {label}")
-        buttons.append([(f"Cancel: {label[:30]}", f"tcancel:{r['id']}")])
-    return "\n".join(lines), buttons
-
-
-async def cancel_timer(conn, event_id: int) -> str:
-    return "Timer cancelled." if await scheduler.cancel(conn, event_id, kind="timer") else "That timer already finished."
-
-
-def timer_handler(notifier):
-    async def handle(conn, event: dict, late: bool, now: datetime) -> None:
-        text = f"⏰ {event['payload'].get('label', 'Timer')}"
-        await notifier.send((scheduler.LATE_PREFIX if late else "") + text)
-    return handle
-
-
-# ---------- Telegram wiring ----------
 
 @dataclass
 class Command:
@@ -103,76 +64,6 @@ async def reply(update: Update, context, text: str, buttons: list[list[Button]] 
     await update.effective_message.reply_text(text, reply_markup=markup)
 
 
-async def cmd_start(update, context):
-    await reply(update, context, "Hi! I'm connected to this chat. Use the buttons below or the menu.")
-
-
-async def cmd_timer(update, context):
-    text = " ".join(context.args or [])
-    if not text:
-        context.chat_data["awaiting"] = "timer"
-        await update.effective_message.reply_text(TIMER_PROMPT, reply_markup=ForceReply())
-        return
-    async with context.bot_data["pool"].connection() as conn:
-        await reply(update, context, await start_timer(conn, text, now_utc(), context.bot_data["tz"]))
-
-
-async def cmd_timers(update, context):
-    async with context.bot_data["pool"].connection() as conn:
-        text, buttons = await list_timers(conn, context.bot_data["tz"])
-    await reply(update, context, text, buttons)
-
-
-async def cmd_sync(update, context):
-    await reply(update, context, await context.bot_data["sync_now"]())
-
-
-async def cmd_laundry(update, context):
-    async with context.bot_data["pool"].connection() as conn:
-        async with conn.transaction():
-            text, buttons = await context.bot_data["workflows"].start(conn, "laundry", now_utc())
-    await reply(update, context, text, buttons)
-
-
-async def _cb_workflow(update, context, workflow_id: int, seq: int = -1, index: int = -1):
-    async with context.bot_data["pool"].connection() as conn:
-        async with conn.transaction():
-            text = await context.bot_data["workflows"].press(conn, workflow_id, seq, index, now_utc())
-    await update.callback_query.edit_message_text(text)
-
-CALLBACKS["wf"] = _cb_workflow
-
-
-def core_commands() -> list[Command]:
-    return [
-        Command("start", "Check the bot is connected", cmd_start),
-        Command("laundry", "Start laundry, or see where it's at", cmd_laundry, button="Laundry"),
-        Command("timer", "Set a timer, e.g. /timer 20m water the plants", cmd_timer),
-        Command("timers", "List timers, with Cancel buttons", cmd_timers, button="Timers"),
-        Command("sync", "Sync Asana now", cmd_sync),
-    ]
-
-
-# Text answers to a follow-up question ("How long?"): state name -> handler(update, context, text)
-FOLLOW_UPS: dict[str, Callable] = {}
-
-
-async def _timer_follow_up(update, context, text):
-    async with context.bot_data["pool"].connection() as conn:
-        await reply(update, context, await start_timer(conn, text, now_utc(), context.bot_data["tz"]))
-
-FOLLOW_UPS["timer"] = _timer_follow_up
-
-
-
-async def _cb_timer_cancel(update, context, event_id: int):
-    async with context.bot_data["pool"].connection() as conn:
-        text = await cancel_timer(conn, event_id)
-    await update.callback_query.edit_message_text(text)
-
-CALLBACKS["tcancel"] = _cb_timer_cancel
-
-
 async def on_callback(update: Update, context):
     q = update.callback_query
     await q.answer()
@@ -184,7 +75,21 @@ async def on_callback(update: Update, context):
     await handler(update, context, *(int(n) for n in m.group(2)[1:].split(":")))
 
 
-def build_app(token: str, chat_id: int, commands: list[Command], bot_data: dict) -> Application:
+def error_handler(reporter):
+    """The catch-all for anything a command raises: report it, and tell the chat."""
+    async def on_error(update, context) -> None:
+        await reporter.report("a Telegram command", context.error)
+        message = getattr(update, "effective_message", None)
+        if message is not None:
+            try:
+                await message.reply_text(ERROR_REPLY)
+            except Exception:
+                log.warning("couldn't send the error reply")
+    return on_error
+
+
+def build_app(token: str, chat_id: int, commands: list[Command], bot_data: dict,
+              reporter=None) -> Application:
     async def post_init(app: Application) -> None:
         await app.bot.set_my_commands([BotCommand(c.name, c.description) for c in commands])
 
@@ -201,11 +106,13 @@ def build_app(token: str, chat_id: int, commands: list[Command], bot_data: dict)
             context.args = []
             await by_button[text](update, context)
         else:
-            await reply(update, context, "I only understand the buttons and commands for now. Tap the menu to see them.")
+            await reply(update, context, HELP)
 
     app.add_handler(TypeHandler(Update, gate), group=-1)
     for c in commands:
         app.add_handler(CommandHandler(c.name, c.handler))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    if reporter is not None:
+        app.add_error_handler(error_handler(reporter))
     return app
