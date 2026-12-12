@@ -23,6 +23,9 @@ from .notify import Button, keyboard
 
 log = logging.getLogger(__name__)
 
+# Filled in by the @command, @callback and @follow_up decorators below, when
+# assistant/commands/ is imported.
+COMMANDS: list["Command"] = []
 # Inline button callbacks: prefix -> handler(update, context, int_arg)
 CALLBACKS: dict[str, Callable] = {}
 _CALLBACK = re.compile(r"^([a-z_]{1,20}):(\d{1,18})$")
@@ -43,6 +46,35 @@ class Command:
     description: str
     handler: Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]
     button: str | None = None  # label on the persistent keyboard, if any
+    order: int = 100           # position in the menu and on the keyboard
+
+
+def command(name: str, description: str, button: str | None = None, order: int = 100):
+    """Register a function as a /command. The menu and keyboard are built from these."""
+    def register(fn):
+        if any(c.name == name for c in COMMANDS):
+            raise ValueError(f"/{name} is registered twice")
+        COMMANDS.append(Command(name, description, fn, button, order))
+        return fn
+    return register
+
+
+def callback(prefix: str):
+    """Register a handler for inline buttons whose data starts with `prefix:`."""
+    def register(fn):
+        if prefix in CALLBACKS:
+            raise ValueError(f"callback {prefix!r} is registered twice")
+        CALLBACKS[prefix] = fn
+        return fn
+    return register
+
+
+def follow_up(state: str):
+    """Register a handler for the text answer to a question like "How long?"."""
+    def register(fn):
+        FOLLOW_UPS[state] = fn
+        return fn
+    return register
 
 
 async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
