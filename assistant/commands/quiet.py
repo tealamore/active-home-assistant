@@ -11,12 +11,12 @@ QUIET_PROMPT = "What quiet hours? For example: 23:00-08:00"
 
 
 async def set_quiet(conn, text: str) -> str:
-    rng = parse_range(text)
-    if rng is None:
+    hours = parse_range(text)
+    if hours is None:
         return "Try /quiet 23:00-08:00 (24-hour times)."
-    a, b = rng
-    await settings.put(conn, "quiet_hours", {"start": f"{a:%H:%M}", "end": f"{b:%H:%M}"})
-    return f"Quiet hours set to {a:%H:%M}–{b:%H:%M}. Timers you set still go off."
+    start, end = hours
+    await settings.put(conn, "quiet_hours", {"start": f"{start:%H:%M}", "end": f"{end:%H:%M}"})
+    return f"Quiet hours set to {start:%H:%M}–{end:%H:%M}. Timers you set still go off."
 
 
 @follow_up("quiet")
