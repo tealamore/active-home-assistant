@@ -107,6 +107,6 @@ async def cmd_water(update, context):
 ```
 
 That's all. On the next start it appears in the menu and on the keyboard
-between Timers (51) and Sync (80). Add a test next to the others in
+right after Timers (order 51). Add a test next to the others in
 [`tests/test_bot_handlers.py`](../tests/test_bot_handlers.py), and if the
 command needs a button, register a `@callback` in the same file.
