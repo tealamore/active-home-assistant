@@ -95,7 +95,7 @@ def test_keyboard_has_buttons_and_commands_have_descriptions():
     cmds = bot.core_commands()
     assert all(c.description for c in cmds)
     kb = bot.reply_keyboard(cmds)
-    assert kb.is_persistent and [b.text for row in kb.keyboard for b in row] == ["Today", "Laundry", "Rest", "Timers", "Status"]
+    assert kb.is_persistent and [b.text for row in kb.keyboard for b in row] == ["Today", "Laundry", "I'm free", "Rest", "Timers", "Status"]
 
 
 def test_build_app_registers_gate_first():

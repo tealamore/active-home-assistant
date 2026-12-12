@@ -17,6 +17,38 @@ The stack is two containers: `assistant` (Python 3.12) and `db` (Postgres 16,
 named volume `pgdata`). The database port is not published, and the bot uses
 Telegram long polling, so nothing listens on the host.
 
+## Use it
+
+Everything is on the button keyboard (**Today · Laundry · I'm free · Rest ·
+Timers · Status**) and in the command menu next to the text box.
+
+| Command | Does |
+|---|---|
+| `/today` | Overdue and due-today tasks, laid out like the Asana Today plugin. Tap one to complete it in Asana (asks first). |
+| `/laundry` | Starts the laundry workflow, or shows where it's at |
+| `/free` | Suggests one task now (weighted toward short ones) |
+| `/timer 20m flip the chicken`, `/timers` | Persistent timers |
+| `/rest 2h`, `/rest tonight`, `/back` | Only urgent deadlines get through while resting |
+| `/quiet 23:00-08:00` | Quiet hours: no nudges, but your own timers still go off |
+| `/status` | Rest, quiet hours, nudges today, what's next, last Asana sync |
+| `/sync` | Sync Asana now (it also syncs every 10 minutes) |
+
+Nudge buttons: **Done** only records it here and never changes Asana.
+**Snooze 1h** brings it back in an hour, **Dismiss** stops it for that due date.
+
+The bot reads Asana task names and descriptions the same way as the Obsidian
+plugin (`(20)`, `(t 120)`, `Category:`, `Subtasks:`, `(blocked)`,
+`Pick one:`, the Static Day project), plus two markers for getting ahead:
+`Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
+if a same-named task was done in the last 3 days). Its only write to Asana is
+completing a task you confirmed in `/today`; if Asana is down that is retried
+for about a day.
+
+## Back up
+
+`scripts/backup.sh` dumps the database to `backups/` and keeps 14 days. Add it
+to cron (the script header has the line), and do one test restore.
+
 ## Develop
 
 ```sh

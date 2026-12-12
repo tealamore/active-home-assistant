@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from . import bot, completion, db, scheduler
+from . import bot, completion, db, rules, scheduler
 from .workflows import Engine
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 SCHEDULER_SECONDS = 30
 SYNC_SECONDS = 600
+RULES_SECONDS = 300
 
 
 async def every(seconds: float, fn, name: str) -> None:
@@ -37,6 +38,7 @@ class Service:
         self.tz = tz
         self.handlers = handlers or {}
         self.on_failed = None
+        self.workflows = None
         self.monitor = SyncMonitor()
 
     async def sync_once(self, now: datetime | None = None) -> str:
@@ -55,6 +57,12 @@ class Service:
         if msg:
             await _try_send(self.notifier, msg)
         return f"Synced {n} tasks from Asana."
+
+    async def rules_once(self, now: datetime | None = None):
+        now = now or datetime.now(timezone.utc)
+        async with self.pool.connection() as conn:
+            lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
+            return await rules.run_once(conn, self.notifier, now, self.tz, lines)
 
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
@@ -77,9 +85,11 @@ async def run() -> None:
     service.handlers.update({
         "timer": bot.timer_handler(notifier),
         completion.KIND: completion.handler(asana, notifier),
+        "nudge_again": rules.nudge_again_handler(notifier),
         **engine.handlers(),
     })
     service.on_failed = completion.failed_hook(notifier)
+    service.workflows = engine
     app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier,
                         workflows=engine, asana=asana)
 
@@ -91,6 +101,7 @@ async def run() -> None:
             await asyncio.gather(
                 every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler"),
                 every(SYNC_SECONDS, service.sync_once, "asana sync"),
+                every(RULES_SECONDS, service.rules_once, "rules"),
             )
         finally:
             await app.updater.stop()

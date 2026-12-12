@@ -19,7 +19,7 @@ from telegram import BotCommand, ForceReply, ReplyKeyboardMarkup, Update
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
-from . import completion, scheduler, tasks, views
+from . import completion, rules, scheduler, tasks, views
 from .notify import Button, keyboard
 from .timeutil import fmt_duration, parse_duration
 
@@ -225,12 +225,41 @@ async def cmd_status(update, context):
     await reply(update, context, text)
 
 
+# ----- I'm free, and the buttons on nudges -----
+
+async def cmd_free(update, context):
+    async with context.bot_data["pool"].connection() as conn:
+        text = await rules.free(conn, context.bot_data["notifier"], now_utc(), context.bot_data["tz"])
+    if text:
+        await reply(update, context, text)
+
+
+def _nudge_response(action):
+    async def handle(update, context, sid: int):
+        async with context.bot_data["pool"].connection() as conn:
+            async with conn.transaction():
+                text = await rules.respond(conn, sid, action, now_utc(), context.bot_data["tz"])
+        await update.callback_query.edit_message_text(text)
+    return handle
+
+
+async def _cb_pick_another(update, context, sid: int):
+    async with context.bot_data["pool"].connection() as conn:
+        text = await rules.pick_another(conn, context.bot_data["notifier"], sid, now_utc(),
+                                        context.bot_data["tz"])
+    await update.callback_query.edit_message_text(text)
+
+CALLBACKS.update(sdone=_nudge_response("done"), ssnz=_nudge_response("snooze"),
+                 sdis=_nudge_response("dismiss"), another=_cb_pick_another)
+
+
 def core_commands() -> list[Command]:
-    # Keyboard buttons appear in this order: Today, Laundry, Rest, Timers, Status.
+    # Keyboard buttons appear in this order: Today, Laundry, I'm free, Rest, Timers, Status.
     return [
         Command("start", "Check the bot is connected", cmd_start),
         Command("today", "Today's and overdue tasks", cmd_today, button="Today"),
         Command("laundry", "Start laundry, or see where it's at", cmd_laundry, button="Laundry"),
+        Command("free", "I have time now: suggest something", cmd_free, button="I'm free"),
         Command("rest", "Pause suggestions: /rest 2h or /rest tonight", cmd_rest, button="Rest"),
         Command("back", "End rest mode", cmd_back),
         Command("timer", "Set a timer, e.g. /timer 20m flip the chicken", cmd_timer),
