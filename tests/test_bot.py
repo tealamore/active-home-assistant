@@ -1,0 +1,105 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from telegram.error import NetworkError
+from telegram.ext import ApplicationHandlerStop
+
+from assistant import bot, scheduler
+from assistant.notify import Notifier, SendError
+
+CHI = ZoneInfo("America/Chicago")
+NOW = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
+
+
+async def test_gate_blocks_other_chats():
+    ctx = SimpleNamespace(bot_data={"chat_id": 42})
+    await bot.gate(SimpleNamespace(effective_chat=SimpleNamespace(id=42)), ctx)
+    for update in [SimpleNamespace(effective_chat=SimpleNamespace(id=7)), SimpleNamespace(effective_chat=None)]:
+        with pytest.raises(ApplicationHandlerStop):
+            await bot.gate(update, ctx)
+
+
+async def test_timer_set_list_cancel(conn):
+    reply = await bot.start_timer(conn, "20m flip the chicken", NOW, CHI)
+    assert reply == "Timer set: flip the chicken, in 20m (at 12:20)."
+    text, buttons = await bot.list_timers(conn, CHI)
+    assert "flip the chicken" in text
+    (label, data), = buttons[0]
+    assert data.startswith("tcancel:")
+    eid = int(data.split(":")[1])
+    assert await bot.cancel_timer(conn, eid) == "Timer cancelled."
+    assert await bot.cancel_timer(conn, eid) == "That timer already finished."
+    assert (await bot.list_timers(conn, CHI))[0] == "No timers running."
+
+
+async def test_bad_timer_and_long_label(conn):
+    assert "couldn't read" in await bot.start_timer(conn, "later please", NOW, CHI)
+    await bot.start_timer(conn, "5m " + "x" * 1000, NOW, CHI)
+    (ev,) = await scheduler.pending(conn)
+    assert len(ev["payload"]["label"]) == bot.MAX_LABEL
+
+
+async def test_timer_cancel_cannot_touch_other_event_kinds(conn):
+    eid = await scheduler.schedule(conn, "laundry", NOW)
+    assert await bot.cancel_timer(conn, eid) == "That timer already finished."
+
+
+@pytest.mark.parametrize("data,ok", [
+    ("tcancel:12", True), ("tcancel:", False), ("tcancel:1;drop", False),
+    ("TCANCEL:1", False), ("x" * 100 + ":1", False), ("tcancel:-1", False),
+])
+def test_callback_format(data, ok):
+    assert bool(bot._CALLBACK.match(data)) == ok
+
+
+async def test_timer_message_and_late_prefix():
+    sent = []
+    notifier = SimpleNamespace(send=lambda text, buttons=None: _rec(sent, text))
+    h = bot.timer_handler(notifier)
+    await h(None, {"payload": {"label": "tea"}}, False)
+    await h(None, {"payload": {"label": "tea"}}, True)
+    assert sent == ["⏰ tea", "(late, server was down) ⏰ tea"]
+
+
+async def _rec(sent, text):
+    sent.append(text)
+    return 1
+
+
+async def test_notifier_turns_telegram_errors_into_retries():
+    class FakeBot:
+        async def send_message(self, *a, **k):
+            raise NetworkError("boom with secret url")
+
+    with pytest.raises(SendError) as e:
+        await Notifier(FakeBot(), 42).send("hi")
+    assert isinstance(e.value, scheduler.Retry)
+    assert "secret" not in str(e.value)
+
+
+async def test_notifier_sends_plain_text_to_configured_chat():
+    calls = []
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, reply_markup=None, **kw):
+            calls.append((chat_id, text, kw))
+            return SimpleNamespace(message_id=5)
+
+    assert await Notifier(FakeBot(), 42).send("*hi*", [[("Done", "done:1")]]) == 5
+    assert calls == [(42, "*hi*", {})]  # no parse_mode
+
+
+def test_keyboard_has_buttons_and_commands_have_descriptions():
+    cmds = bot.core_commands()
+    assert all(c.description for c in cmds)
+    kb = bot.reply_keyboard(cmds)
+    assert kb.is_persistent and [b.text for row in kb.keyboard for b in row] == ["Timers"]
+
+
+def test_build_app_registers_gate_first():
+    app = bot.build_app("123:abc", 42, bot.core_commands(), {"pool": None, "tz": CHI})
+    assert app.bot_data["chat_id"] == 42
+    gate_handlers = app.handlers[-1]
+    assert len(gate_handlers) == 1 and gate_handlers[0].callback is bot.gate
