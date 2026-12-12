@@ -1,0 +1,350 @@
+"""End-to-end tests: the app wired exactly as main.run() wires it, against a real
+Postgres, with only Telegram's and Asana's HTTP replaced by stubs (tests/stubs.py).
+
+Updates go through Application.process_update, so the chat lock, routing,
+handlers and error handler all run. Background work is driven by calling the
+same Service methods the loops call, at chosen times, instead of sleeping.
+Each test follows a step of the spec's acceptance demo, or tries to break one.
+"""
+from __future__ import annotations
+
+import importlib
+import pkgutil
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import assistant.commands
+from assistant import bot, db, main
+from assistant.config import Config
+from tests.conftest import TEST_DB
+from tests.stubs import BOT_TOKEN, CHAT_ID, STRANGER_ID, StubAsana, StubTelegram
+
+# Saturday 15:00 in Chicago: outside quiet hours, inside R4's 13:00-21:00 window.
+START = datetime(2026, 12, 12, 21, 0, tzinfo=timezone.utc)
+
+
+class Clock:
+    """The time every handler sees. Commands read bot.now_utc, so patch it everywhere it's imported."""
+
+    def __init__(self, monkeypatch, now: datetime):
+        self.now = now
+        modules = [bot] + [importlib.import_module(f"assistant.commands.{m.name}")
+                           for m in pkgutil.iter_modules(assistant.commands.__path__)]
+        for module in modules:
+            if hasattr(module, "now_utc"):
+                monkeypatch.setattr(module, "now_utc", lambda: self.now)
+
+    def advance(self, **delta) -> datetime:
+        self.now += timedelta(**delta)
+        return self.now
+
+
+class World:
+    """One running copy of the app. restart() builds a fresh one on the same database."""
+
+    def __init__(self, pool, clock: Clock, env: dict):
+        self.pool, self.clock, self.env = pool, clock, env
+        self.telegram, self.asana = StubTelegram(), StubAsana()
+
+    async def start(self):
+        config = Config.from_env(self.env)
+        self.parts = main.assemble(config, self.pool, self.telegram.request(), self.asana.transport())
+        self.app = self.parts.app
+        await self.app.initialize()
+        await main.start_app(self.app)
+        return self
+
+    async def stop(self):
+        await self.app.stop()
+        await self.app.shutdown()
+        if self.parts.asana is not None:
+            await self.parts.asana.aclose()
+
+    async def restart(self):
+        await self.stop()
+        return await self.start()
+
+    async def say(self, text: str, chat_id: int = CHAT_ID):
+        await self.app.process_update(self.telegram.text_update(self.app.bot, text, chat_id))
+
+    async def tap(self, data: str, chat_id: int = CHAT_ID):
+        await self.app.process_update(self.telegram.tap_update(self.app.bot, data, chat_id))
+
+    async def tap_label(self, label: str):
+        """Tap a button on the most recent message that has it, like a person would."""
+        for message in reversed(self.telegram.sent):
+            buttons = self.telegram.buttons(message)
+            if label in buttons:
+                return await self.tap(buttons[label])
+        raise AssertionError(f"no button {label!r} in {self.telegram.texts()}")
+
+    async def tick(self, **delta) -> int:
+        """Move the clock, then run the scheduler once, as its 30-second loop would."""
+        return await self.parts.service.scheduler_once(self.clock.advance(**delta))
+
+    async def rules(self):
+        return await self.parts.service.rules_once(self.clock.now)
+
+    async def sync(self):
+        return await self.parts.service.sync_once(self.clock.now)
+
+    def replies(self) -> list[str]:
+        return self.telegram.texts()
+
+
+ENV = {"TELEGRAM_TOKEN": BOT_TOKEN, "TELEGRAM_CHAT_ID": str(CHAT_ID), "ASANA_PAT": "pat",
+       "ASANA_WORKSPACE_GID": "1", "DATABASE_URL": "unused", "TZ": "America/Chicago",
+       "WASH_MINUTES": "2", "DRY_MINUTES": "2"}
+
+
+@pytest.fixture
+async def world(conn, monkeypatch):
+    await conn.commit()
+    pool = await db.open_pool(TEST_DB)
+    w = await World(pool, Clock(monkeypatch, START), ENV).start()
+    yield w
+    await w.stop()
+    await pool.close()
+
+
+# 1. /start works from your chat; anyone else is ignored.
+
+async def test_start_and_menu(world):
+    assert {c["command"] for c in world.telegram.commands} >= {"start", "today", "laundry", "timer", "free"}
+    await world.say("/start")
+    assert "connected" in world.replies()[-1]
+    keyboard = world.telegram.last()["reply_markup"]["keyboard"]
+    assert [b["text"] if isinstance(b, dict) else b for row in keyboard for b in row][:3] == \
+        ["Today", "Laundry", "I'm free"]
+
+
+async def test_strangers_get_nothing(world):
+    await world.say("/start", chat_id=STRANGER_ID)
+    await world.say("/today", chat_id=STRANGER_ID)
+    await world.tap("tconf:1", chat_id=STRANGER_ID)  # a forged "complete" tap
+    assert world.telegram.sent == [] and world.asana.completed == []
+
+
+# 2. /today matches Asana, and completing goes through a confirmation.
+
+async def test_today_syncs_then_completes_only_after_confirm(world):
+    world.asana.add("11", "Mow back (20)", "Category: outside", due_on="2026-12-12")
+    world.asana.add("12", "Call dentist (10)", due_on="2026-12-12")
+    world.asana.add("13", "Tomorrow thing (5)", due_on="2026-12-13")
+
+    await world.say("/today")
+    text = world.replies()[-1]
+    assert "Mow back (20)" in text and "Call dentist (10)" in text and "Tomorrow thing" not in text
+
+    await world.tap_label("Complete: Mow back (20)")
+    assert world.replies()[-1] == 'Complete "Mow back (20)" in Asana?' and world.asana.completed == []
+    await world.tap_label("Yes, complete it")
+    assert world.asana.completed == ["11"]
+    assert world.telegram.edits[-1]["text"] == "Completed in Asana: Mow back (20)"
+
+    world.asana.tasks["11"]["completed_at"] = START.isoformat()  # as Asana reports it on the next sync
+    await world.say("/today")
+    assert "Mow back" not in world.replies()[-1].split("Tap a task")[0]
+
+
+async def test_today_when_asana_is_down_says_so_and_still_answers(world):
+    world.asana.add("11", "Mow back (20)", due_on="2026-12-12")
+    await world.sync()
+    world.asana.status = 503
+    await world.say("/today")
+    assert world.replies()[-1].startswith("(Couldn't reach Asana") and "Mow back (20)" in world.replies()[-1]
+
+
+async def test_completion_while_asana_is_down_is_retried_until_it_lands(world):
+    world.asana.add("11", "Mow back (20)", due_on="2026-12-12")
+    await world.say("/today")
+    world.asana.status = 503
+    await world.tap_label("Complete: Mow back (20)")
+    await world.tap_label("Yes, complete it")
+    assert "keep retrying" in world.telegram.edits[-1]["text"] and world.asana.completed == []
+
+    await world.tap_label("Yes, complete it")  # an impatient second tap doesn't queue a second write
+    assert "Already on it" in world.telegram.edits[-1]["text"]
+
+    await world.tick(minutes=1)  # still down: backs off
+    world.asana.status = 200
+    await world.tick(minutes=5)
+    assert world.asana.completed == ["11"] and world.replies()[-1] == "Asana is back. Completed: Mow back (20)"
+
+
+# 3. Laundry, start to finish, by tapping the buttons it sends.
+
+async def test_laundry_flow(world):
+    await world.say("/laundry")
+    await world.tick(minutes=2)
+    assert world.replies()[-1].startswith("Washer's done")
+    await world.tap_label("Moved to dryer")
+    await world.tick(minutes=2)
+    assert world.replies()[-1].startswith("Dryer's done")
+    await world.tap_label("Got them out")
+    await world.tick(hours=2)
+    assert world.replies()[-1] == "Time to put the laundry away."
+    await world.tap_label("Put away")
+    await world.say("/today")
+    assert "Laundry" not in world.replies()[-1]
+
+
+async def test_old_laundry_button_does_nothing(world):
+    await world.say("/laundry")
+    await world.tick(minutes=2)
+    old = world.telegram.buttons(world.telegram.last())["Moved to dryer"]
+    await world.tap(old)
+    await world.tap(old)  # the same button again, after the step moved on
+    assert world.telegram.edits[-1]["text"] == "That button is out of date."
+
+
+# 4 and 5. Timers survive a restart, and fire late (marked) after downtime.
+
+async def test_timer_survives_restart(world):
+    await world.say("/timer 3m test")
+    await world.restart()
+    await world.tick(minutes=3)
+    assert world.replies()[-1] == "Timer: test"
+
+
+async def test_timer_fires_marked_late_after_downtime(world):
+    # Section 6 marks events over 15 minutes late. (The demo's step 5 says 5 minutes,
+    # which would fire unmarked: the spec disagrees with itself there.)
+    await world.say("/timer 3m test")
+    await world.stop()
+    world.clock.advance(minutes=20)
+    await world.start()
+    await world.tick(seconds=0)
+    assert world.replies()[-1] == "(late, server was down) Timer: test"
+
+
+async def test_timer_send_failure_is_retried(world):
+    await world.say("/timer 1m tea")
+    world.telegram.fail_sends = 1
+    await world.tick(minutes=1)
+    assert "Timer: tea" not in world.replies()
+    await world.tick(minutes=1)
+    assert world.replies()[-1] == "Timer: tea"
+
+
+# 6 and 7. Nudges: Dismiss stops them, Done never touches Asana, Snooze brings it back.
+
+async def due_in(world, gid: str, name: str, hours: float):
+    world.asana.add(gid, name, due_at=(world.clock.now + timedelta(hours=hours)).isoformat(),
+                    due_on=(world.clock.now + timedelta(hours=hours)).date().isoformat())
+    await world.sync()
+
+
+async def test_deadline_nudge_dismiss_and_done(world):
+    await due_in(world, "21", "Pay rent (5)", 2)
+    await world.rules()
+    assert "Pay rent (5)" in world.replies()[-1]
+    await world.tap_label("Dismiss")
+    sent = len(world.telegram.sent)
+    world.clock.advance(hours=1, minutes=10)  # into the 1h window
+    await world.rules()
+    assert len(world.telegram.sent) == sent  # dismissed: nothing more
+
+    await due_in(world, "22", "Renew tags (5)", 2)
+    await world.rules()
+    await world.tap_label("Done")
+    assert world.asana.completed == [] and world.asana.tasks["22"]["completed"] is False
+
+
+async def test_snooze_brings_the_nudge_back(world):
+    await due_in(world, "21", "Pay rent (5)", 2.5)
+    await world.rules()
+    await world.tap_label("Snooze 1h")
+    before = len(world.telegram.sent)
+    await world.tick(minutes=59)
+    assert len(world.telegram.sent) == before
+    await world.tick(minutes=2)
+    assert "Pay rent (5)" in world.replies()[-1]
+
+
+# 8, 9, 10. Rest, quiet hours, daily cap.
+
+async def test_rest_blocks_suggestions_but_not_critical_deadlines(world):
+    world.asana.add("31", "Water plants (5)", "Category: home", due_on="2026-12-12")
+    await world.sync()
+    await world.say("/rest 2h")
+    sent = len(world.telegram.sent)
+    await world.rules()
+    assert len(world.telegram.sent) == sent  # no opportunistic suggestion while resting
+    await due_in(world, "32", "Pay rent (5)", 2)
+    await world.rules()
+    assert "Pay rent (5)" in world.replies()[-1]
+
+
+async def test_quiet_hours_silence_rules_but_not_timers(world):
+    await world.say("/quiet 14:00-16:00")  # it's 15:00
+    await due_in(world, "41", "Pay rent (5)", 2)
+    world.asana.add("42", "Water plants (5)", "Category: home", due_on="2026-12-12")
+    await world.sync()
+    await world.say("/timer 1m tea")
+    sent = len(world.telegram.sent)
+    await world.rules()
+    assert len(world.telegram.sent) == sent
+    await world.tick(minutes=1)
+    assert world.replies()[-1] == "Timer: tea"
+
+
+async def test_daily_cap(world):
+    async with world.pool.connection() as conn:
+        await conn.execute("UPDATE settings SET value = '2' WHERE key = 'daily_cap'")
+    for i in range(4):
+        world.asana.add(str(50 + i), f"Chore {i} (5)", "Category: home", due_on="2026-12-12")
+    await world.sync()
+    sent = []
+    for _ in range(4):
+        before = len(world.telegram.sent)
+        await world.rules()
+        sent.append(len(world.telegram.sent) - before)
+        world.clock.advance(minutes=46)  # past the 45-min spacing, still before the 18:00 critical nudges
+    assert sent == [1, 1, 0, 0]  # four due-today nudges are waiting; the cap lets two through
+
+
+# 11. Left alone with a home task due today: at least one suggestion, at most two.
+
+async def test_unprompted_suggestions_over_an_afternoon(world):
+    world.asana.add("61", "Water plants (5)", "Category: home", due_on="2026-12-12")
+    world.asana.add("62", "Sweep (10)", "Category: home", due_on="2026-12-12")
+    await world.sync()
+    world.clock.now = datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc)  # 13:00 Chicago
+    suggestions = 0
+    while world.clock.now < datetime(2026, 12, 13, 3, 0, tzinfo=timezone.utc):  # 21:00
+        before = len(world.telegram.sent)
+        await world.rules()
+        suggestions += sum("Pick another" in world.telegram.buttons(m) for m in world.telegram.sent[before:])
+        world.clock.advance(minutes=5)
+    assert 1 <= suggestions <= 2
+
+
+# Trying to break it.
+
+async def test_garbage_input_gets_help_not_a_crash(world):
+    for text in ["hello", "/timer", "/timer 99999999h x", "/rest banana", "/quiet 25:00-26:00", "x" * 5000]:
+        await world.say(text)
+    replies = world.replies()
+    assert replies and not any(r.startswith("Something went wrong") for r in replies)
+
+
+async def test_forged_and_malformed_buttons_are_ignored(world):
+    for data in ["tconf:999999", "tconf:abc", "tconf:1:2:3:4", "nope:1", "tconf:-1", "wf:1:1:1", "x" * 64, ""]:
+        await world.tap(data)
+    assert world.asana.completed == []
+    assert not any(t.startswith("Something went wrong") for t in world.replies())
+
+
+async def test_a_handler_crash_is_reported_and_answered(world, monkeypatch):
+    from assistant.commands import status
+
+    async def boom(*a, **k):
+        raise RuntimeError("secret detail postgres://u:pw@h")
+
+    monkeypatch.setattr(status, "status", boom)
+    await world.say("/status")
+    texts = world.replies()
+    assert any(t.startswith("Unexpected error in a Telegram command: RuntimeError") for t in texts)
+    assert texts[-1].startswith("Something went wrong") and not any("pw@h" in t for t in texts)

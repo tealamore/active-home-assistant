@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import bot, commands, completion, db, rules, scheduler
@@ -93,11 +94,11 @@ class Service:
                                         self.on_failed, self.reporter)
 
 
-def make_asana(config: Config) -> AsanaClient | None:
+def make_asana(config: Config, transport=None) -> AsanaClient | None:
     """The Asana feature flag: when it's off there is no client, so nothing can call Asana."""
     if not config.asana_enabled:
         return None
-    return AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids)
+    return AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids, transport=transport)
 
 
 def background_loops(service: Service, reporter) -> list:
@@ -108,19 +109,26 @@ def background_loops(service: Service, reporter) -> list:
     return loops
 
 
-async def run() -> None:
-    config = Config.from_env()
-    pool = await db.open_pool(config.database_url)
-    async with pool.connection() as conn:
-        await db.migrate(conn)
-    asana = make_asana(config)
+@dataclass
+class Assembly:
+    app: object
+    service: Service
+    engine: Engine
+    asana: AsanaClient | None
+    reporter: ErrorReporter
+    notifier: Notifier
+
+
+def assemble(config: Config, pool, telegram_request=None, asana_transport=None) -> Assembly:
+    """Wire everything together. run() uses it as is; the integration tests swap only the
+    Telegram and Asana HTTP layers, so they exercise exactly this wiring."""
+    asana = make_asana(config, asana_transport)
     reporter = ErrorReporter(None)
     app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands.all_commands(), {
         "pool": pool, "tz": config.tz, "config": config,
-    }, reporter)
+    }, reporter, telegram_request)
     notifier = Notifier(app.bot, config.telegram_chat_id)
     reporter.notifier = notifier
-    asyncio.get_running_loop().set_exception_handler(reporter.asyncio_handler)
     service = Service(pool, asana, notifier, config.tz, reporter=reporter)
     engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
     service.handlers.update({
@@ -133,9 +141,28 @@ async def run() -> None:
     service.workflows = engine
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana)
+    return Assembly(app, service, engine, asana, reporter, notifier)
+
+
+async def start_app(app) -> None:
+    """Start the app inside `async with app`. post_init (which registers the command menu)
+    only runs on its own under run_polling(), which we don't use, so call it here."""
+    if app.post_init is not None:
+        await app.post_init(app)
+    await app.start()
+
+
+async def run() -> None:
+    config = Config.from_env()
+    pool = await db.open_pool(config.database_url)
+    async with pool.connection() as conn:
+        await db.migrate(conn)
+    parts = assemble(config, pool)
+    app, service, asana, reporter = parts.app, parts.service, parts.asana, parts.reporter
+    asyncio.get_running_loop().set_exception_handler(reporter.asyncio_handler)
 
     async with app:
-        await app.start()
+        await start_app(app)
         await app.updater.start_polling(allowed_updates=["message", "callback_query"])
         log.info("started, time zone %s, Asana %s", config.tz.key, "on" if asana else "off")
         try:
