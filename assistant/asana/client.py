@@ -1,0 +1,99 @@
+"""Minimal Asana API client: read tasks, complete one.
+
+Requests only ever go to Asana's API, with the token in the Authorization
+header. Task gids are checked to be numeric before being put in a URL.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+
+import httpx
+
+API = "https://app.asana.com/api/1.0"
+TASK_FIELDS = ",".join([
+    "name", "notes", "due_on", "due_at", "completed", "completed_at",
+    "permalink_url", "memberships.project.name",
+])
+_GID = re.compile(r"^\d{1,32}$")
+
+
+class AsanaError(Exception):
+    pass
+
+
+def check_gid(gid: str) -> str:
+    if not _GID.match(str(gid)):
+        raise AsanaError("invalid Asana id")
+    return str(gid)
+
+
+class AsanaClient:
+    def __init__(self, token: str, workspace_gid: str | None = None,
+                 project_gids: tuple[str, ...] = (), transport: httpx.AsyncBaseTransport | None = None):
+        self._http = httpx.AsyncClient(
+            base_url=API,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            timeout=30,
+            transport=transport,
+        )
+        self.workspace_gid = check_gid(workspace_gid) if workspace_gid else None
+        self.project_gids = tuple(check_gid(g) for g in project_gids)
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def _get(self, path: str, params: dict) -> dict:
+        try:
+            r = await self._http.get(path, params=params)
+        except httpx.HTTPError as e:
+            raise AsanaError(f"network error: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise AsanaError(f"Asana returned {r.status_code} for {path.split('?')[0]}")
+        return r.json()
+
+    async def _paged(self, path: str, params: dict) -> list[dict]:
+        out: list[dict] = []
+        params = {**params, "limit": 100}
+        for _ in range(100):  # hard stop: 10,000 tasks
+            body = await self._get(path, params)
+            out.extend(body.get("data", []))
+            nxt = (body.get("next_page") or {}).get("offset")
+            if not nxt:
+                return out
+            params["offset"] = nxt
+        raise AsanaError("too many pages")
+
+    async def resolve_workspace(self) -> str:
+        if self.workspace_gid:
+            return self.workspace_gid
+        body = await self._get("/users/me", {"opt_fields": "workspaces.name"})
+        spaces = body.get("data", {}).get("workspaces", [])
+        if len(spaces) != 1:
+            listing = ", ".join(f"{w.get('name')} ({w.get('gid')})" for w in spaces)
+            raise AsanaError(f"set ASANA_WORKSPACE_GID; you belong to: {listing or 'no workspaces'}")
+        self.workspace_gid = check_gid(spaces[0]["gid"])
+        return self.workspace_gid
+
+    async def fetch_tasks(self, now: datetime | None = None) -> list[dict]:
+        """Incomplete tasks plus those completed in the last 30 days (for Gap: checks)."""
+        now = now or datetime.now(timezone.utc)
+        since = (now - timedelta(days=30)).isoformat()
+        common = {"opt_fields": TASK_FIELDS, "completed_since": since}
+        if self.project_gids:
+            tasks: dict[str, dict] = {}
+            for gid in self.project_gids:
+                for t in await self._paged(f"/projects/{gid}/tasks", common):
+                    tasks[t["gid"]] = t
+            return list(tasks.values())
+        ws = await self.resolve_workspace()
+        return await self._paged("/tasks", {**common, "assignee": "me", "workspace": ws})
+
+    async def complete_task(self, gid: str) -> None:
+        gid = check_gid(gid)
+        try:
+            r = await self._http.put(f"/tasks/{gid}", json={"data": {"completed": True}})
+        except httpx.HTTPError as e:
+            raise AsanaError(f"network error: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise AsanaError(f"Asana returned {r.status_code}")

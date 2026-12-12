@@ -1,0 +1,139 @@
+import json
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+
+from assistant.asana.client import AsanaClient, AsanaError, check_gid
+from assistant.asana.sync import SyncMonitor, sync
+
+NOW = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
+
+
+def task(gid, name, **kw):
+    return {"gid": gid, "name": name, "notes": kw.pop("notes", ""), "completed": False,
+            "due_on": "2026-12-12", "due_at": None, "permalink_url": f"https://app.asana.com/0/0/{gid}",
+            "memberships": [{"project": {"name": p}} for p in kw.pop("projects", [])], **kw}
+
+
+def fake_asana(pages, seen=None):
+    """A transport that serves `pages` (a list of task lists) in order and records requests."""
+    seen = seen if seen is not None else []
+
+    def handler(request: httpx.Request):
+        seen.append(request)
+        if request.url.path.endswith("/users/me"):
+            return httpx.Response(200, json={"data": {"workspaces": [{"gid": "99", "name": "Home"}]}})
+        offset = int(request.url.params.get("offset", "0"))
+        nxt = {"offset": str(offset + 1)} if offset + 1 < len(pages) else None
+        return httpx.Response(200, json={"data": pages[offset], "next_page": nxt})
+
+    return httpx.MockTransport(handler)
+
+
+async def test_fetch_pages_and_auth():
+    seen = []
+    c = AsanaClient("tok", transport=fake_asana([[task("1", "a")], [task("2", "b")]], seen))
+    tasks = await c.fetch_tasks(NOW)
+    assert [t["gid"] for t in tasks] == ["1", "2"]
+    assert all(r.headers["authorization"] == "Bearer tok" for r in seen)
+    assert all(r.url.host == "app.asana.com" for r in seen)
+    q = seen[-1].url.params
+    assert q["assignee"] == "me" and q["workspace"] == "99"
+    assert q["completed_since"].startswith("2026-11-12")
+    assert "tok" not in str(seen[-1].url)
+
+
+async def test_project_mode_dedupes():
+    seen = []
+    c = AsanaClient("tok", project_gids=("5", "6"), transport=fake_asana([[task("1", "a")]], seen))
+    assert len(await c.fetch_tasks(NOW)) == 1
+    assert {r.url.path for r in seen} == {"/api/1.0/projects/5/tasks", "/api/1.0/projects/6/tasks"}
+
+
+async def test_errors_do_not_echo_body_or_token():
+    c = AsanaClient("tok", workspace_gid="1",
+                    transport=httpx.MockTransport(lambda r: httpx.Response(401, text="secret body")))
+    with pytest.raises(AsanaError) as e:
+        await c.fetch_tasks(NOW)
+    assert "401" in str(e.value) and "secret" not in str(e.value) and "tok" not in str(e.value)
+
+
+async def test_multiple_workspaces_needs_config():
+    t = httpx.MockTransport(lambda r: httpx.Response(200, json={"data": {"workspaces": [
+        {"gid": "1", "name": "A"}, {"gid": "2", "name": "B"}]}}))
+    with pytest.raises(AsanaError, match="ASANA_WORKSPACE_GID"):
+        await AsanaClient("tok", transport=t).fetch_tasks(NOW)
+
+
+@pytest.mark.parametrize("bad", ["../users", "1/2", "abc", "", "1?x=2"])
+def test_gid_validation(bad):
+    with pytest.raises(AsanaError):
+        check_gid(bad)
+
+
+async def test_complete_task_sends_put():
+    seen = []
+
+    def handler(r):
+        seen.append(r)
+        return httpx.Response(200, json={"data": {}})
+
+    await AsanaClient("tok", transport=httpx.MockTransport(handler)).complete_task("123")
+    assert seen[0].method == "PUT" and seen[0].url.path == "/api/1.0/tasks/123"
+    assert json.loads(seen[0].content) == {"data": {"completed": True}}
+    with pytest.raises(AsanaError):
+        await AsanaClient("tok", transport=httpx.MockTransport(handler)).complete_task("../x")
+
+
+async def test_sync_upserts_parses_and_removes(conn):
+    first = [
+        task("1", "Mow back (20)", notes="Category: outside\nGap: 3d", projects=["Chores"]),
+        task("2", "Research (t 100)", notes="Early: no"),
+        task("3", "Laundry", notes="Subtasks:\n- [ ] switch (5) (blocked)"),
+        task("4", "Old (10)", completed=True, completed_at="2026-12-10T12:00:00Z"),
+    ]
+    c = AsanaClient("tok", workspace_gid="1", transport=fake_asana([first]))
+    assert await sync(conn, c, NOW) == 4
+    cur = await conn.execute("SELECT * FROM tasks ORDER BY external_id")
+    rows = {r["external_id"]: r for r in await cur.fetchall()}
+    assert rows["1"]["minutes"] == 20 and rows["1"]["category"] == "outside"
+    assert rows["1"]["gap_days"] == 3 and rows["1"]["projects"] == ["Chores"]
+    assert rows["2"]["trackable"] and not rows["2"]["early_ok"]
+    assert rows["3"]["blocked"] and rows["3"]["subtasks"][0]["text"] == "switch (5)"
+    assert rows["4"]["completed_at"] is not None
+    assert rows["1"]["completed_at"] is None
+
+    # Second sync: task 2 renamed, task 3 gone.
+    second = [first[0], task("2", "Research (t 60)"), first[3]]
+    c = AsanaClient("tok", workspace_gid="1", transport=fake_asana([second]))
+    await sync(conn, c, NOW)
+    cur = await conn.execute("SELECT external_id, minutes FROM tasks ORDER BY external_id")
+    assert [(r["external_id"], r["minutes"]) for r in await cur.fetchall()] == [("1", 20), ("2", 60), ("4", 10)]
+
+
+async def test_failed_fetch_leaves_tasks_alone(conn):
+    ok = AsanaClient("tok", workspace_gid="1", transport=fake_asana([[task("1", "a (5)")]]))
+    await sync(conn, ok, NOW)
+    bad = AsanaClient("tok", workspace_gid="1", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    with pytest.raises(AsanaError):
+        await sync(conn, bad, NOW)
+    cur = await conn.execute("SELECT count(*) AS n FROM tasks")
+    assert (await cur.fetchone())["n"] == 1
+
+
+async def test_local_tasks_survive_sync(conn):
+    await conn.execute("INSERT INTO tasks (source, external_id, name) VALUES ('local', 'x', 'mine')")
+    await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([[]])), NOW)
+    cur = await conn.execute("SELECT source FROM tasks")
+    assert [r["source"] for r in await cur.fetchall()] == ["local"]
+
+
+def test_sync_monitor_warns_once_and_recovers():
+    m = SyncMonitor()
+    err = AsanaError("Asana returned 500")
+    assert m.failure(err) is None and m.failure(err) is None
+    assert "3 times" in m.failure(err)
+    assert m.failure(err) is None  # no repeat
+    assert m.success(NOW) == "Asana sync recovered."
+    assert m.success(NOW) is None and m.last_success == NOW
