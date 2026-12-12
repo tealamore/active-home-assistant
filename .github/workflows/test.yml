@@ -39,4 +39,25 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      - run: pytest -q
+      - name: Tests with coverage
+        run: |
+          coverage run --branch --source=assistant -m pytest -q
+          coverage report
+          coverage json -o "$RUNNER_TEMP/head.json"
+      # Gate: a PR may not lower coverage compared with its base branch.
+      # Runs the base branch's own tests the same way and compares totals.
+      - name: Coverage must not decrease
+        if: github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "refs/heads/$BASE_REF"
+          git worktree add -q "$RUNNER_TEMP/base" FETCH_HEAD
+          (cd "$RUNNER_TEMP/base" \
+            && coverage run --branch --source=assistant -m pytest -q -p no:cacheprovider \
+            && coverage json -o "$RUNNER_TEMP/base.json") \
+            || echo "Base branch has no passing tests; treating its coverage as 0%."
+          python scripts/coverage_gate.py "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json"
