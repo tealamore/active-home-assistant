@@ -27,7 +27,7 @@ Timers · Status**) and in the command menu next to the text box.
 | `/today` | Overdue and due-today tasks, laid out like the Asana Today plugin. Tap one to complete it in Asana (asks first). |
 | `/laundry` | Starts the laundry workflow, or shows where it's at |
 | `/free` | Suggests one task now (weighted toward short ones) |
-| `/timer 20m flip the chicken`, `/timers` | Persistent timers |
+| `/timer 20m water the plants`, `/timers` | Persistent timers |
 | `/rest 2h`, `/rest tonight`, `/back` | Only urgent deadlines get through while resting |
 | `/quiet 23:00-08:00` | Quiet hours: no nudges, but your own timers still go off |
 | `/status` | Rest, quiet hours, nudges today, what's next, last Asana sync |

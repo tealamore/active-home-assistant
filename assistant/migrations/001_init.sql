@@ -6,7 +6,6 @@ CREATE TABLE tasks (
     source        text NOT NULL,
     external_id   text NOT NULL,
     name          text NOT NULL,
-    projects      text[] NOT NULL DEFAULT '{}',
     due_on        date,
     due_at        timestamptz,
     completed_at  timestamptz,
@@ -24,6 +23,29 @@ CREATE TABLE tasks (
     UNIQUE (source, external_id)
 );
 CREATE INDEX tasks_open_due ON tasks (due_on) WHERE completed_at IS NULL;
+
+-- Projects (e.g. Asana's "Static Day") and which tasks are in them.
+CREATE TABLE projects (
+    id           bigserial PRIMARY KEY,
+    source       text NOT NULL,
+    external_id  text NOT NULL,
+    name         text NOT NULL,
+    UNIQUE (source, external_id)
+);
+
+CREATE TABLE task_projects (
+    task_id     bigint NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    project_id  bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, project_id)
+);
+CREATE INDEX task_projects_project ON task_projects (project_id);
+
+-- Tasks with their project names attached, for reading.
+CREATE VIEW task_list AS
+SELECT t.*,
+       ARRAY(SELECT p.name FROM task_projects tp JOIN projects p ON p.id = tp.project_id
+             WHERE tp.task_id = t.id ORDER BY p.name) AS projects
+FROM tasks t;
 
 CREATE TABLE workflows (
     id          bigserial PRIMARY KEY,

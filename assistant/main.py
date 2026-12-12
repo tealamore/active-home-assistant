@@ -19,12 +19,20 @@ SYNC_SECONDS = 600
 RULES_SECONDS = 300
 
 
-async def every(seconds: float, fn, name: str) -> None:
+async def every(seconds: float, fn, name: str, notifier=None) -> None:
+    """Run fn forever. If it crashes 3 times in a row you get one Telegram message
+    (and one when it recovers), so problems show up on your phone, not just in the logs."""
+    monitor = SyncMonitor(label=f"The {name} loop")
     while True:
         try:
             await fn()
-        except Exception:
+        except Exception as e:
             log.exception("%s loop failed", name)
+            msg = monitor.failure(f"{type(e).__name__}; see docker compose logs")
+        else:
+            msg = monitor.success(datetime.now(timezone.utc))
+        if msg and notifier is not None:
+            await _try_send(notifier, msg)
         await asyncio.sleep(seconds)
 
 
@@ -99,9 +107,9 @@ async def run() -> None:
         log.info("started, time zone %s", config.tz.key)
         try:
             await asyncio.gather(
-                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler"),
-                every(SYNC_SECONDS, service.sync_once, "asana sync"),
-                every(RULES_SECONDS, service.rules_once, "rules"),
+                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", notifier),
+                every(SYNC_SECONDS, service.sync_once, "asana sync", notifier),
+                every(RULES_SECONDS, service.rules_once, "rules", notifier),
             )
         finally:
             await app.updater.stop()

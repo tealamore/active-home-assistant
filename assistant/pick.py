@@ -70,7 +70,7 @@ async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded = await _excluded_subjects(conn, now, day_start)
     cur = await conn.execute(
-        "SELECT * FROM tasks WHERE completed_at IS NULL AND NOT blocked AND due_on BETWEEN %s AND %s",
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on BETWEEN %s AND %s",
         (day, day + timedelta(days=AHEAD_DAYS)))
     rows = [t for t in await cur.fetchall() if not is_pinned(t)]
 

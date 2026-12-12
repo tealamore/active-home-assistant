@@ -68,7 +68,7 @@ async def r1_deadlines(conn, now, tz) -> list[Candidate]:
     day = local.date()
     out = []
     cur = await conn.execute(
-        "SELECT * FROM tasks WHERE completed_at IS NULL AND due_on BETWEEN %s AND %s",
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND due_on BETWEEN %s AND %s",
         (day - timedelta(days=1), day + timedelta(days=2)))
     for t in await cur.fetchall():
         if t["due_at"]:

@@ -91,3 +91,22 @@ async def test_rules_once_sends_brief_with_workflows(conn):
     morning = datetime(2026, 12, 13, 8, 30, tzinfo=CHI)
     c = await s.rules_once(morning)
     assert c.rule == "r3" and "Laundry: Washing" in n.sent[-1][0]
+
+
+async def test_every_alerts_on_repeated_crashes_and_recovery():
+    n = FakeNotifier()
+    calls = []
+
+    async def flaky():
+        calls.append(1)
+        if len(calls) <= 4:
+            raise RuntimeError("secret detail")
+        if len(calls) == 6:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.every(0, flaky, "scheduler", n)
+    assert [t for t, _ in n.sent] == [
+        "The scheduler loop has failed 3 times in a row: RuntimeError; see docker compose logs",
+        "The scheduler loop recovered.",
+    ]
