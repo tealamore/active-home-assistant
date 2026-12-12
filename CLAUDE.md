@@ -23,9 +23,21 @@ Docker Compose. See [README.md](README.md) for what it does and
 - Every change comes with tests. CI fails if total coverage goes down compared
   with the base branch (`scripts/coverage_gate.py`), so add tests rather than
   trimming them. Never skip or weaken a test to get green.
-- Run tests against a real Postgres: `TEST_DATABASE_URL=... coverage run --branch --source=assistant -m pytest -q`.
-  Asana and Telegram are faked (`httpx.MockTransport`, `tests/fakes.py`); tests
+- **Write tests that try to break the code**, not tests that restate what it
+  does. For each change, ask how it could fail and test that: bad or hostile
+  input (forged button data, odd durations, huge or empty text, wrong chat),
+  boundaries (midnight, quiet hours that wrap, DST changes, the cap's last
+  slot), failures (Asana 429/5xx/timeouts, Telegram send errors, a crash
+  mid-transaction), concurrency (two syncs, a tap while the loop runs) and
+  restarts (overdue events, duplicate deliveries). A test that can't fail when
+  the behavior is wrong isn't worth keeping.
+- **Unit and integration tests both.** Unit tests cover one function. Integration
+  tests drive the real app end to end: real Postgres, the real handlers,
+  scheduler, rules and sync wired as in `main.py`. Only the edges are stubbed:
+  Telegram and Asana HTTP (`httpx.MockTransport`, `tests/fakes.py`). A new
+  feature gets at least one integration test of its user-visible flow. Tests
   never call real services.
+- Run tests against a real Postgres: `TEST_DATABASE_URL=... coverage run --branch --source=assistant -m pytest -q`.
 - Secrets live only in `.env`, which is never committed. `.env.example` holds
   placeholders only. Keep secrets out of logs, error messages and reprs (see
   `config.py` and `errors.py`).
