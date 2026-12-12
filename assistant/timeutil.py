@@ -60,10 +60,10 @@ def parse_range(text: str) -> tuple[time, time] | None:
     parts = text.replace(" ", "").split("-")
     if len(parts) != 2:
         return None
-    a, b = parse_clock(parts[0]), parse_clock(parts[1])
-    if a is None or b is None or a == b:
+    start, end = parse_clock(parts[0]), parse_clock(parts[1])
+    if start is None or end is None or start == end:
         return None
-    return a, b
+    return start, end
 
 
 def is_quiet(now: datetime, start: time, end: time, tz: ZoneInfo) -> bool:
