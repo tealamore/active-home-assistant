@@ -10,28 +10,27 @@ from . import parse
 from .client import AsanaClient
 
 # The whole batch goes to Postgres as one JSON parameter and is written with
-# set-based statements, so a sync is a handful of statements whatever the task count.
+# set-based statements, so a sync is a fixed 8 statements whatever the task count.
 # `EXCLUDED` is Postgres's name for the row that hit the conflict, i.e. the new values.
 UPSERT_TASKS = """
 WITH incoming AS (
     SELECT * FROM jsonb_to_recordset(%(rows)s) AS x(
         gid text, name text, due_on date, due_at timestamptz, completed_at timestamptz, url text,
-        minutes int, trackable boolean, category text, subtasks jsonb, pick_options text[],
-        blocked boolean, early_ok boolean, gap_days int)
+        minutes int, trackable boolean, category text, blocked boolean, early_ok boolean, gap_days int)
 ), removed AS (
     -- Anything not returned was deleted, unassigned, or completed over 30 days ago.
     DELETE FROM tasks WHERE source = 'asana' AND external_id NOT IN (SELECT gid FROM incoming)
 )
 INSERT INTO tasks (source, external_id, name, due_on, due_at, completed_at, url, synced_at,
-                   minutes, trackable, category, subtasks, pick_options, blocked, early_ok, gap_days)
+                   minutes, trackable, category, blocked, early_ok, gap_days)
 SELECT 'asana', gid, name, due_on, due_at, completed_at, url, %(now)s,
-       minutes, trackable, category, subtasks, pick_options, blocked, early_ok, gap_days
+       minutes, trackable, category, blocked, early_ok, gap_days
 FROM incoming
 ON CONFLICT (source, external_id) DO UPDATE SET
     name = EXCLUDED.name, due_on = EXCLUDED.due_on, due_at = EXCLUDED.due_at,
     completed_at = EXCLUDED.completed_at, url = EXCLUDED.url, synced_at = EXCLUDED.synced_at,
     minutes = EXCLUDED.minutes, trackable = EXCLUDED.trackable, category = EXCLUDED.category,
-    subtasks = EXCLUDED.subtasks, pick_options = EXCLUDED.pick_options, blocked = EXCLUDED.blocked,
+    blocked = EXCLUDED.blocked,
     early_ok = EXCLUDED.early_ok, gap_days = EXCLUDED.gap_days
 """
 
@@ -40,6 +39,25 @@ INSERT INTO projects (source, external_id, name)
 SELECT DISTINCT ON (gid) 'asana', gid, name FROM jsonb_to_recordset(%(projects)s) AS x(gid text, name text)
 ON CONFLICT (source, external_id) DO UPDATE SET name = EXCLUDED.name
 """
+
+# Subtasks and pick options are owned by their task: replace them wholesale.
+REPLACE_CHILDREN = [
+    "DELETE FROM subtasks s USING tasks t WHERE t.id = s.task_id AND t.source = 'asana'",
+    """
+    INSERT INTO subtasks (task_id, position, text, minutes, done, blocked)
+    SELECT t.id, x.position, x.text, x.minutes, x.done, x.blocked
+    FROM jsonb_to_recordset(%(subtasks)s)
+         AS x(task_gid text, position int, text text, minutes int, done boolean, blocked boolean)
+    JOIN tasks t ON t.source = 'asana' AND t.external_id = x.task_gid
+    """,
+    "DELETE FROM task_pick_options o USING tasks t WHERE t.id = o.task_id AND t.source = 'asana'",
+    """
+    INSERT INTO task_pick_options (task_id, position, option)
+    SELECT t.id, x.position, x.option
+    FROM jsonb_to_recordset(%(options)s) AS x(task_gid text, position int, option text)
+    JOIN tasks t ON t.source = 'asana' AND t.external_id = x.task_gid
+    """,
+]
 
 REPLACE_LINKS = [
     "DELETE FROM task_projects tp USING tasks t WHERE t.id = tp.task_id AND t.source = 'asana'",
@@ -87,12 +105,20 @@ async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime
     rows = [to_row(t, now) for t in tasks if t.get("gid")]
     projects = [p for r in rows for p in r["projects"]]
     links = [{"task_gid": r["gid"], "project_gid": p["gid"]} for r in rows for p in r["projects"]]
+    subtasks = [{"task_gid": r["gid"], "position": i, **s} for r in rows for i, s in enumerate(r["subtasks"])]
+    options = [{"task_gid": r["gid"], "position": i, "option": o}
+               for r in rows for i, o in enumerate(r["pick_options"])]
+    children = ("projects", "subtasks", "pick_options")
     async with conn.transaction():
-        await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k != "projects"}
+        await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in children}
                                                           for r in rows]), "now": now})
         await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
         await conn.execute(REPLACE_LINKS[0])
         await conn.execute(REPLACE_LINKS[1], {"links": Jsonb(links)})
+        await conn.execute(REPLACE_CHILDREN[0])
+        await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
+        await conn.execute(REPLACE_CHILDREN[2])
+        await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
     return len(rows)
 
 
