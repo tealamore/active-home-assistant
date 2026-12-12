@@ -15,8 +15,6 @@ CREATE TABLE tasks (
     minutes       integer,
     trackable     boolean NOT NULL DEFAULT false,
     category      text,
-    subtasks      jsonb NOT NULL DEFAULT '[]',
-    pick_options  text[] NOT NULL DEFAULT '{}',
     blocked       boolean NOT NULL DEFAULT false,
     early_ok      boolean NOT NULL DEFAULT true,
     gap_days      integer,
@@ -40,11 +38,38 @@ CREATE TABLE task_projects (
 );
 CREATE INDEX task_projects_project ON task_projects (project_id);
 
--- Tasks with their project names attached, for reading.
+-- The `Subtasks:` checklist from a task's description, in order.
+CREATE TABLE subtasks (
+    task_id   bigint NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    position  integer NOT NULL,
+    text      text NOT NULL,
+    minutes   integer,
+    done      boolean NOT NULL DEFAULT false,
+    blocked   boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (task_id, position)
+);
+
+-- The `Pick one:` list from a task's description, in order.
+CREATE TABLE task_pick_options (
+    task_id   bigint NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    position  integer NOT NULL,
+    option    text NOT NULL,
+    PRIMARY KEY (task_id, position)
+);
+
+-- Read-only convenience: a task with its projects, subtasks and pick options
+-- attached, so code that reads tasks gets everything in one row. Storage stays
+-- in the tables above.
 CREATE VIEW task_list AS
 SELECT t.*,
        ARRAY(SELECT p.name FROM task_projects tp JOIN projects p ON p.id = tp.project_id
-             WHERE tp.task_id = t.id ORDER BY p.name) AS projects
+             WHERE tp.task_id = t.id ORDER BY p.name) AS projects,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('text', s.text, 'minutes', s.minutes,
+                                                     'done', s.done, 'blocked', s.blocked)
+                                  ORDER BY s.position)
+                 FROM subtasks s WHERE s.task_id = t.id), '[]'::jsonb) AS subtasks,
+       ARRAY(SELECT o.option FROM task_pick_options o WHERE o.task_id = t.id ORDER BY o.position)
+           AS pick_options
 FROM tasks t;
 
 CREATE TABLE workflows (
