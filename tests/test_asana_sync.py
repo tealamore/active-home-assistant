@@ -91,22 +91,26 @@ async def test_sync_upserts_parses_and_removes(conn):
     first = [
         task("1", "Mow back (20)", notes="Category: outside\nGap: 3d", projects=["Chores"]),
         task("2", "Research (t 100)", notes="Early: no"),
+        task("5", "Clean (15)", notes="Pick one:\n- kitchen\n- office\nSubtasks:\n- [ ] a (5)\n- [x] b (5)"),
         task("3", "Laundry", notes="Subtasks:\n- [ ] switch (5) (blocked)"),
         task("4", "Old (10)", completed=True, completed_at="2026-12-10T12:00:00Z"),
     ]
     c = AsanaClient("tok", workspace_gid="1", transport=fake_asana([first]))
-    assert await sync(conn, c, NOW) == 4
+    assert await sync(conn, c, NOW) == 5
     cur = await conn.execute("SELECT * FROM task_list ORDER BY external_id")
     rows = {r["external_id"]: r for r in await cur.fetchall()}
     assert rows["1"]["minutes"] == 20 and rows["1"]["category"] == "outside"
     assert rows["1"]["gap_days"] == 3 and rows["1"]["projects"] == ["Chores"]
     assert rows["2"]["trackable"] and not rows["2"]["early_ok"]
     assert rows["3"]["blocked"] and rows["3"]["subtasks"][0]["text"] == "switch (5)"
+    assert rows["2"]["pick_options"] == []
     assert rows["4"]["completed_at"] is not None
+    assert rows["5"]["pick_options"] == ["kitchen", "office"]
+    assert [(x["text"], x["done"]) for x in rows["5"]["subtasks"]] == [("a (5)", False), ("b (5)", True)]
     assert rows["1"]["completed_at"] is None
 
     # Second sync: task 2 renamed, task 3 gone.
-    second = [task("1", "Mow back (20)", projects=["Chores", "Static Day"]), task("2", "Research (t 60)"), first[3]]
+    second = [task("1", "Mow back (20)", projects=["Chores", "Static Day"]), task("2", "Research (t 60)"), first[4]]
     c = AsanaClient("tok", workspace_gid="1", transport=fake_asana([second]))
     await sync(conn, c, NOW)
     cur = await conn.execute("SELECT external_id, minutes FROM tasks ORDER BY external_id")
@@ -116,6 +120,9 @@ async def test_sync_upserts_parses_and_removes(conn):
         ("1", ["Chores", "Static Day"]), ("2", []), ("4", [])]
     cur = await conn.execute("SELECT count(*) AS n FROM projects")
     assert (await cur.fetchone())["n"] == 2  # project rows are shared, not duplicated per task
+    for table in ("subtasks", "task_pick_options"):  # task 5 is gone, and so are its children
+        cur = await conn.execute(f"SELECT count(*) AS n FROM {table}")
+        assert (await cur.fetchone())["n"] == 0
 
 
 async def test_failed_fetch_leaves_tasks_alone(conn):
@@ -159,6 +166,6 @@ async def test_sync_is_a_fixed_number_of_statements(conn):
         assert await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([many])), NOW) == 250
     finally:
         conn.execute = real
-    assert len(statements) == 4
+    assert len(statements) == 8
     cur = await real("SELECT count(*) AS n FROM task_projects")
     assert (await cur.fetchone())["n"] == 250
