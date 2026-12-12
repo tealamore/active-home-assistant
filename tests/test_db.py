@@ -38,3 +38,20 @@ async def test_task_unique_per_source(conn):
 async def test_event_status_is_checked(conn):
     with pytest.raises(psycopg.errors.CheckViolation):
         await conn.execute("INSERT INTO scheduled_events (kind, due_at, status) VALUES ('t', now(), 'bogus')")
+
+
+async def test_task_projects_are_normalized(conn):
+    cur = await conn.execute(
+        "INSERT INTO tasks (source, external_id, name) VALUES ('asana', '1', 'Meds') RETURNING id")
+    tid = (await cur.fetchone())["id"]
+    cur = await conn.execute(
+        "INSERT INTO projects (source, external_id, name) VALUES ('asana', '9', 'Static Day'),"
+        " ('asana', '8', 'Chores') RETURNING id")
+    pids = [r["id"] for r in await cur.fetchall()]
+    for pid in pids:
+        await conn.execute("INSERT INTO task_projects VALUES (%s, %s)", (tid, pid))
+    cur = await conn.execute("SELECT projects FROM task_list WHERE id = %s", (tid,))
+    assert (await cur.fetchone())["projects"] == ["Chores", "Static Day"]
+    await conn.execute("DELETE FROM tasks WHERE id = %s", (tid,))
+    cur = await conn.execute("SELECT count(*) AS n FROM task_projects")
+    assert (await cur.fetchone())["n"] == 0  # links go with the task

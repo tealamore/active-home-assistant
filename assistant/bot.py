@@ -25,7 +25,7 @@ from .timeutil import fmt_duration, parse_duration
 
 log = logging.getLogger(__name__)
 
-TIMER_PROMPT = "How long? For example: 20m flip the chicken"
+TIMER_PROMPT = "How long? For example: 20m water the plants"
 MAX_LABEL = 200
 
 # Inline button callbacks: prefix -> handler(update, context, *int_args)
@@ -147,7 +147,7 @@ def core_commands() -> list[Command]:
     return [
         Command("start", "Check the bot is connected", cmd_start),
         Command("laundry", "Start laundry, or see where it's at", cmd_laundry, button="Laundry"),
-        Command("timer", "Set a timer, e.g. /timer 20m flip the chicken", cmd_timer),
+        Command("timer", "Set a timer, e.g. /timer 20m water the plants", cmd_timer),
         Command("timers", "List timers, with Cancel buttons", cmd_timers, button="Timers"),
         Command("sync", "Sync Asana now", cmd_sync),
     ]

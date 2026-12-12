@@ -22,10 +22,10 @@ async def test_gate_blocks_other_chats():
 
 
 async def test_timer_set_list_cancel(conn):
-    reply = await bot.start_timer(conn, "20m flip the chicken", NOW, CHI)
-    assert reply == "Timer set: flip the chicken, in 20m (at 12:20)."
+    reply = await bot.start_timer(conn, "20m water the plants", NOW, CHI)
+    assert reply == "Timer set: water the plants, in 20m (at 12:20)."
     text, buttons = await bot.list_timers(conn, CHI)
-    assert "flip the chicken" in text
+    assert "water the plants" in text
     (label, data), = buttons[0]
     assert data.startswith("tcancel:")
     eid = int(data.split(":")[1])

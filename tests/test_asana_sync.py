@@ -13,7 +13,8 @@ NOW = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
 def task(gid, name, **kw):
     return {"gid": gid, "name": name, "notes": kw.pop("notes", ""), "completed": False,
             "due_on": "2026-12-12", "due_at": None, "permalink_url": f"https://app.asana.com/0/0/{gid}",
-            "memberships": [{"project": {"name": p}} for p in kw.pop("projects", [])], **kw}
+            "memberships": [{"project": {"gid": str(abs(hash(p)) % 10**9), "name": p}}
+                            for p in kw.pop("projects", [])], **kw}
 
 
 def fake_asana(pages, seen=None):
@@ -95,7 +96,7 @@ async def test_sync_upserts_parses_and_removes(conn):
     ]
     c = AsanaClient("tok", workspace_gid="1", transport=fake_asana([first]))
     assert await sync(conn, c, NOW) == 4
-    cur = await conn.execute("SELECT * FROM tasks ORDER BY external_id")
+    cur = await conn.execute("SELECT * FROM task_list ORDER BY external_id")
     rows = {r["external_id"]: r for r in await cur.fetchall()}
     assert rows["1"]["minutes"] == 20 and rows["1"]["category"] == "outside"
     assert rows["1"]["gap_days"] == 3 and rows["1"]["projects"] == ["Chores"]
@@ -105,11 +106,16 @@ async def test_sync_upserts_parses_and_removes(conn):
     assert rows["1"]["completed_at"] is None
 
     # Second sync: task 2 renamed, task 3 gone.
-    second = [first[0], task("2", "Research (t 60)"), first[3]]
+    second = [task("1", "Mow back (20)", projects=["Chores", "Static Day"]), task("2", "Research (t 60)"), first[3]]
     c = AsanaClient("tok", workspace_gid="1", transport=fake_asana([second]))
     await sync(conn, c, NOW)
     cur = await conn.execute("SELECT external_id, minutes FROM tasks ORDER BY external_id")
     assert [(r["external_id"], r["minutes"]) for r in await cur.fetchall()] == [("1", 20), ("2", 60), ("4", 10)]
+    cur = await conn.execute("SELECT external_id, projects FROM task_list ORDER BY external_id")
+    assert [(r["external_id"], r["projects"]) for r in await cur.fetchall()] == [
+        ("1", ["Chores", "Static Day"]), ("2", []), ("4", [])]
+    cur = await conn.execute("SELECT count(*) AS n FROM projects")
+    assert (await cur.fetchone())["n"] == 2  # project rows are shared, not duplicated per task
 
 
 async def test_failed_fetch_leaves_tasks_alone(conn):
@@ -137,3 +143,22 @@ def test_sync_monitor_warns_once_and_recovers():
     assert m.failure(err) is None  # no repeat
     assert m.success(NOW) == "Asana sync recovered."
     assert m.success(NOW) is None and m.last_success == NOW
+
+
+async def test_sync_is_a_fixed_number_of_statements(conn):
+    statements = []
+    real = conn.execute
+
+    async def counting(query, *a, **k):
+        statements.append(query)
+        return await real(query, *a, **k)
+
+    conn.execute = counting
+    many = [task(str(i), f"t{i} (5)", projects=["P"]) for i in range(1, 251)]
+    try:
+        assert await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([many])), NOW) == 250
+    finally:
+        conn.execute = real
+    assert len(statements) == 4
+    cur = await real("SELECT count(*) AS n FROM task_projects")
+    assert (await cur.fetchone())["n"] == 250
