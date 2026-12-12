@@ -18,7 +18,7 @@ def _amount(n: int, unit: str) -> timedelta:
 
 
 def parse_duration(text: str) -> tuple[timedelta, str] | None:
-    """`20m flip the chicken` -> (20 minutes, 'flip the chicken').
+    """`20m water the plants` -> (20 minutes, 'water the plants').
 
     Accepts `1h30m`, `1h 30m`, `2 h`, `45min`, and a bare leading number as minutes.
     Returns None if there's no leading duration, or it's zero or longer than a week.

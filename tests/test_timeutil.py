@@ -9,7 +9,7 @@ CHI = ZoneInfo("America/Chicago")
 
 
 @pytest.mark.parametrize("text,minutes,label", [
-    ("20m flip the chicken", 20, "flip the chicken"),
+    ("20m water the plants", 20, "water the plants"),
     ("1h30m", 90, ""),
     ("1h 30m tea", 90, "tea"),
     ("2 h laundry", 120, "laundry"),

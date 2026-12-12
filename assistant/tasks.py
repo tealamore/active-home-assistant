@@ -14,12 +14,12 @@ UNCATEGORIZED = "Uncategorized"
 async def open_due_by(conn, day: date) -> list[dict]:
     """Open tasks due on or before `day` (so overdue ones too)."""
     cur = await conn.execute(
-        "SELECT * FROM tasks WHERE completed_at IS NULL AND due_on <= %s ORDER BY due_on, name", (day,))
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND due_on <= %s ORDER BY due_on, name", (day,))
     return await cur.fetchall()
 
 
 async def get(conn, task_id: int) -> dict | None:
-    cur = await conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,))
+    cur = await conn.execute("SELECT * FROM task_list WHERE id = %s", (task_id,))
     return await cur.fetchone()
 
 

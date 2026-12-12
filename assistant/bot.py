@@ -25,7 +25,7 @@ from .timeutil import fmt_duration, parse_duration
 
 log = logging.getLogger(__name__)
 
-TIMER_PROMPT = "How long? For example: 20m flip the chicken"
+TIMER_PROMPT = "How long? For example: 20m water the plants"
 MAX_LABEL = 200
 
 # Inline button callbacks: prefix -> handler(update, context, *int_args)
@@ -233,7 +233,7 @@ def core_commands() -> list[Command]:
         Command("laundry", "Start laundry, or see where it's at", cmd_laundry, button="Laundry"),
         Command("rest", "Pause suggestions: /rest 2h or /rest tonight", cmd_rest, button="Rest"),
         Command("back", "End rest mode", cmd_back),
-        Command("timer", "Set a timer, e.g. /timer 20m flip the chicken", cmd_timer),
+        Command("timer", "Set a timer, e.g. /timer 20m water the plants", cmd_timer),
         Command("timers", "List timers, with Cancel buttons", cmd_timers, button="Timers"),
         Command("quiet", "Set quiet hours, e.g. /quiet 23:00-08:00", cmd_quiet),
         Command("status", "Rest, quiet hours, what's coming up, last sync", cmd_status, button="Status"),
