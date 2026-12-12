@@ -91,3 +91,74 @@ async def test_laundry_command_and_button(conn):
     u = make_update(data=f"wf:{wf['id']}:0:0")  # stale seq
     await bot.on_callback(u, c)
     assert u.callback_query.edits[0][0] == "That button is out of date."
+
+
+async def test_today_confirm_and_cancel_flow(conn):
+    import httpx
+    from assistant.asana.client import AsanaClient
+    from assistant.workflows import Engine
+    from tests.helpers import add_task
+    from datetime import datetime
+
+    today = datetime.now(CHI).date().isoformat()
+    tid = await add_task(conn, "Mow (20)", due=today, gid="77")
+    seen = []
+    asana = AsanaClient("tok", transport=httpx.MockTransport(
+        lambda r: seen.append(r) or httpx.Response(200, json={"data": {}})))
+    c = ctx(conn, asana=asana)
+
+    u = make_update()
+    await bot.cmd_today(u, c)
+    assert "Mow (20)" in replies(u)[0]
+
+    u = make_update(data=f"tdone:{tid}")  # tapping a task only asks
+    await bot.on_callback(u, c)
+    assert replies(u) == ['Complete "Mow (20)" in Asana?'] and seen == []
+
+    u = make_update(data=f"tno:{tid}")
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0] == "OK, left it open." and seen == []
+
+    u = make_update(data=f"tconf:{tid}")
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0] == "Completed in Asana: Mow (20)" and len(seen) == 1
+
+    u = make_update(data="tconf:999999")
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0] == "That task is gone."
+
+
+async def test_rest_back_quiet_status_handlers(conn):
+    from types import SimpleNamespace
+    from assistant.workflows import Engine
+    from tests.fakes import FakeNotifier
+
+    monitor = SimpleNamespace(last_success=None, failures=0)
+    c = ctx(conn, service=SimpleNamespace(monitor=monitor), workflows=Engine(FakeNotifier(), CHI))
+
+    u = make_update()
+    await bot.cmd_rest(u, c)
+    assert replies(u) == ["Rest for how long?"]
+    u = make_update(data="rest:60")
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0].startswith("Resting until")
+    u = make_update()
+    c.args = ["tonight"]
+    await bot.cmd_rest(u, c)
+    assert replies(u)[0].startswith("Resting until")
+    u = make_update()
+    await bot.cmd_back(u, c)
+    assert replies(u)[0].startswith("Welcome back")
+
+    u = make_update()
+    c.args = []
+    await bot.cmd_quiet(u, c)
+    assert replies(u) == [bot.QUIET_PROMPT] and c.chat_data["awaiting"] == "quiet"
+    u = make_update()
+    c.args = ["23:00-08:00"]
+    await bot.cmd_quiet(u, c)
+    assert replies(u)[0].startswith("Quiet hours set to 23:00–08:00")
+
+    u = make_update()
+    await bot.cmd_status(u, c)
+    assert replies(u)[0].startswith("Rest: off\nQuiet hours: 23:00–08:00")

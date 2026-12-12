@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from . import bot, db, scheduler
+from . import bot, completion, db, scheduler
 from .workflows import Engine
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
@@ -36,6 +36,7 @@ class Service:
         self.notifier = notifier
         self.tz = tz
         self.handlers = handlers or {}
+        self.on_failed = None
         self.monitor = SyncMonitor()
 
     async def sync_once(self, now: datetime | None = None) -> str:
@@ -57,7 +58,8 @@ class Service:
 
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
-            return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz)
+            return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
+                                        self.on_failed)
 
 
 async def run() -> None:
@@ -72,8 +74,14 @@ async def run() -> None:
     notifier = Notifier(app.bot, config.telegram_chat_id)
     service = Service(pool, asana, notifier, config.tz)
     engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
-    service.handlers.update({"timer": bot.timer_handler(notifier), **engine.handlers()})
-    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier, workflows=engine)
+    service.handlers.update({
+        "timer": bot.timer_handler(notifier),
+        completion.KIND: completion.handler(asana, notifier),
+        **engine.handlers(),
+    })
+    service.on_failed = completion.failed_hook(notifier)
+    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier,
+                        workflows=engine, asana=asana)
 
     async with app:
         await app.start()

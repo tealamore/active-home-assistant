@@ -19,7 +19,7 @@ from telegram import BotCommand, ForceReply, ReplyKeyboardMarkup, Update
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
-from . import scheduler
+from . import completion, scheduler, tasks, views
 from .notify import Button, keyboard
 from .timeutil import fmt_duration, parse_duration
 
@@ -31,6 +31,8 @@ MAX_LABEL = 200
 # Inline button callbacks: prefix -> handler(update, context, *int_args)
 # Callback data is `prefix:n[:n[:n]]`; anything else is ignored.
 CALLBACKS: dict[str, Callable] = {}
+# Text answers to a follow-up question ("How long?"): state name -> handler(update, context, text)
+FOLLOW_UPS: dict[str, Callable] = {}
 _CALLBACK = re.compile(r"^([a-z_]{1,20})((?::\d{1,18}){1,3})$")
 
 
@@ -143,18 +145,101 @@ async def _cb_workflow(update, context, workflow_id: int, seq: int = -1, index: 
 CALLBACKS["wf"] = _cb_workflow
 
 
+# ----- /today and completing in Asana -----
+
+async def cmd_today(update, context):
+    async with context.bot_data["pool"].connection() as conn:
+        text, buttons = await views.today(conn, now_utc(), context.bot_data["tz"])
+    await reply(update, context, text, buttons)
+
+
+async def _cb_task_pick(update, context, task_id: int):
+    async with context.bot_data["pool"].connection() as conn:
+        text, buttons = await views.confirm_prompt(conn, task_id)
+    await update.effective_message.reply_text(text, reply_markup=keyboard(buttons))
+
+
+async def _cb_task_confirm(update, context, task_id: int):
+    async with context.bot_data["pool"].connection() as conn:
+        async with conn.transaction():
+            task = await tasks.get(conn, task_id)
+            text = ("That task is gone." if task is None else
+                    await completion.complete(conn, context.bot_data["asana"], task, now_utc()))
+    await update.callback_query.edit_message_text(text)
+
+
+async def _cb_task_cancel(update, context, task_id: int):
+    await update.callback_query.edit_message_text("OK, left it open.")
+
+CALLBACKS.update(tdone=_cb_task_pick, tconf=_cb_task_confirm, tno=_cb_task_cancel)
+
+
+# ----- rest, quiet hours, status -----
+
+async def cmd_rest(update, context):
+    if not context.args:
+        await reply(update, context, "Rest for how long?", views.REST_BUTTONS)
+        return
+    async with context.bot_data["pool"].connection() as conn:
+        await reply(update, context, await views.set_rest(conn, " ".join(context.args), now_utc(),
+                                                          context.bot_data["tz"]))
+
+
+async def _cb_rest(update, context, minutes: int):
+    async with context.bot_data["pool"].connection() as conn:
+        text = await views.rest_minutes(conn, minutes, now_utc(), context.bot_data["tz"])
+    await update.callback_query.edit_message_text(text)
+
+CALLBACKS["rest"] = _cb_rest
+
+
+async def cmd_back(update, context):
+    async with context.bot_data["pool"].connection() as conn:
+        await reply(update, context, await views.back(conn))
+
+
+QUIET_PROMPT = "What quiet hours? For example: 23:00-08:00"
+
+
+async def _quiet_follow_up(update, context, text):
+    async with context.bot_data["pool"].connection() as conn:
+        await reply(update, context, await views.set_quiet(conn, text))
+
+FOLLOW_UPS["quiet"] = _quiet_follow_up
+
+
+async def cmd_quiet(update, context):
+    if not context.args:
+        context.chat_data["awaiting"] = "quiet"
+        await update.effective_message.reply_text(QUIET_PROMPT, reply_markup=ForceReply())
+        return
+    await _quiet_follow_up(update, context, " ".join(context.args))
+
+
+async def cmd_status(update, context):
+    data = context.bot_data
+    monitor = data["service"].monitor
+    async with data["pool"].connection() as conn:
+        wf_lines = [data["workflows"].describe(w) for w in await data["workflows"].open_all(conn)]
+        text = await views.status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines)
+    await reply(update, context, text)
+
+
 def core_commands() -> list[Command]:
+    # Keyboard buttons appear in this order: Today, Laundry, Rest, Timers, Status.
     return [
         Command("start", "Check the bot is connected", cmd_start),
+        Command("today", "Today's and overdue tasks", cmd_today, button="Today"),
         Command("laundry", "Start laundry, or see where it's at", cmd_laundry, button="Laundry"),
+        Command("rest", "Pause suggestions: /rest 2h or /rest tonight", cmd_rest, button="Rest"),
+        Command("back", "End rest mode", cmd_back),
         Command("timer", "Set a timer, e.g. /timer 20m flip the chicken", cmd_timer),
         Command("timers", "List timers, with Cancel buttons", cmd_timers, button="Timers"),
+        Command("quiet", "Set quiet hours, e.g. /quiet 23:00-08:00", cmd_quiet),
+        Command("status", "Rest, quiet hours, what's coming up, last sync", cmd_status, button="Status"),
         Command("sync", "Sync Asana now", cmd_sync),
     ]
 
-
-# Text answers to a follow-up question ("How long?"): state name -> handler(update, context, text)
-FOLLOW_UPS: dict[str, Callable] = {}
 
 
 async def _timer_follow_up(update, context, text):
