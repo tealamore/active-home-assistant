@@ -81,6 +81,19 @@ async def test_try_send_swallows_send_errors():
     await main._try_send(Down(), "hi")  # no exception
 
 
+async def test_rules_once_sends_brief_with_workflows(conn):
+    from assistant.workflows import Engine
+
+    n = FakeNotifier()
+    s = main.Service(FakePool(conn), None, n, CHI)
+    s.workflows = Engine(n, CHI, {"wash_minutes": 5})
+    await s.workflows.start(conn, "laundry", NOW)
+    morning = datetime(2026, 12, 13, 8, 30, tzinfo=CHI)
+    c = await s.rules_once(morning)
+    assert c.rule == "r3" and "Laundry: Washing" in n.sent[-1][0]
+
+
+
 async def test_every_reports_each_crash_immediately():
     from assistant.errors import ErrorReporter
 

@@ -2,7 +2,7 @@
 from zoneinfo import ZoneInfo
 
 from assistant import bot, commands, scheduler
-from assistant.commands import laundry, quiet, rest, start, status, sync, timer, today
+from assistant.commands import free, laundry, quiet, rest, start, status, sync, timer, today
 from tests.fakes import FakePool, make_context, make_update, replies
 
 CHI = ZoneInfo("America/Chicago")
@@ -163,3 +163,31 @@ async def test_rest_back_quiet_status_handlers(conn):
     u = make_update()
     await status.cmd_status(u, c)
     assert replies(u)[0].startswith("Rest: off\nQuiet hours: 23:00–08:00")
+
+
+async def test_free_and_nudge_buttons(conn):
+    from datetime import datetime
+    from tests.fakes import FakeNotifier
+    from tests.helpers import add_task
+
+    await add_task(conn, "Only (5)", due=datetime.now(CHI).date().isoformat())
+    n = FakeNotifier()
+    c = ctx(conn, notifier=n)
+    u = make_update()
+    await free.cmd_free(u, c)
+    assert replies(u) == [] and n.sent[-1][0] == "Got a few minutes? Only (5)"
+    b = n.last_buttons()
+
+    u = make_update(data=b["Snooze 1h"])
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0].startswith("Snoozed until")
+    u = make_update(data=b["Pick another"])
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0].endswith("Enjoy the free time!")
+    u = make_update()
+    await free.cmd_free(u, c)
+    assert replies(u) == ["Nothing to suggest right now. Enjoy the free time!"]
+    for label in ("Done", "Dismiss"):
+        u = make_update(data=b[label])
+        await bot.on_callback(u, c)
+        assert u.callback_query.edits

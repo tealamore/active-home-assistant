@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from . import bot, commands, completion, db, scheduler
+from . import bot, commands, completion, db, rules, scheduler
 from .commands import timer
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 
 SCHEDULER_SECONDS = 30
 SYNC_SECONDS = 600
+RULES_SECONDS = 300
 
 
 async def every(seconds: float, fn, name: str, reporter=None) -> None:
@@ -45,6 +46,7 @@ class Service:
         self.monitor = SyncMonitor()
         self.reporter = reporter
         self.on_failed = None
+        self.workflows = None
 
     async def sync_once(self, now: datetime | None = None) -> str:
         now = now or datetime.now(timezone.utc)
@@ -64,6 +66,14 @@ class Service:
         if msg:
             await _try_send(self.notifier, msg)
         return f"Synced {n} tasks from Asana."
+
+    async def rules_once(self, now: datetime | None = None):
+        """One pass of the nudge rules (R1 to R5), run every RULES_SECONDS. Open workflows
+        such as laundry are passed in so the morning brief can mention them."""
+        now = now or datetime.now(timezone.utc)
+        async with self.pool.connection() as conn:
+            lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
+            return await rules.run_once(conn, self.notifier, now, self.tz, lines)
 
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
@@ -89,9 +99,11 @@ async def run() -> None:
     service.handlers.update({
         "timer": timer.timer_handler(notifier),
         completion.KIND: completion.handler(asana, notifier),
+        "nudge_again": rules.nudge_again_handler(notifier),
         **engine.handlers(),
     })
     service.on_failed = completion.failed_hook(notifier)
+    service.workflows = engine
     app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier,
                         workflows=engine, asana=asana)
 
@@ -103,6 +115,7 @@ async def run() -> None:
             await asyncio.gather(
                 every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", reporter),
                 every(SYNC_SECONDS, service.sync_once, "asana sync", reporter),
+                every(RULES_SECONDS, service.rules_once, "rules", reporter),
             )
         except Exception as e:  # last resort: report before the container restarts us
             await reporter.report("the main process", e)
