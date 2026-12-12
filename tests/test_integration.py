@@ -209,11 +209,10 @@ async def test_timer_survives_restart(world):
 
 
 async def test_timer_fires_marked_late_after_downtime(world):
-    # Section 6 marks events over 15 minutes late. (The demo's step 5 says 5 minutes,
-    # which would fire unmarked: the spec disagrees with itself there.)
+    # Demo step 5: stop the stack, wait until 5 minutes past the timer, start it.
     await world.say("/timer 3m test")
     await world.stop()
-    world.clock.advance(minutes=20)
+    world.clock.advance(minutes=8)
     await world.start()
     await world.tick(seconds=0)
     assert world.replies()[-1] == "(late, server was down) Timer: test"
@@ -348,3 +347,9 @@ async def test_a_handler_crash_is_reported_and_answered(world, monkeypatch):
     texts = world.replies()
     assert any(t.startswith("Unexpected error in a Telegram command: RuntimeError") for t in texts)
     assert texts[-1].startswith("Something went wrong") and not any("pw@h" in t for t in texts)
+
+
+async def test_a_slow_tick_is_not_marked_late(world):
+    await world.say("/timer 3m tea")
+    await world.tick(minutes=4, seconds=59)  # within 5 minutes of due: a normal, if slow, tick
+    assert world.replies()[-1] == "Timer: tea"

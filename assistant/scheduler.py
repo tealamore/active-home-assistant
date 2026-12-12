@@ -29,7 +29,8 @@ BACKOFF: dict[str, list[int]] = {
     # Asana writes back off exponentially for about a day before giving up.
     "asana_complete": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
 }
-LATE_AFTER = timedelta(minutes=15)
+# 5 minutes or more past due means the server was down: the loop ticks every 30s.
+LATE_AFTER = timedelta(minutes=5)
 LATE_PREFIX = "(late, server was down) "
 
 # handler(conn, event_row, late, now) -> None; raise Retry to try again later.
@@ -91,7 +92,7 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
                 log.error("no handler for event kind %r (id %s)", ev["kind"], ev["id"])
                 await _update(conn, ev["id"], status="failed")
                 continue
-            late = now - ev["due_at"] > LATE_AFTER
+            late = now - ev["due_at"] >= LATE_AFTER
             try:
                 async with conn.transaction():  # savepoint: a failing handler can't poison the rest
                     await handler(conn, ev, late, now)

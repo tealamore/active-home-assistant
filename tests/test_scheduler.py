@@ -39,9 +39,10 @@ async def test_due_event_fires_once(conn):
 
 async def test_overdue_after_downtime_is_marked_late(conn):
     rec = Recorder()
-    await scheduler.schedule(conn, "timer", NOON - timedelta(minutes=16), {"label": "old"})
-    await scheduler.schedule(conn, "timer", NOON - timedelta(minutes=5), {"label": "recent"})
+    await scheduler.schedule(conn, "timer", NOON - timedelta(minutes=5), {"label": "old"})
+    await scheduler.schedule(conn, "timer", NOON - timedelta(minutes=4, seconds=59), {"label": "recent"})
     await scheduler.tick(conn, {"timer": rec}, NOON, CHI)
+    # Exactly 5 minutes late is late; a second less is a normal slow tick.
     assert rec.calls == [({"label": "old"}, True), ({"label": "recent"}, False)]
 
 
