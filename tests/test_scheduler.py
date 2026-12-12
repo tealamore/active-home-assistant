@@ -15,7 +15,7 @@ class Recorder:
         self.fail_times = fail_times
         self.exc = exc
 
-    async def __call__(self, conn, ev, late):
+    async def __call__(self, conn, ev, late, now):
         if self.fail_times:
             self.fail_times -= 1
             raise self.exc
@@ -77,7 +77,7 @@ async def test_asana_writes_use_longer_backoff(conn):
 
 
 async def test_crashing_handler_does_not_block_others(conn):
-    async def boom(c, ev, late):
+    async def boom(c, ev, late, now):
         await c.execute("SELECT 1/0")
 
     ok = Recorder()

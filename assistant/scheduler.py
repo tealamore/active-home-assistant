@@ -32,8 +32,8 @@ BACKOFF: dict[str, list[int]] = {
 LATE_AFTER = timedelta(minutes=15)
 LATE_PREFIX = "(late, server was down) "
 
-# handler(conn, event_row, late) -> None; raise Retry to try again later.
-Handler = Callable[[object, dict, bool], Awaitable[None]]
+# handler(conn, event_row, late, now) -> None; raise Retry to try again later.
+Handler = Callable[[object, dict, bool, datetime], Awaitable[None]]
 # on_failed(conn, event_row) -> None: called once when an event gives up after retries.
 FailedHook = Callable[[object, dict], Awaitable[None]]
 
@@ -94,7 +94,7 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
             late = now - ev["due_at"] > LATE_AFTER
             try:
                 async with conn.transaction():  # savepoint: a failing handler can't poison the rest
-                    await handler(conn, ev, late)
+                    await handler(conn, ev, late, now)
             except Retry as e:
                 attempts = ev["attempts"] + 1
                 backoff = BACKOFF.get(ev["kind"], DEFAULT_BACKOFF)

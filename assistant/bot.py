@@ -64,7 +64,7 @@ async def cancel_timer(conn, event_id: int) -> str:
 
 
 def timer_handler(notifier):
-    async def handle(conn, event: dict, late: bool) -> None:
+    async def handle(conn, event: dict, late: bool, now: datetime) -> None:
         text = f"⏰ {event['payload'].get('label', 'Timer')}"
         await notifier.send((scheduler.LATE_PREFIX if late else "") + text)
     return handle

@@ -58,8 +58,8 @@ async def test_timer_message_and_late_prefix():
     sent = []
     notifier = SimpleNamespace(send=lambda text, buttons=None: _rec(sent, text))
     h = bot.timer_handler(notifier)
-    await h(None, {"payload": {"label": "tea"}}, False)
-    await h(None, {"payload": {"label": "tea"}}, True)
+    await h(None, {"payload": {"label": "tea"}}, False, NOW)
+    await h(None, {"payload": {"label": "tea"}}, True, NOW)
     assert sent == ["⏰ tea", "(late, server was down) ⏰ tea"]
 
 
