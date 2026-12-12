@@ -107,3 +107,14 @@ async def test_local_tasks_are_never_sent_to_asana(conn):
     c = client(200)
     assert await completion.complete(conn, c, await task_row(conn, tid), NOW) == "That task isn't from Asana."
     assert c.seen == []
+
+
+async def test_asana_off_never_completes(conn):
+    tid = await add_task(conn, "Mow (20)", gid="555")
+    assert "turned off" in await completion.complete(conn, None, await task_row(conn, tid), NOW)
+    assert (await task_row(conn, tid))["completed_at"] is None
+
+    n = FakeNotifier()
+    ev = {"payload": {"task_id": tid, "gid": "555", "name": "Mow (20)"}}
+    await completion.handler(None, n)(conn, ev, False, NOW)
+    assert "turned off" in n.sent[0][0] and (await task_row(conn, tid))["completed_at"] is None

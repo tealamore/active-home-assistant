@@ -132,3 +132,48 @@ async def test_unexpected_sync_errors_are_reported_but_outages_wait(conn):
     s.asana = asana(status=503)
     await s.sync_once(NOW)
     assert n.sent == []  # an Asana outage only warns after 3 in a row
+
+
+async def test_asana_off_means_no_sync(conn):
+    s = main.Service(FakePool(conn), None, FakeNotifier(), CHI)
+    assert await s.sync_once(NOW) == main.ASANA_OFF
+    assert await s.refresh(NOW) is False
+
+
+async def test_refresh_reports_success_and_failure(conn):
+    n = FakeNotifier()
+    s = main.Service(FakePool(conn), asana(tasks=[{"gid": "1", "name": "a (5)", "completed": False}]), n, CHI)
+    assert await s.refresh(NOW) is True
+    s.asana = asana(status=503)
+    assert await s.refresh(NOW) is False
+
+
+async def test_syncs_do_not_overlap(conn):
+    running, overlaps = [], []
+
+    class Slow:
+        async def fetch_tasks(self, now):
+            overlaps.append(len(running))
+            running.append(1)
+            await asyncio.sleep(0.01)
+            running.pop()
+            return []
+
+    s = main.Service(FakePool(conn), Slow(), FakeNotifier(), CHI)
+    await asyncio.gather(s.sync_once(NOW), s.refresh(NOW))
+    assert overlaps == [0, 0]
+
+
+async def test_feature_flag_controls_client_and_sync_loop(conn):
+    from assistant.config import Config
+    env = {"TELEGRAM_TOKEN": "t", "TELEGRAM_CHAT_ID": "1", "ASANA_PAT": "p", "DATABASE_URL": "x"}
+    on = main.make_asana(Config.from_env(env))
+    assert isinstance(on, AsanaClient)
+    await on.aclose()
+    assert main.make_asana(Config.from_env({**env, "ASANA_ENABLED": "false"})) is None
+
+    for client, expected in ((None, 2), (object(), 3)):
+        loops = main.background_loops(main.Service(FakePool(conn), client, FakeNotifier(), CHI), None)
+        assert len(loops) == expected
+        for coro in loops:
+            coro.close()  # built, never started

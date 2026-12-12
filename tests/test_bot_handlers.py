@@ -106,11 +106,17 @@ async def test_today_confirm_and_cancel_flow(conn):
     seen = []
     asana = AsanaClient("tok", transport=httpx.MockTransport(
         lambda r: seen.append(r) or httpx.Response(200, json={"data": {}})))
-    c = ctx(conn, asana=asana)
+    refreshed = []
+
+    async def refresh():
+        refreshed.append(1)
+        return True
+
+    c = ctx(conn, asana=asana, refresh=refresh)
 
     u = make_update()
     await today.cmd_today(u, c)
-    assert "Mow (20)" in replies(u)[0]
+    assert "Mow (20)" in replies(u)[0] and refreshed == [1]  # synced with Asana first
 
     u = make_update(data=f"tdone:{tid}")  # tapping a task only asks
     await bot.on_callback(u, c)
@@ -135,7 +141,7 @@ async def test_rest_back_quiet_status_handlers(conn):
     from tests.fakes import FakeNotifier
 
     monitor = SimpleNamespace(last_success=None, failures=0)
-    c = ctx(conn, service=SimpleNamespace(monitor=monitor), workflows=Engine(FakeNotifier(), CHI))
+    c = ctx(conn, service=SimpleNamespace(monitor=monitor, asana=object()), workflows=Engine(FakeNotifier(), CHI))
 
     u = make_update()
     await rest.cmd_rest(u, c)
@@ -191,3 +197,32 @@ async def test_free_and_nudge_buttons(conn):
         u = make_update(data=b[label])
         await bot.on_callback(u, c)
         assert u.callback_query.edits
+
+
+async def test_today_says_when_asana_sync_failed(conn):
+    from datetime import datetime
+    from tests.helpers import add_task
+
+    await add_task(conn, "Mow (20)", due=datetime.now(CHI).date().isoformat())
+
+    async def refresh():
+        return False
+
+    u = make_update()
+    await today.cmd_today(u, ctx(conn, asana=object(), refresh=refresh))
+    text = replies(u)[0]
+    assert text.startswith(today.STALE_NOTE) and "Mow (20)" in text
+
+
+async def test_today_with_asana_off_skips_sync_and_complete_buttons(conn):
+    from datetime import datetime
+    from tests.helpers import add_task
+
+    await add_task(conn, "Mow (20)", due=datetime.now(CHI).date().isoformat())
+
+    async def refresh():
+        raise AssertionError("must not call Asana when it is off")
+
+    u = make_update()
+    await today.cmd_today(u, ctx(conn, asana=None, refresh=refresh))
+    assert "Mow (20)" in replies(u)[0] and "Tap a task" not in replies(u)[0]
