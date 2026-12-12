@@ -13,7 +13,8 @@ def test_check():
     ok, msg = coverage_gate.check(80.0, 79.5)
     assert not ok and "must not decrease" in msg
     assert coverage_gate.check(None, 10.0)[0]  # base without tests
-    assert not coverage_gate.check(80.0, None)[0]
+    assert not coverage_gate.check(80.0, None)[0]  # missing data counts as 0%
+    assert coverage_gate.check(None, None)[0]  # nothing measured on either side yet
 
 
 def test_reads_coverage_json(tmp_path):
