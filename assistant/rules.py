@@ -171,8 +171,6 @@ async def _blocked_by_history(conn, c: Candidate, now) -> bool:
             return True  # already sent this one
         if r["response"] in ("done", "dismissed") and c.task_buttons:
             return True
-        if r["response"] == "dismissed" and c.family == "r5":
-            return True
         if r["response"] == "snoozed" and r["snooze_until"] and r["snooze_until"] > now:
             return True
     return False

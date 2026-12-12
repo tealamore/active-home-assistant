@@ -244,3 +244,43 @@ async def test_brief_is_exempt_from_cap(conn):
     c = await rules.run_once(conn, n, at(5, 5), CHI)
     assert c.rule == "r3"
     assert await rules.run_once(conn, n, at(9), CHI) is None  # cap 0 blocks the r1:9 nudge
+
+
+async def test_snoozed_subject_is_held_back_by_engine(conn):
+    await add_task(conn, "Today (5)")
+    n = FakeNotifier()
+    await rules.run_once(conn, n, at(9), CHI)
+    sid = int(n.last_buttons()["Snooze 1h"].split(":")[1])
+    await rules.respond(conn, sid, "snooze", at(9, 1), CHI)
+    await settings.put(conn, "daily_cap", 10)
+    assert await rules.run_once(conn, n, at(10), CHI) is None  # 18:00 rule not due; nothing else
+    # A different rule for the same task during the snooze is held back too.
+    cands = await rules.r1_deadlines(conn, at(9, 30), CHI)
+    cands[0].rule = "r1:other"
+    assert await rules.filter_candidates(conn, cands, at(9, 30), CHI) == []
+
+
+async def test_free_when_telegram_is_down(conn):
+    class Down:
+        async def send(self, text, buttons=None):
+            raise SendError("NetworkError")
+
+    await add_task(conn, "Today (5)")
+    assert await rules.free(conn, Down(), at(14), CHI) == "I couldn't send that, Telegram seems to be down."
+
+
+async def test_bad_response_action(conn):
+    await conn.execute("INSERT INTO suggestions (id, rule, subject_key) VALUES (1, 'r4', 'x')")
+    with pytest.raises(ValueError):
+        await rules.respond(conn, 1, "explode", at(9), CHI)
+
+
+async def test_nudge_again_skips_answered_and_handles_taskless(conn):
+    n = FakeNotifier()
+    h = rules.nudge_again_handler(n)
+    await conn.execute("INSERT INTO suggestions (id, rule, subject_key, response, text)"
+                       " VALUES (101, 'r2', 'digest:x', 'done', 'old'), (102, 'r2', 'digest:y', 'snoozed', 'Overdue: y')")
+    await h(conn, {"payload": {"suggestion_id": 101}}, False, at(9))
+    assert n.sent == []
+    await h(conn, {"payload": {"suggestion_id": 102}}, False, at(9))
+    assert n.sent[0][0] == "Overdue: y"
