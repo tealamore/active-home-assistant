@@ -28,3 +28,14 @@ async def quiet_hours(conn) -> tuple[time, time]:
     start = parse_clock(q.get("start", "")) or time(22, 30)
     end = parse_clock(q.get("end", "")) or time(8, 30)
     return start, end
+
+
+async def rest_until(conn):
+    from datetime import datetime
+    raw = await get(conn, "rest_until")
+    return datetime.fromisoformat(raw) if raw else None
+
+
+async def resting(conn, now) -> bool:
+    until = await rest_until(conn)
+    return until is not None and until > now

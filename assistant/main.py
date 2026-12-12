@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from . import bot, commands, db, scheduler
+from . import bot, commands, completion, db, scheduler
 from .commands import timer
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -44,6 +44,7 @@ class Service:
         self.handlers = handlers or {}
         self.monitor = SyncMonitor()
         self.reporter = reporter
+        self.on_failed = None
 
     async def sync_once(self, now: datetime | None = None) -> str:
         now = now or datetime.now(timezone.utc)
@@ -67,7 +68,7 @@ class Service:
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
             return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
-                                        reporter=self.reporter)
+                                        self.on_failed, self.reporter)
 
 
 async def run() -> None:
@@ -85,8 +86,14 @@ async def run() -> None:
     asyncio.get_running_loop().set_exception_handler(reporter.asyncio_handler)
     service = Service(pool, asana, notifier, config.tz, reporter=reporter)
     engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
-    service.handlers.update({"timer": timer.timer_handler(notifier), **engine.handlers()})
-    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier, workflows=engine)
+    service.handlers.update({
+        "timer": timer.timer_handler(notifier),
+        completion.KIND: completion.handler(asana, notifier),
+        **engine.handlers(),
+    })
+    service.on_failed = completion.failed_hook(notifier)
+    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier,
+                        workflows=engine, asana=asana)
 
     async with app:
         await app.start()

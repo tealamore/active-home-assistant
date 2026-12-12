@@ -19,7 +19,13 @@ _GID = re.compile(r"^\d{1,32}$")
 
 
 class AsanaError(Exception):
-    pass
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient  # worth retrying: network trouble, 429, or a 5xx
+
+
+def _status_error(status: int, what: str) -> AsanaError:
+    return AsanaError(f"Asana returned {status}{what}", transient=status == 429 or status >= 500)
 
 
 def check_gid(gid: str) -> str:
@@ -47,9 +53,9 @@ class AsanaClient:
         try:
             r = await self._http.get(path, params=params)
         except httpx.HTTPError as e:
-            raise AsanaError(f"network error: {type(e).__name__}") from None
+            raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
         if r.status_code != 200:
-            raise AsanaError(f"Asana returned {r.status_code} for {path.split('?')[0]}")
+            raise _status_error(r.status_code, f" for {path.split('?')[0]}")
         return r.json()
 
     async def _paged(self, path: str, params: dict) -> list[dict]:
@@ -94,6 +100,6 @@ class AsanaClient:
         try:
             r = await self._http.put(f"/tasks/{gid}", json={"data": {"completed": True}})
         except httpx.HTTPError as e:
-            raise AsanaError(f"network error: {type(e).__name__}") from None
+            raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
         if r.status_code != 200:
-            raise AsanaError(f"Asana returned {r.status_code}")
+            raise _status_error(r.status_code, "")
