@@ -26,9 +26,11 @@ async def cmd_timers(update, context): ...
   command. `description` is shown in Telegram's command menu. `button` puts a
   label on the persistent keyboard, and tapping it runs the same handler.
   `order` sets the position in both the menu and the keyboard (lowest first).
-- **`@callback(prefix)`** handles inline buttons whose data looks like
-  `prefix:123`. The number after the colon is passed to the handler, for
-  example `tcancel:7` calls the handler with `7`, the timer id.
+- **`@callback(prefix)`** handles inline buttons whose data is a prefix plus
+  one to three numbers, like `tcancel:7` or `wf:7:3:0`. The numbers are passed
+  to the handler as arguments: `tcancel:7` calls it with `7` (the timer id),
+  and `wf:7:3:0` with `7, 3, 0` (workflow 7, step 3, button 0). Data in any
+  other shape is ignored, so a forged button can't pass arbitrary text.
 - **`@follow_up(state)`** handles the text you type after the bot asks a
   question such as "How long?". The command sets
   `context.chat_data["awaiting"] = state` and sends the question; your next
@@ -72,8 +74,8 @@ flowchart TD
     G -- no --> X[Dropped silently, logged]
     G -- yes --> K{What kind?}
     K -- "/command" --> C[That command's handler]
-    K -- inline button tap --> P{"data matches prefix:number<br/>and prefix is in CALLBACKS?"}
-    P -- yes --> CB["CALLBACKS[prefix](update, context, number)"]
+    K -- inline button tap --> P{"data matches prefix:n[:n[:n]]<br/>and prefix is in CALLBACKS?"}
+    P -- yes --> CB["CALLBACKS[prefix](update, context, *numbers)"]
     P -- no --> W[Logged as unknown, ignored]
     K -- plain text --> A{"chat_data['awaiting'] set?"}
     A -- yes --> F["FOLLOW_UPS[state](update, context, text)"]
