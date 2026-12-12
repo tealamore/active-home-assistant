@@ -23,9 +23,18 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # actions/checkout can't fetch this repo: it uses Git's SHA-256 object
+      # format. Fetch by hand; the token is passed per command, never saved.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          git init -q --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "$REF"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
