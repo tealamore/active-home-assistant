@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .. import settings
-from ..bot import CALLBACKS, Command, now_utc, reply
+from ..bot import callback, command, now_utc, reply
 from ..notify import Button
 from ..timeutil import is_quiet, parse_duration, quiet_end
 
@@ -45,6 +45,7 @@ async def back(conn) -> str:
     return "Welcome back. Suggestions are on again."
 
 
+@command("rest", "Pause suggestions: /rest 2h or /rest tonight", button="Rest", order=40)
 async def cmd_rest(update, context):
     if not context.args:
         await reply(update, context, "Rest for how long?", REST_BUTTONS)
@@ -54,20 +55,14 @@ async def cmd_rest(update, context):
                                                     context.bot_data["tz"]))
 
 
+@callback("rest")
 async def _cb_rest(update, context, minutes: int):
     async with context.bot_data["pool"].connection() as conn:
         text = await rest_minutes(conn, minutes, now_utc(), context.bot_data["tz"])
     await update.callback_query.edit_message_text(text)
 
 
+@command("back", "End rest mode", order=41)
 async def cmd_back(update, context):
     async with context.bot_data["pool"].connection() as conn:
         await reply(update, context, await back(conn))
-
-
-CALLBACKS["rest"] = _cb_rest
-
-COMMANDS = [
-    Command("rest", "Pause suggestions: /rest 2h or /rest tonight", cmd_rest, button="Rest"),
-    Command("back", "End rest mode", cmd_back),
-]

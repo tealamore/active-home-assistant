@@ -1,8 +1,9 @@
 """/free ("I'm free"): suggest one task now, plus the buttons on every nudge."""
 from .. import rules
-from ..bot import CALLBACKS, Command, now_utc, reply
+from ..bot import callback, command, now_utc, reply
 
 
+@command("free", "I have time now: suggest something", button="I'm free", order=30)
 async def cmd_free(update, context):
     async with context.bot_data["pool"].connection() as conn:
         text = await rules.free(conn, context.bot_data["notifier"], now_utc(), context.bot_data["tz"])
@@ -19,6 +20,7 @@ def _nudge_response(action):
     return handle
 
 
+@callback("another")
 async def _cb_pick_another(update, context, sid: int):
     async with context.bot_data["pool"].connection() as conn:
         text = await rules.pick_another(conn, context.bot_data["notifier"], sid, now_utc(),
@@ -26,7 +28,6 @@ async def _cb_pick_another(update, context, sid: int):
     await update.callback_query.edit_message_text(text)
 
 
-CALLBACKS.update(sdone=_nudge_response("done"), ssnz=_nudge_response("snooze"),
-                 sdis=_nudge_response("dismiss"), another=_cb_pick_another)
-
-COMMAND = Command("free", "I have time now: suggest something", cmd_free, button="I'm free")
+callback("sdone")(_nudge_response("done"))
+callback("ssnz")(_nudge_response("snooze"))
+callback("sdis")(_nudge_response("dismiss"))
