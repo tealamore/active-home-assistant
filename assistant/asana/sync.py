@@ -127,7 +127,8 @@ class SyncMonitor:
 
     THRESHOLD = 3
 
-    def __init__(self) -> None:
+    def __init__(self, label: str = "Asana sync") -> None:
+        self.label = label
         self.failures = 0
         self.warned = False
         self.last_success: datetime | None = None
@@ -137,12 +138,12 @@ class SyncMonitor:
         self.last_success = now
         if self.warned:
             self.warned = False
-            return "Asana sync recovered."
+            return f"{self.label} recovered."
         return None
 
     def failure(self, error: Exception) -> str | None:
         self.failures += 1
         if self.failures >= self.THRESHOLD and not self.warned:
             self.warned = True
-            return f"Asana sync has failed {self.failures} times in a row: {error}"
+            return f"{self.label} has failed {self.failures} times in a row: {error}"
         return None

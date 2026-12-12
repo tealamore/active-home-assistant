@@ -1,11 +1,72 @@
-"""Entry point: load config, migrate the database, run the service loops."""
+"""Entry point: Telegram polling plus the background loops, in one process."""
 from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
-from . import db
+from . import bot, commands, db, scheduler
+from .commands import timer
+from .errors import ErrorReporter
+from .asana.client import AsanaClient, AsanaError
+from .asana.sync import SyncMonitor, sync
 from .config import Config
+from .notify import Notifier, SendError
+
+log = logging.getLogger(__name__)
+
+SCHEDULER_SECONDS = 30
+SYNC_SECONDS = 600
+
+
+async def every(seconds: float, fn, name: str, reporter=None) -> None:
+    """Run fn forever. A crash is reported straight away (see errors.py) and the loop carries on."""
+    while True:
+        try:
+            await fn()
+        except Exception as e:
+            if reporter is None:
+                log.exception("%s loop failed", name)
+            else:
+                await reporter.report(f"the {name} loop", e)
+        await asyncio.sleep(seconds)
+
+
+class Service:
+    """The background work, separate from wiring so it can be tested with fakes."""
+
+    def __init__(self, pool, asana, notifier, tz, handlers: dict | None = None, reporter=None):
+        self.pool = pool
+        self.asana = asana
+        self.notifier = notifier
+        self.tz = tz
+        self.handlers = handlers or {}
+        self.monitor = SyncMonitor()
+        self.reporter = reporter
+
+    async def sync_once(self, now: datetime | None = None) -> str:
+        now = now or datetime.now(timezone.utc)
+        try:
+            async with self.pool.connection() as conn:
+                n = await sync(conn, self.asana, now)
+        except Exception as e:  # report, don't crash the loop
+            if not isinstance(e, AsanaError) and self.reporter is not None:
+                await self.reporter.report("the Asana sync", e)  # not an Asana outage: a bug
+            reason = str(e) if isinstance(e, AsanaError) else type(e).__name__
+            log.warning("Asana sync failed: %s", reason)
+            msg = self.monitor.failure(reason)
+            if msg:
+                await _try_send(self.notifier, msg)
+            return f"Asana sync failed: {reason}"
+        msg = self.monitor.success(now)
+        if msg:
+            await _try_send(self.notifier, msg)
+        return f"Synced {n} tasks from Asana."
+
+    async def scheduler_once(self, now: datetime | None = None) -> int:
+        async with self.pool.connection() as conn:
+            return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
+                                        reporter=self.reporter)
 
 
 async def run() -> None:
@@ -13,11 +74,42 @@ async def run() -> None:
     pool = await db.open_pool(config.database_url)
     async with pool.connection() as conn:
         await db.migrate(conn)
-    logging.getLogger(__name__).info("started, time zone %s", config.tz.key)
+    asana = AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids)
+    reporter = ErrorReporter(None)
+    app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands.all_commands(), {
+        "pool": pool, "tz": config.tz, "config": config,
+    }, reporter)
+    notifier = Notifier(app.bot, config.telegram_chat_id)
+    reporter.notifier = notifier
+    asyncio.get_running_loop().set_exception_handler(reporter.asyncio_handler)
+    service = Service(pool, asana, notifier, config.tz, reporter=reporter)
+    service.handlers["timer"] = timer.timer_handler(notifier)
+    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier)
+
+    async with app:
+        await app.start()
+        await app.updater.start_polling(allowed_updates=["message", "callback_query"])
+        log.info("started, time zone %s", config.tz.key)
+        try:
+            await asyncio.gather(
+                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", reporter),
+                every(SYNC_SECONDS, service.sync_once, "asana sync", reporter),
+            )
+        except Exception as e:  # last resort: report before the container restarts us
+            await reporter.report("the main process", e)
+            raise
+        finally:
+            await app.updater.stop()
+            await app.stop()
+            await asana.aclose()
+            await pool.close()
+
+
+async def _try_send(notifier: Notifier, text: str) -> None:
     try:
-        await asyncio.Event().wait()  # service loops are added in later changes
-    finally:
-        await pool.close()
+        await notifier.send(text)
+    except SendError as e:
+        log.warning("couldn't send warning: %s", e)
 
 
 def main() -> None:
