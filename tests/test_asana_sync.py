@@ -188,4 +188,30 @@ async def test_sync_logs_categories_by_name_without_estimate(conn):
 
 def test_category_log_skips_empty_names():
     from assistant.asana.sync import category_log
-    assert category_log([{"name": "(10)", "category": "home"}]) == []
+    assert category_log([{"name_key": "", "category": "home"}]) == []
+
+
+
+async def guesses(conn):
+    cur = await conn.execute("SELECT external_id, category, guessed_category FROM tasks ORDER BY external_id")
+    return [(r["external_id"], r["category"], r["guessed_category"]) for r in await cur.fetchall()]
+
+
+async def test_uncategorized_task_gets_a_saved_guess_on_first_sync(conn):
+    client = lambda *pages: AsanaClient("tok", workspace_gid="1", transport=fake_asana(list(pages)))  # noqa: E731
+    # A categorized task and an uncategorized repeat in the same batch: the log is
+    # written first, so the repeat already gets the guess.
+    await sync(conn, client([task("1", "Water plants (10)", notes="Category: Home"),
+                             task("2", "WATER PLANTS (5)"), task("3", "Call mom (15)")]), NOW)
+    assert await guesses(conn) == [("1", "home", None), ("2", None, "home"), ("3", None, None)]
+
+    # The guess is kept even if the log changes later...
+    await sync(conn, client([task("1", "Water plants (10)", notes="Category: Outside"),
+                             task("2", "WATER PLANTS (5)"), task("3", "Call mom (15)")]), NOW)
+    assert ("2", None, "home") in await guesses(conn)
+
+    # ...and a real category replaces it.
+    await sync(conn, client([task("1", "Water plants (10)", notes="Category: Outside"),
+                             task("2", "WATER PLANTS (5)", notes="Category: Garden"),
+                             task("3", "Call mom (15)")]), NOW)
+    assert ("2", "garden", None) in await guesses(conn)
