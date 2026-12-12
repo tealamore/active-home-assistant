@@ -79,3 +79,22 @@ async def test_try_send_swallows_send_errors():
             raise SendError("NetworkError")
 
     await main._try_send(Down(), "hi")  # no exception
+
+
+async def test_every_alerts_on_repeated_crashes_and_recovery():
+    n = FakeNotifier()
+    calls = []
+
+    async def flaky():
+        calls.append(1)
+        if len(calls) <= 4:
+            raise RuntimeError("secret detail")
+        if len(calls) == 6:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.every(0, flaky, "scheduler", n)
+    assert [t for t, _ in n.sent] == [
+        "The scheduler loop has failed 3 times in a row: RuntimeError; see docker compose logs",
+        "The scheduler loop recovered.",
+    ]
