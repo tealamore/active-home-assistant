@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 
 from . import bot, db, scheduler
-from .asana.client import AsanaClient
+from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .notify import Notifier, SendError
@@ -26,41 +26,52 @@ async def every(seconds: float, fn, name: str) -> None:
         await asyncio.sleep(seconds)
 
 
+class Service:
+    """The background work, separate from wiring so it can be tested with fakes."""
+
+    def __init__(self, pool, asana, notifier, tz, handlers: dict | None = None):
+        self.pool = pool
+        self.asana = asana
+        self.notifier = notifier
+        self.tz = tz
+        self.handlers = handlers or {}
+        self.monitor = SyncMonitor()
+
+    async def sync_once(self, now: datetime | None = None) -> str:
+        now = now or datetime.now(timezone.utc)
+        try:
+            async with self.pool.connection() as conn:
+                n = await sync(conn, self.asana, now)
+        except Exception as e:  # report, don't crash the loop
+            reason = str(e) if isinstance(e, AsanaError) else type(e).__name__
+            log.warning("Asana sync failed: %s", reason)
+            msg = self.monitor.failure(reason)
+            if msg:
+                await _try_send(self.notifier, msg)
+            return f"Asana sync failed: {reason}"
+        msg = self.monitor.success(now)
+        if msg:
+            await _try_send(self.notifier, msg)
+        return f"Synced {n} tasks from Asana."
+
+    async def scheduler_once(self, now: datetime | None = None) -> int:
+        async with self.pool.connection() as conn:
+            return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz)
+
+
 async def run() -> None:
     config = Config.from_env()
     pool = await db.open_pool(config.database_url)
     async with pool.connection() as conn:
         await db.migrate(conn)
     asana = AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids)
-    monitor = SyncMonitor()
-    commands = bot.core_commands()
-    app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands, {
+    app = bot.build_app(config.telegram_token, config.telegram_chat_id, bot.core_commands(), {
         "pool": pool, "tz": config.tz, "config": config,
     })
     notifier = Notifier(app.bot, config.telegram_chat_id)
-    handlers = {"timer": bot.timer_handler(notifier)}
-
-    async def sync_once() -> str:
-        now = datetime.now(timezone.utc)
-        try:
-            async with pool.connection() as conn:
-                n = await sync(conn, asana, now)
-        except Exception as e:  # report, don't crash the loop
-            log.warning("Asana sync failed: %s", e)
-            msg = monitor.failure(e)
-            if msg:
-                await _try_send(notifier, msg)
-            return f"Asana sync failed: {e}"
-        msg = monitor.success(now)
-        if msg:
-            await _try_send(notifier, msg)
-        return f"Synced {n} tasks from Asana."
-
-    async def scheduler_once() -> None:
-        async with pool.connection() as conn:
-            await scheduler.tick(conn, handlers, datetime.now(timezone.utc), config.tz)
-
-    app.bot_data.update(sync_now=sync_once, monitor=monitor, notifier=notifier)
+    service = Service(pool, asana, notifier, config.tz)
+    service.handlers["timer"] = bot.timer_handler(notifier)
+    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier)
 
     async with app:
         await app.start()
@@ -68,8 +79,8 @@ async def run() -> None:
         log.info("started, time zone %s", config.tz.key)
         try:
             await asyncio.gather(
-                every(SCHEDULER_SECONDS, scheduler_once, "scheduler"),
-                every(SYNC_SECONDS, sync_once, "asana sync"),
+                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler"),
+                every(SYNC_SECONDS, service.sync_once, "asana sync"),
             )
         finally:
             await app.updater.stop()
