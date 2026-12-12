@@ -226,3 +226,14 @@ async def test_today_with_asana_off_skips_sync_and_complete_buttons(conn):
     u = make_update()
     await today.cmd_today(u, ctx(conn, asana=None, refresh=refresh))
     assert "Mow (20)" in replies(u)[0] and "Tap a task" not in replies(u)[0]
+
+
+async def test_today_shows_open_laundry(conn):
+    from assistant.workflows import Engine
+    from tests.fakes import FakeNotifier
+
+    c = ctx(conn, workflows=Engine(FakeNotifier(), CHI, {"wash_minutes": 1}), asana=None)
+    await laundry.cmd_laundry(make_update(), c)
+    u = make_update()
+    await today.cmd_today(u, c)
+    assert "In progress\n- Laundry: Washing" in replies(u)[0]

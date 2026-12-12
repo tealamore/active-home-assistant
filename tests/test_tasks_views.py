@@ -115,3 +115,19 @@ async def test_guessed_category_groups_and_is_marked(conn):
     home = lines.index("home")
     assert "  • Water Plants (20) (category guessed)" in lines[home:lines.index("Uncategorized")]
     assert "  • Sweep (10)" in lines
+
+
+
+async def test_today_lists_open_workflows_and_timers(conn):
+    from assistant import scheduler
+    await add_task(conn, "Mow (20)")
+    await scheduler.schedule(conn, "timer", NOW + timedelta(minutes=20), {"label": "tea"})
+    await scheduler.schedule(conn, "nudge_again", NOW + timedelta(minutes=5), {})  # not a timer: not listed
+
+    text, _ = await today.today(conn, NOW, CHI, workflow_lines=["Laundry: Washing, next step at 12:45."])
+    assert "Mow (20)\n\nIn progress\n- Laundry: Washing, next step at 12:45.\n- Timer at 12:20: tea\n\nTap" in text
+
+
+async def test_today_without_anything_in_progress_has_no_section(conn):
+    text, _ = await today.today(conn, NOW, CHI)
+    assert "In progress" not in text
