@@ -100,3 +100,35 @@ async def test_status(conn):
     await rest.set_rest(conn, "1h", NOW, CHI)
     text = await status.status(conn, NOW, CHI, None, 4, [])
     assert "Rest: on until Sat 13:00" in text and "not yet" in text and "failing: 4" in text
+
+
+async def log_category(conn, name_key, category):
+    await conn.execute("INSERT INTO category_log VALUES (%s, %s, now())", (name_key, category))
+
+
+async def test_uncategorized_task_gets_category_from_log(conn):
+    await log_category(conn, "water plants", "home")
+    await add_task(conn, "Water Plants (20)")
+    await add_task(conn, "Sweep (10)", category="home")
+    await add_task(conn, "Something new (5)")
+    tid = await add_task(conn, "Water plants (5)", category="outside")  # its own category wins
+
+    items = await tasks.open_due_by(conn, DAY)
+    by_name = {t["name"]: t for t in items}
+    assert by_name["Water Plants (20)"]["guessed_category"] == "home"
+    assert by_name["Something new (5)"]["guessed_category"] is None
+    assert by_name["Water plants (5)"]["guessed_category"] is None
+    assert (await tasks.get(conn, tid))["category"] == "outside"
+
+    text = tasks.format_today(items, DAY)
+    lines = text.splitlines()
+    home = lines.index("home")
+    assert "  • Water Plants (20) (category guessed)" in lines[home:lines.index("Uncategorized")]
+    assert "  • Sweep (10)" in lines
+
+
+async def test_get_guesses_category_and_handles_missing(conn):
+    await log_category(conn, "sweep", "home")
+    tid = await add_task(conn, "Sweep (10)")
+    assert (await tasks.get(conn, tid))["guessed_category"] == "home"
+    assert await tasks.get(conn, 999999) is None

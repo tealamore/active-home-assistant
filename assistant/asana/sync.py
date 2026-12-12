@@ -10,7 +10,7 @@ from . import parse
 from .client import AsanaClient
 
 # The whole batch goes to Postgres as one JSON parameter and is written with
-# set-based statements, so a sync is a fixed 8 statements whatever the task count.
+# set-based statements, so a sync is a fixed 9 statements whatever the task count.
 # `EXCLUDED` is Postgres's name for the row that hit the conflict, i.e. the new values.
 UPSERT_TASKS = """
 WITH incoming AS (
@@ -71,6 +71,20 @@ REPLACE_LINKS = [
 ]
 
 
+# Remember the latest category for each task name, for guessing on repeats.
+LOG_CATEGORIES = """
+INSERT INTO category_log (name_key, category, seen_at)
+SELECT name_key, category, %(now)s FROM jsonb_to_recordset(%(log)s) AS x(name_key text, category text)
+ON CONFLICT (name_key) DO UPDATE SET category = EXCLUDED.category, seen_at = EXCLUDED.seen_at
+"""
+
+
+def category_log(rows: list[dict]) -> list[dict]:
+    """One entry per name; if two tasks share a name, the later one in the batch wins."""
+    latest = {parse.base_name(r["name"]): r["category"] for r in rows if r["category"]}
+    return [{"name_key": k, "category": c} for k, c in latest.items() if k]
+
+
 def to_row(task: dict, now: datetime) -> dict:
     name = (task.get("name") or "").strip()
     est = parse.parse_estimate(name)
@@ -119,6 +133,7 @@ async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime
         await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
         await conn.execute(REPLACE_CHILDREN[2])
         await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
+        await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
     return len(rows)
 
 

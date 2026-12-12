@@ -166,6 +166,26 @@ async def test_sync_is_a_fixed_number_of_statements(conn):
         assert await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([many])), NOW) == 250
     finally:
         conn.execute = real
-    assert len(statements) == 8
+    assert len(statements) == 9
     cur = await real("SELECT count(*) AS n FROM task_projects")
     assert (await cur.fetchone())["n"] == 250
+
+
+async def test_sync_logs_categories_by_name_without_estimate(conn):
+    first = [task("1", "Water plants (10)", notes="Category: Home"),
+             task("2", "Call mom (15)"),
+             task("3", "  water   PLANTS ", notes="Category: Outside")]
+    await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([first])), NOW)
+    cur = await conn.execute("SELECT name_key, category FROM category_log ORDER BY name_key")
+    # Uncategorized tasks are not logged; same name twice in a batch, the later one wins.
+    assert await cur.fetchall() == [{"name_key": "water plants", "category": "outside"}]
+
+    # The log outlives the task: it stays after the task leaves Asana.
+    await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([[]])), NOW)
+    cur = await conn.execute("SELECT count(*) AS n FROM category_log")
+    assert (await cur.fetchone())["n"] == 1
+
+
+def test_category_log_skips_empty_names():
+    from assistant.asana.sync import category_log
+    assert category_log([{"name": "(10)", "category": "home"}]) == []
