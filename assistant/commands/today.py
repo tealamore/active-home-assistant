@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .. import completion, tasks
-from ..bot import CALLBACKS, Command, now_utc, reply
+from ..bot import callback, command, now_utc, reply
 from ..notify import Button, keyboard
 
 MAX_TASK_BUTTONS = 20
@@ -28,12 +28,14 @@ async def confirm_prompt(conn, task_id: int) -> tuple[str, list[list[Button]] | 
     return f"Complete \"{t['name']}\" in Asana?", [[("Yes, complete it", f"tconf:{t['id']}"), ("Cancel", f"tno:{t['id']}")]]
 
 
+@command("today", "Today's and overdue tasks", button="Today", order=10)
 async def cmd_today(update, context):
     async with context.bot_data["pool"].connection() as conn:
         text, buttons = await today(conn, now_utc(), context.bot_data["tz"])
     await reply(update, context, text, buttons)
 
 
+@callback("tdone")
 async def _cb_pick(update, context, task_id: int):
     """Tapping a task only asks; it never writes to Asana."""
     async with context.bot_data["pool"].connection() as conn:
@@ -41,6 +43,7 @@ async def _cb_pick(update, context, task_id: int):
     await update.effective_message.reply_text(text, reply_markup=keyboard(buttons))
 
 
+@callback("tconf")
 async def _cb_confirm(update, context, task_id: int):
     """The only path in the bot that writes to Asana."""
     async with context.bot_data["pool"].connection() as conn:
@@ -51,10 +54,6 @@ async def _cb_confirm(update, context, task_id: int):
     await update.callback_query.edit_message_text(text)
 
 
+@callback("tno")
 async def _cb_cancel(update, context, task_id: int):
     await update.callback_query.edit_message_text("OK, left it open.")
-
-
-CALLBACKS.update(tdone=_cb_pick, tconf=_cb_confirm, tno=_cb_cancel)
-
-COMMAND = Command("today", "Today's and overdue tasks", cmd_today, button="Today")

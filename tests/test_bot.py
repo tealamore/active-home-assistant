@@ -104,3 +104,19 @@ def test_build_app_registers_gate_first():
     assert app.bot_data["chat_id"] == 42
     gate_handlers = app.handlers[-1]
     assert len(gate_handlers) == 1 and gate_handlers[0].callback is bot.gate
+
+
+def test_commands_register_themselves_in_order():
+    cmds = commands.all_commands()
+    names = [c.name for c in cmds]
+    assert names[0] == "start" and len(names) == len(set(names))
+    assert [c.order for c in cmds] == sorted(c.order for c in cmds)
+    assert commands.all_commands() == cmds  # importing again doesn't duplicate
+
+
+def test_registering_twice_is_an_error():
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        bot.command("start", "dup")(lambda u, c: None)
+    with _pytest.raises(ValueError):
+        bot.callback("tcancel")(lambda u, c, n: None)

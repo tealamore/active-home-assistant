@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .. import scheduler, settings
-from ..bot import Command, now_utc, reply
+from ..bot import command, now_utc, reply
 from ..timeutil import fmt_duration, is_quiet
 
 
@@ -38,6 +38,7 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
     return "\n".join(lines)
 
 
+@command("status", "Rest, quiet hours, what's coming up, last sync", button="Status", order=70)
 async def cmd_status(update, context):
     data = context.bot_data
     monitor = data["service"].monitor
@@ -45,6 +46,3 @@ async def cmd_status(update, context):
         wf_lines = [data["workflows"].describe(w) for w in await data["workflows"].open_all(conn)]
         text = await status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines)
     await reply(update, context, text)
-
-
-COMMAND = Command("status", "Rest, quiet hours, what's coming up, last sync", cmd_status, button="Status")

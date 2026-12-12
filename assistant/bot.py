@@ -23,9 +23,14 @@ from .notify import Button, keyboard
 
 log = logging.getLogger(__name__)
 
-# Inline button callbacks: prefix -> handler(update, context, *int_args)
-# Callback data is `prefix:n[:n[:n]]`; anything else is ignored.
+# Filled in by the @command, @callback and @follow_up decorators below, when
+# assistant/commands/ is imported.
+COMMANDS: list["Command"] = []
+# Inline button callbacks: prefix -> handler(update, context, *numbers)
 CALLBACKS: dict[str, Callable] = {}
+# Button data is a short prefix plus one to three numbers, e.g. "tcancel:12" or
+# "wf:7:3:0" (workflow 7, step 3, button 0). Anything else is ignored, so a
+# forged button can't smuggle in arbitrary text.
 _CALLBACK = re.compile(r"^([a-z_]{1,20})((?::\d{1,18}){1,3})$")
 # Text answers to a follow-up question ("How long?"): state name -> handler(update, context, text)
 FOLLOW_UPS: dict[str, Callable] = {}
@@ -44,6 +49,35 @@ class Command:
     description: str
     handler: Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]
     button: str | None = None  # label on the persistent keyboard, if any
+    order: int = 100           # position in the menu and on the keyboard
+
+
+def command(name: str, description: str, button: str | None = None, order: int = 100):
+    """Register a function as a /command. The menu and keyboard are built from these."""
+    def register(fn):
+        if any(c.name == name for c in COMMANDS):
+            raise ValueError(f"/{name} is registered twice")
+        COMMANDS.append(Command(name, description, fn, button, order))
+        return fn
+    return register
+
+
+def callback(prefix: str):
+    """Register a handler for inline buttons whose data starts with `prefix:`."""
+    def register(fn):
+        if prefix in CALLBACKS:
+            raise ValueError(f"callback {prefix!r} is registered twice")
+        CALLBACKS[prefix] = fn
+        return fn
+    return register
+
+
+def follow_up(state: str):
+    """Register a handler for the text answer to a question like "How long?"."""
+    def register(fn):
+        FOLLOW_UPS[state] = fn
+        return fn
+    return register
 
 
 async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -72,7 +106,9 @@ async def on_callback(update: Update, context):
     if handler is None:
         log.warning("unknown callback data")
         return
-    await handler(update, context, *(int(n) for n in m.group(2)[1:].split(":")))
+    # ":7:3:0" -> (7, 3, 0): the numbers after the prefix, passed to the handler as arguments.
+    numbers = [int(n) for n in m.group(2).lstrip(":").split(":")]
+    await handler(update, context, *numbers)
 
 
 def error_handler(reporter):

@@ -6,7 +6,7 @@ from datetime import datetime
 from telegram import ForceReply
 
 from .. import scheduler
-from ..bot import CALLBACKS, FOLLOW_UPS, Command, now_utc, reply
+from ..bot import callback, command, follow_up, now_utc, reply
 from ..notify import Button
 from ..timeutil import fmt_duration, parse_duration
 
@@ -50,6 +50,7 @@ def timer_handler(notifier):
     return handle
 
 
+@command("timer", "Set a timer, e.g. /timer 20m water the plants", order=50)
 async def cmd_timer(update, context):
     text = " ".join(context.args or [])
     if not text:
@@ -59,27 +60,22 @@ async def cmd_timer(update, context):
     await _set(update, context, text)
 
 
+@follow_up("timer")
 async def _set(update, context, text):
     async with context.bot_data["pool"].connection() as conn:
         await reply(update, context, await start_timer(conn, text, now_utc(), context.bot_data["tz"]))
 
 
+@command("timers", "List timers, with Cancel buttons", button="Timers", order=51)
 async def cmd_timers(update, context):
     async with context.bot_data["pool"].connection() as conn:
         text, buttons = await list_timers(conn, context.bot_data["tz"])
     await reply(update, context, text, buttons)
 
 
+@callback("tcancel")
 async def _cb_cancel(update, context, event_id: int):
     async with context.bot_data["pool"].connection() as conn:
         text = await cancel_timer(conn, event_id)
     await update.callback_query.edit_message_text(text)
 
-
-FOLLOW_UPS["timer"] = _set
-CALLBACKS["tcancel"] = _cb_cancel
-
-COMMANDS = [
-    Command("timer", "Set a timer, e.g. /timer 20m water the plants", cmd_timer),
-    Command("timers", "List timers, with Cancel buttons", cmd_timers, button="Timers"),
-]
