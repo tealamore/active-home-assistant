@@ -67,6 +67,11 @@ pip install -r requirements-dev.txt
 TEST_DATABASE_URL=postgresql://postgres:test@localhost:5432/test pytest
 ```
 
+`tests/test_integration.py` runs the app end to end, wired exactly as in
+production (`main.assemble`), against Postgres. Only Telegram's and Asana's HTTP
+are replaced, by the stubs in `tests/stubs.py`. Those tests follow the spec's
+acceptance demo and also try to break it.
+
 Tests that need Postgres are skipped when `TEST_DATABASE_URL` is unset. CI
 runs everything against a Postgres 16 service container.
 
