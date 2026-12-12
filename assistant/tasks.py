@@ -23,6 +23,11 @@ async def get(conn, task_id: int) -> dict | None:
     return await cur.fetchone()
 
 
+def category(task: dict) -> str | None:
+    """The task's own Category:, or else the guess saved when it was first synced."""
+    return task["category"] or task["guessed_category"]
+
+
 def is_pinned(task: dict, pinned: str = PINNED_PROJECT) -> bool:
     return bool(pinned) and any(p.casefold() == pinned.casefold() for p in task["projects"])
 
@@ -57,7 +62,7 @@ def group(tasks: list[dict], pinned: str = PINNED_PROJECT) -> list[tuple[str, li
         elif not t["minutes"] and not open_subtasks(t["subtasks"]):
             no_est.append(t)
         else:
-            cats.setdefault(t["category"] or UNCATEGORIZED, []).append(t)
+            cats.setdefault(category(t) or UNCATEGORIZED, []).append(t)
 
     def avg(items):
         total = count = 0
@@ -81,7 +86,8 @@ def group(tasks: list[dict], pinned: str = PINNED_PROJECT) -> list[tuple[str, li
 
 
 def task_lines(task: dict, day: date) -> list[str]:
-    lines = [f"  • {task['name']}"]
+    guessed = " (category guessed)" if not task["category"] and task["guessed_category"] else ""
+    lines = [f"  • {task['name']}{guessed}"]
     for s in open_subtasks(task["subtasks"]):
         lines.append(f"      ◦ {s['text']}" + (" (blocked)" if s["blocked"] else ""))
     choice = daily_choice(task, day)

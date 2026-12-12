@@ -44,6 +44,10 @@ if a same-named task was done in the last 3 days). Its only write to Asana is
 completing a task you confirmed in `/today`; if Asana is down that is retried
 for about a day.
 
+A task with no `Category:` gets the category last seen on a task with the same
+name (ignoring case and the estimate) and is marked "(category guessed)" in
+`/today`. The guess is only used for grouping here and is never written to Asana.
+
 ## Back up
 
 `scripts/backup.sh` dumps the database to `backups/` and keeps 14 days. Add it

@@ -166,6 +166,52 @@ async def test_sync_is_a_fixed_number_of_statements(conn):
         assert await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([many])), NOW) == 250
     finally:
         conn.execute = real
-    assert len(statements) == 8
+    assert len(statements) == 9
     cur = await real("SELECT count(*) AS n FROM task_projects")
     assert (await cur.fetchone())["n"] == 250
+
+
+async def test_sync_logs_categories_by_name_without_estimate(conn):
+    first = [task("1", "Water plants (10)", notes="Category: Home"),
+             task("2", "Call mom (15)"),
+             task("3", "  water   PLANTS ", notes="Category: Outside")]
+    await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([first])), NOW)
+    cur = await conn.execute("SELECT name_key, category FROM category_log ORDER BY name_key")
+    # Uncategorized tasks are not logged; same name twice in a batch, the later one wins.
+    assert await cur.fetchall() == [{"name_key": "water plants", "category": "outside"}]
+
+    # The log outlives the task: it stays after the task leaves Asana.
+    await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([[]])), NOW)
+    cur = await conn.execute("SELECT count(*) AS n FROM category_log")
+    assert (await cur.fetchone())["n"] == 1
+
+
+def test_category_log_skips_empty_names():
+    from assistant.asana.sync import category_log
+    assert category_log([{"name_key": "", "category": "home"}]) == []
+
+
+
+async def guesses(conn):
+    cur = await conn.execute("SELECT external_id, category, guessed_category FROM tasks ORDER BY external_id")
+    return [(r["external_id"], r["category"], r["guessed_category"]) for r in await cur.fetchall()]
+
+
+async def test_uncategorized_task_gets_a_saved_guess_on_first_sync(conn):
+    client = lambda *pages: AsanaClient("tok", workspace_gid="1", transport=fake_asana(list(pages)))  # noqa: E731
+    # A categorized task and an uncategorized repeat in the same batch: the log is
+    # written first, so the repeat already gets the guess.
+    await sync(conn, client([task("1", "Water plants (10)", notes="Category: Home"),
+                             task("2", "WATER PLANTS (5)"), task("3", "Call mom (15)")]), NOW)
+    assert await guesses(conn) == [("1", "home", None), ("2", None, "home"), ("3", None, None)]
+
+    # The guess is kept even if the log changes later...
+    await sync(conn, client([task("1", "Water plants (10)", notes="Category: Outside"),
+                             task("2", "WATER PLANTS (5)"), task("3", "Call mom (15)")]), NOW)
+    assert ("2", None, "home") in await guesses(conn)
+
+    # ...and a real category replaces it.
+    await sync(conn, client([task("1", "Water plants (10)", notes="Category: Outside"),
+                             task("2", "WATER PLANTS (5)", notes="Category: Garden"),
+                             task("3", "Call mom (15)")]), NOW)
+    assert ("2", "garden", None) in await guesses(conn)

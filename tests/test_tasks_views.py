@@ -100,3 +100,16 @@ async def test_status(conn):
     await rest.set_rest(conn, "1h", NOW, CHI)
     text = await status.status(conn, NOW, CHI, None, 4, [])
     assert "Rest: on until Sat 13:00" in text and "not yet" in text and "failing: 4" in text
+
+
+
+async def test_guessed_category_groups_and_is_marked(conn):
+    await add_task(conn, "Water Plants (20)", guessed_category="home")
+    await add_task(conn, "Sweep (10)", category="home")
+    await add_task(conn, "Something new (5)")
+
+    items = await tasks.open_due_by(conn, DAY)
+    lines = tasks.format_today(items, DAY).splitlines()
+    home = lines.index("home")
+    assert "  • Water Plants (20) (category guessed)" in lines[home:lines.index("Uncategorized")]
+    assert "  • Sweep (10)" in lines

@@ -9,17 +9,17 @@ async def add_task(conn, name, due="2026-12-12", gid=None, **kw):
     row = {
         "external_id": gid or str(abs(hash((name, due))) % 10**12),
         "name": name, "due_on": due, "minutes": est.minutes, "trackable": est.trackable,
-        "category": kw.pop("category", None),
+        "category": kw.pop("category", None), "guessed_category": kw.pop("guessed_category", None),
         "blocked": kw.pop("blocked", False), "early_ok": kw.pop("early_ok", True),
         "gap_days": kw.pop("gap_days", None), "completed_at": kw.pop("completed_at", None),
         "due_at": kw.pop("due_at", None), "source": kw.pop("source", "asana"),
     }
     assert not kw, kw
     cur = await conn.execute(
-        "INSERT INTO tasks (source, external_id, name, due_on, due_at, minutes, trackable, category,"
+        "INSERT INTO tasks (source, external_id, name, due_on, due_at, minutes, trackable, category, guessed_category,"
         " blocked, early_ok, gap_days, completed_at, url) VALUES"
         " (%(source)s, %(external_id)s, %(name)s, %(due_on)s, %(due_at)s, %(minutes)s, %(trackable)s,"
-        " %(category)s, %(blocked)s, %(early_ok)s, %(gap_days)s, %(completed_at)s,"
+        " %(category)s, %(guessed_category)s, %(blocked)s, %(early_ok)s, %(gap_days)s, %(completed_at)s,"
         " 'https://app.asana.com/0/0/' || %(external_id)s) RETURNING id", row)
     tid = (await cur.fetchone())["id"]
     for p in projects:
