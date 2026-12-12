@@ -75,3 +75,30 @@ async def test_subtasks_and_pick_options_have_their_own_tables(conn):
     for table in ("subtasks", "task_pick_options"):
         cur = await conn.execute(f"SELECT count(*) AS n FROM {table}")
         assert (await cur.fetchone())["n"] == 0
+
+
+async def test_002_carries_over_old_list_columns():
+    """Run 001 alone, store lists the old way, then 002 moves them into tables."""
+    import os
+    import psycopg
+    from psycopg.rows import dict_row
+    from assistant import db as dbmod
+
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL not set")
+    c = await psycopg.AsyncConnection.connect(url, row_factory=dict_row)
+    try:
+        await c.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+        await c.execute(dbmod.migration_files()[0].read_text())
+        await c.execute(
+            "INSERT INTO tasks (source, external_id, name, subtasks, pick_options) VALUES ('asana', '1', 'x',"
+            " '[{\"text\": \"a (5)\", \"minutes\": 5, \"done\": false, \"blocked\": true}]', '{kitchen,office}')")
+        await c.execute(dbmod.migration_files()[1].read_text())
+        cur = await c.execute("SELECT subtasks, pick_options FROM task_list")
+        row = await cur.fetchone()
+        assert row["subtasks"] == [{"text": "a (5)", "minutes": 5, "done": False, "blocked": True}]
+        assert row["pick_options"] == ["kitchen", "office"]
+    finally:
+        await c.rollback()
+        await c.close()

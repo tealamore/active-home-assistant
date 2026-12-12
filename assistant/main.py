@@ -5,7 +5,9 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from . import bot, completion, db, rules, scheduler
+from . import bot, commands, completion, db, rules, scheduler
+from .commands import timer
+from .errors import ErrorReporter
 from .workflows import Engine
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
@@ -19,35 +21,32 @@ SYNC_SECONDS = 600
 RULES_SECONDS = 300
 
 
-async def every(seconds: float, fn, name: str, notifier=None) -> None:
-    """Run fn forever. If it crashes 3 times in a row you get one Telegram message
-    (and one when it recovers), so problems show up on your phone, not just in the logs."""
-    monitor = SyncMonitor(label=f"The {name} loop")
+async def every(seconds: float, fn, name: str, reporter=None) -> None:
+    """Run fn forever. A crash is reported straight away (see errors.py) and the loop carries on."""
     while True:
         try:
             await fn()
         except Exception as e:
-            log.exception("%s loop failed", name)
-            msg = monitor.failure(f"{type(e).__name__}; see docker compose logs")
-        else:
-            msg = monitor.success(datetime.now(timezone.utc))
-        if msg and notifier is not None:
-            await _try_send(notifier, msg)
+            if reporter is None:
+                log.exception("%s loop failed", name)
+            else:
+                await reporter.report(f"the {name} loop", e)
         await asyncio.sleep(seconds)
 
 
 class Service:
     """The background work, separate from wiring so it can be tested with fakes."""
 
-    def __init__(self, pool, asana, notifier, tz, handlers: dict | None = None):
+    def __init__(self, pool, asana, notifier, tz, handlers: dict | None = None, reporter=None):
         self.pool = pool
         self.asana = asana
         self.notifier = notifier
         self.tz = tz
         self.handlers = handlers or {}
+        self.monitor = SyncMonitor()
+        self.reporter = reporter
         self.on_failed = None
         self.workflows = None
-        self.monitor = SyncMonitor()
 
     async def sync_once(self, now: datetime | None = None) -> str:
         now = now or datetime.now(timezone.utc)
@@ -55,6 +54,8 @@ class Service:
             async with self.pool.connection() as conn:
                 n = await sync(conn, self.asana, now)
         except Exception as e:  # report, don't crash the loop
+            if not isinstance(e, AsanaError) and self.reporter is not None:
+                await self.reporter.report("the Asana sync", e)  # not an Asana outage: a bug
             reason = str(e) if isinstance(e, AsanaError) else type(e).__name__
             log.warning("Asana sync failed: %s", reason)
             msg = self.monitor.failure(reason)
@@ -75,7 +76,7 @@ class Service:
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
             return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
-                                        self.on_failed)
+                                        self.on_failed, self.reporter)
 
 
 async def run() -> None:
@@ -84,14 +85,17 @@ async def run() -> None:
     async with pool.connection() as conn:
         await db.migrate(conn)
     asana = AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids)
-    app = bot.build_app(config.telegram_token, config.telegram_chat_id, bot.core_commands(), {
+    reporter = ErrorReporter(None)
+    app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands.all_commands(), {
         "pool": pool, "tz": config.tz, "config": config,
-    })
+    }, reporter)
     notifier = Notifier(app.bot, config.telegram_chat_id)
-    service = Service(pool, asana, notifier, config.tz)
+    reporter.notifier = notifier
+    asyncio.get_running_loop().set_exception_handler(reporter.asyncio_handler)
+    service = Service(pool, asana, notifier, config.tz, reporter=reporter)
     engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
     service.handlers.update({
-        "timer": bot.timer_handler(notifier),
+        "timer": timer.timer_handler(notifier),
         completion.KIND: completion.handler(asana, notifier),
         "nudge_again": rules.nudge_again_handler(notifier),
         **engine.handlers(),
@@ -107,10 +111,13 @@ async def run() -> None:
         log.info("started, time zone %s", config.tz.key)
         try:
             await asyncio.gather(
-                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", notifier),
-                every(SYNC_SECONDS, service.sync_once, "asana sync", notifier),
-                every(RULES_SECONDS, service.rules_once, "rules", notifier),
+                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", reporter),
+                every(SYNC_SECONDS, service.sync_once, "asana sync", reporter),
+                every(RULES_SECONDS, service.rules_once, "rules", reporter),
             )
+        except Exception as e:  # last resort: report before the container restarts us
+            await reporter.report("the main process", e)
+            raise
         finally:
             await app.updater.stop()
             await app.stop()

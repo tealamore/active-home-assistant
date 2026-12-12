@@ -93,20 +93,42 @@ async def test_rules_once_sends_brief_with_workflows(conn):
     assert c.rule == "r3" and "Laundry: Washing" in n.sent[-1][0]
 
 
-async def test_every_alerts_on_repeated_crashes_and_recovery():
+
+async def test_every_reports_each_crash_immediately():
+    from assistant.errors import ErrorReporter
+
     n = FakeNotifier()
     calls = []
 
     async def flaky():
         calls.append(1)
-        if len(calls) <= 4:
+        if len(calls) == 1:
             raise RuntimeError("secret detail")
-        if len(calls) == 6:
-            raise asyncio.CancelledError
+        if len(calls) == 2:
+            raise KeyError("x")
+        raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await main.every(0, flaky, "scheduler", n)
+        await main.every(0, flaky, "scheduler", ErrorReporter(n))
     assert [t for t, _ in n.sent] == [
-        "The scheduler loop has failed 3 times in a row: RuntimeError; see docker compose logs",
-        "The scheduler loop recovered.",
+        "Unexpected error in the scheduler loop: RuntimeError. Details are in docker compose logs.",
+        "Unexpected error in the scheduler loop: KeyError. Details are in docker compose logs.",
     ]
+    assert "secret" not in str(n.sent)
+
+
+async def test_unexpected_sync_errors_are_reported_but_outages_wait(conn):
+    from assistant.errors import ErrorReporter
+
+    class Broken:
+        async def fetch_tasks(self, now):
+            raise RuntimeError("bug")
+
+    n = FakeNotifier()
+    s = main.Service(FakePool(conn), Broken(), n, CHI, reporter=ErrorReporter(n))
+    await s.sync_once(NOW)
+    assert n.sent[0][0].startswith("Unexpected error in the Asana sync: RuntimeError")
+    n.sent.clear()
+    s.asana = asana(status=503)
+    await s.sync_once(NOW)
+    assert n.sent == []  # an Asana outage only warns after 3 in a row

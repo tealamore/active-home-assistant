@@ -177,7 +177,7 @@ async def _blocked_by_history(conn, c: Candidate, now) -> bool:
 
 
 async def filter_candidates(conn, cands: list[Candidate], now, tz) -> list[Candidate]:
-    from .views import resting  # local import: views imports tasks, which is fine, but keep load order simple
+    from .settings import resting
 
     if await resting(conn, now):
         cands = [c for c in cands if c.critical]

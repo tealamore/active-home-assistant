@@ -1,7 +1,8 @@
 """The Telegram handlers, driven with fake updates against the real test database."""
 from zoneinfo import ZoneInfo
 
-from assistant import bot, scheduler
+from assistant import bot, commands, scheduler
+from assistant.commands import free, laundry, quiet, rest, start, status, sync, timer, today
 from tests.fakes import FakePool, make_context, make_update, replies
 
 CHI = ZoneInfo("America/Chicago")
@@ -13,7 +14,7 @@ def ctx(conn, **extra):
 
 async def test_start_replies():
     u = make_update()
-    await bot.cmd_start(u, make_context({}))
+    await start.cmd_start(u, make_context({}))
     assert "connected" in replies(u)[0]
 
 
@@ -21,20 +22,20 @@ async def test_timer_command_with_and_without_args(conn):
     c = ctx(conn)
     u = make_update()
     c.args = ["10m", "tea"]
-    await bot.cmd_timer(u, c)
+    await timer.cmd_timer(u, c)
     assert replies(u)[0].startswith("Timer set: tea, in 10m")
 
     u = make_update()
     c.args = []
-    await bot.cmd_timer(u, c)
-    assert replies(u) == [bot.TIMER_PROMPT] and c.chat_data["awaiting"] == "timer"
+    await timer.cmd_timer(u, c)
+    assert replies(u) == [timer.TIMER_PROMPT] and c.chat_data["awaiting"] == "timer"
 
 
 async def test_timers_and_cancel_callback(conn):
     c = ctx(conn)
     eid = await scheduler.schedule(conn, "timer", __import__("datetime").datetime.now(CHI), {"label": "x"})
     u = make_update()
-    await bot.cmd_timers(u, c)
+    await timer.cmd_timers(u, c)
     assert "x" in replies(u)[0]
     u = make_update(data=f"tcancel:{eid}")
     await bot.on_callback(u, c)
@@ -55,12 +56,12 @@ async def test_sync_command_uses_service():
         return "Synced 3 tasks from Asana."
 
     u = make_update()
-    await bot.cmd_sync(u, make_context({"sync_now": sync_now}))
+    await sync.cmd_sync(u, make_context({"sync_now": sync_now}))
     assert replies(u) == ["Synced 3 tasks from Asana."]
 
 
 async def test_text_routing(conn):
-    app = bot.build_app("123:abc", 42, bot.core_commands(), {"pool": FakePool(conn), "tz": CHI})
+    app = bot.build_app("123:abc", 42, commands.all_commands(), {"pool": FakePool(conn), "tz": CHI})
     on_text = [h for h in app.handlers[0] if h.__class__.__name__ == "MessageHandler"][0].callback
 
     c = make_context(app.bot_data)
@@ -85,7 +86,7 @@ async def test_laundry_command_and_button(conn):
     n = FakeNotifier()
     c = ctx(conn, workflows=Engine(n, CHI, {"wash_minutes": 1}))
     u = make_update()
-    await bot.cmd_laundry(u, c)
+    await laundry.cmd_laundry(u, c)
     assert replies(u)[0].startswith("Started. Laundry: Washing")
     (wf,) = await c.bot_data["workflows"].open_all(conn)
     u = make_update(data=f"wf:{wf['id']}:0:0")  # stale seq
@@ -100,15 +101,15 @@ async def test_today_confirm_and_cancel_flow(conn):
     from tests.helpers import add_task
     from datetime import datetime
 
-    today = datetime.now(CHI).date().isoformat()
-    tid = await add_task(conn, "Mow (20)", due=today, gid="77")
+    day = datetime.now(CHI).date().isoformat()
+    tid = await add_task(conn, "Mow (20)", due=day, gid="77")
     seen = []
     asana = AsanaClient("tok", transport=httpx.MockTransport(
         lambda r: seen.append(r) or httpx.Response(200, json={"data": {}})))
     c = ctx(conn, asana=asana)
 
     u = make_update()
-    await bot.cmd_today(u, c)
+    await today.cmd_today(u, c)
     assert "Mow (20)" in replies(u)[0]
 
     u = make_update(data=f"tdone:{tid}")  # tapping a task only asks
@@ -137,30 +138,30 @@ async def test_rest_back_quiet_status_handlers(conn):
     c = ctx(conn, service=SimpleNamespace(monitor=monitor), workflows=Engine(FakeNotifier(), CHI))
 
     u = make_update()
-    await bot.cmd_rest(u, c)
+    await rest.cmd_rest(u, c)
     assert replies(u) == ["Rest for how long?"]
     u = make_update(data="rest:60")
     await bot.on_callback(u, c)
     assert u.callback_query.edits[0][0].startswith("Resting until")
     u = make_update()
     c.args = ["tonight"]
-    await bot.cmd_rest(u, c)
+    await rest.cmd_rest(u, c)
     assert replies(u)[0].startswith("Resting until")
     u = make_update()
-    await bot.cmd_back(u, c)
+    await rest.cmd_back(u, c)
     assert replies(u)[0].startswith("Welcome back")
 
     u = make_update()
     c.args = []
-    await bot.cmd_quiet(u, c)
-    assert replies(u) == [bot.QUIET_PROMPT] and c.chat_data["awaiting"] == "quiet"
+    await quiet.cmd_quiet(u, c)
+    assert replies(u) == [quiet.QUIET_PROMPT] and c.chat_data["awaiting"] == "quiet"
     u = make_update()
     c.args = ["23:00-08:00"]
-    await bot.cmd_quiet(u, c)
+    await quiet.cmd_quiet(u, c)
     assert replies(u)[0].startswith("Quiet hours set to 23:00–08:00")
 
     u = make_update()
-    await bot.cmd_status(u, c)
+    await status.cmd_status(u, c)
     assert replies(u)[0].startswith("Rest: off\nQuiet hours: 23:00–08:00")
 
 
@@ -173,7 +174,7 @@ async def test_free_and_nudge_buttons(conn):
     n = FakeNotifier()
     c = ctx(conn, notifier=n)
     u = make_update()
-    await bot.cmd_free(u, c)
+    await free.cmd_free(u, c)
     assert replies(u) == [] and n.sent[-1][0] == "Got a few minutes? Only (5)"
     b = n.last_buttons()
 
@@ -184,7 +185,7 @@ async def test_free_and_nudge_buttons(conn):
     await bot.on_callback(u, c)
     assert u.callback_query.edits[0][0].endswith("Enjoy the free time!")
     u = make_update()
-    await bot.cmd_free(u, c)
+    await free.cmd_free(u, c)
     assert replies(u) == ["Nothing to suggest right now. Enjoy the free time!"]
     for label in ("Done", "Dismiss"):
         u = make_update(data=b[label])

@@ -4,7 +4,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant import rules, scheduler, settings, views
+from assistant import rules, scheduler, settings
+from assistant.commands import rest
 from assistant.notify import SendError
 from tests.fakes import FakeNotifier
 from tests.helpers import add_task
@@ -111,7 +112,7 @@ async def test_quiet_hours_block_everything(conn):
 async def test_rest_mode_lets_only_critical_through(conn):
     await add_task(conn, "Five (5)")
     await add_task(conn, "Essay (60)", due_at=at(16))
-    await views.set_rest(conn, "2h", at(13), CHI)
+    await rest.set_rest(conn, "2h", at(13), CHI)
     n = FakeNotifier()
     c = await rules.run_once(conn, n, at(13, 1), CHI)  # essay is 3h away: critical
     assert c.rule == "r1:3h"
