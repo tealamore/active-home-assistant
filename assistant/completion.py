@@ -30,6 +30,8 @@ async def _already_queued(conn, task_id: int) -> bool:
 
 async def complete(conn, client, task: dict, now: datetime) -> str:
     """Try now; queue retries if Asana is temporarily unavailable."""
+    if client is None:
+        return "Asana is turned off, so I can't complete tasks there."
     if task["source"] != "asana":
         return "That task isn't from Asana."
     if task["completed_at"] is not None:
@@ -54,6 +56,9 @@ def handler(client, notifier):
     """Scheduler handler for queued completions."""
     async def handle(conn, ev, late, now):
         p = ev["payload"]
+        if client is None:  # queued before Asana was turned off
+            await notifier.send(f"Asana is turned off, so \"{p['name']}\" wasn't completed there.")
+            return
         try:
             await client.complete_task(p["gid"])
         except AsanaError as e:

@@ -43,3 +43,15 @@ def test_secrets_not_in_repr():
 
 def test_tz_defaults_to_utc():
     assert Config.from_env({k: v for k, v in BASE.items() if k != "TZ"}).tz.key == "UTC"
+
+
+def test_asana_flag_defaults_on_and_off_needs_no_token():
+    assert Config.from_env(BASE).asana_enabled is True
+    off = Config.from_env({**BASE, "ASANA_ENABLED": "false", "ASANA_PAT": ""})
+    assert off.asana_enabled is False and off.asana_pat is None
+    assert Config.from_env({**BASE, "ASANA_ENABLED": " Yes "}).asana_enabled is True
+
+
+def test_asana_flag_rejects_typos():
+    with pytest.raises(ConfigError, match="ASANA_ENABLED"):
+        Config.from_env({**BASE, "ASANA_ENABLED": "flase"})

@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 SCHEDULER_SECONDS = 30
 SYNC_SECONDS = 600
 RULES_SECONDS = 300
+ASANA_OFF = "Asana is turned off (ASANA_ENABLED=false), so there's nothing to sync."
 
 
 async def every(seconds: float, fn, name: str, reporter=None) -> None:
@@ -44,12 +45,23 @@ class Service:
         self.tz = tz
         self.handlers = handlers or {}
         self.monitor = SyncMonitor()
+        self._sync_lock = asyncio.Lock()  # /today and the loop must not write the same rows at once
         self.reporter = reporter
         self.on_failed = None
         self.workflows = None
 
     async def sync_once(self, now: datetime | None = None) -> str:
-        now = now or datetime.now(timezone.utc)
+        if self.asana is None:
+            return ASANA_OFF
+        async with self._sync_lock:
+            return await self._sync(now or datetime.now(timezone.utc))
+
+    async def refresh(self, now: datetime | None = None) -> bool:
+        """Sync before showing tasks, so Asana stays the source of truth. False if it failed."""
+        await self.sync_once(now)
+        return self.asana is not None and self.monitor.failures == 0
+
+    async def _sync(self, now: datetime) -> str:
         try:
             async with self.pool.connection() as conn:
                 n = await sync(conn, self.asana, now)
@@ -81,12 +93,27 @@ class Service:
                                         self.on_failed, self.reporter)
 
 
+def make_asana(config: Config) -> AsanaClient | None:
+    """The Asana feature flag: when it's off there is no client, so nothing can call Asana."""
+    if not config.asana_enabled:
+        return None
+    return AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids)
+
+
+def background_loops(service: Service, reporter) -> list:
+    loops = [every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", reporter),
+             every(RULES_SECONDS, service.rules_once, "rules", reporter)]
+    if service.asana is not None:
+        loops.append(every(SYNC_SECONDS, service.sync_once, "asana sync", reporter))
+    return loops
+
+
 async def run() -> None:
     config = Config.from_env()
     pool = await db.open_pool(config.database_url)
     async with pool.connection() as conn:
         await db.migrate(conn)
-    asana = AsanaClient(config.asana_pat, config.asana_workspace_gid, config.asana_project_gids)
+    asana = make_asana(config)
     reporter = ErrorReporter(None)
     app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands.all_commands(), {
         "pool": pool, "tz": config.tz, "config": config,
@@ -104,26 +131,23 @@ async def run() -> None:
     })
     service.on_failed = completion.failed_hook(notifier)
     service.workflows = engine
-    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier,
+    app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana)
 
     async with app:
         await app.start()
         await app.updater.start_polling(allowed_updates=["message", "callback_query"])
-        log.info("started, time zone %s", config.tz.key)
+        log.info("started, time zone %s, Asana %s", config.tz.key, "on" if asana else "off")
         try:
-            await asyncio.gather(
-                every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", reporter),
-                every(SYNC_SECONDS, service.sync_once, "asana sync", reporter),
-                every(RULES_SECONDS, service.rules_once, "rules", reporter),
-            )
+            await asyncio.gather(*background_loops(service, reporter))
         except Exception as e:  # last resort: report before the container restarts us
             await reporter.report("the main process", e)
             raise
         finally:
             await app.updater.stop()
             await app.stop()
-            await asana.aclose()
+            if asana is not None:
+                await asana.aclose()
             await pool.close()
 
 

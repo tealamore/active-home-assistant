@@ -10,12 +10,15 @@ from ..notify import Button, keyboard
 MAX_TASK_BUTTONS = 20
 
 
-async def today(conn, now: datetime, tz) -> tuple[str, list[list[Button]]]:
+STALE_NOTE = "(Couldn't reach Asana just now, so this is from the last sync. See /status.)"
+
+
+async def today(conn, now: datetime, tz, can_complete: bool = True) -> tuple[str, list[list[Button]]]:
     day = now.astimezone(tz).date()
     items = await tasks.open_due_by(conn, day)
     text = tasks.format_today(items, day)
     buttons = [[(f"Complete: {t['name'][:40]}", f"tdone:{t['id']}")]
-               for t in items if t["source"] == "asana"][:MAX_TASK_BUTTONS]
+               for t in items if can_complete and t["source"] == "asana"][:MAX_TASK_BUTTONS]
     if buttons:
         text += "\n\nTap a task below to complete it in Asana (you'll be asked to confirm)."
     return text, buttons
@@ -30,8 +33,13 @@ async def confirm_prompt(conn, task_id: int) -> tuple[str, list[list[Button]] | 
 
 @command("today", "Today's and overdue tasks", button="Today", order=10)
 async def cmd_today(update, context):
+    asana_on = context.bot_data.get("asana") is not None
+    # While Asana is the source of truth, pull from it first. Off: show what we have.
+    fresh = await context.bot_data["refresh"]() if asana_on else True
     async with context.bot_data["pool"].connection() as conn:
-        text, buttons = await today(conn, now_utc(), context.bot_data["tz"])
+        text, buttons = await today(conn, now_utc(), context.bot_data["tz"], can_complete=asana_on)
+    if not fresh:
+        text = f"{STALE_NOTE}\n\n{text}"
     await reply(update, context, text, buttons)
 
 

@@ -100,6 +100,8 @@ async def test_status(conn):
     await rest.set_rest(conn, "1h", NOW, CHI)
     text = await status.status(conn, NOW, CHI, None, 4, [])
     assert "Rest: on until Sat 13:00" in text and "not yet" in text and "failing: 4" in text
+    off = await status.status(conn, NOW, CHI, None, 0, [], asana_on=False)
+    assert "Asana: turned off" in off and "Last Asana sync" not in off
 
 
 

@@ -9,7 +9,7 @@ from ..timeutil import fmt_duration, is_quiet
 
 
 async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failures: int,
-                 workflow_lines: list[str]) -> str:
+                 workflow_lines: list[str], asana_on: bool = True) -> str:
     until = await settings.rest_until(conn)
     start, end = await settings.quiet_hours(conn)
     cap = await settings.get(conn, "daily_cap", 6)
@@ -28,7 +28,9 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
         for ev in upcoming:
             label = ev["payload"].get("label") or ev["payload"].get("name") or ev["kind"].replace("_", " ")
             lines.append(f"  - {ev['due_at'].astimezone(tz):%a %H:%M}  {label}")
-    if last_sync:
+    if not asana_on:
+        lines.append("Asana: turned off")
+    elif last_sync:
         lines.append(f"Last Asana sync: {fmt_duration(now - last_sync)} ago" if now - last_sync >= timedelta(minutes=1)
                      else "Last Asana sync: just now")
     else:
@@ -44,5 +46,6 @@ async def cmd_status(update, context):
     monitor = data["service"].monitor
     async with data["pool"].connection() as conn:
         wf_lines = [data["workflows"].describe(w) for w in await data["workflows"].open_all(conn)]
-        text = await status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines)
+        text = await status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines,
+                            asana_on=data["service"].asana is not None)
     await reply(update, context, text)

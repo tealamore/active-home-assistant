@@ -44,6 +44,12 @@ if a same-named task was done in the last 3 days). Its only write to Asana is
 completing a task you confirmed in `/today`; if Asana is down that is retried
 for about a day.
 
+`/today` syncs with Asana before it answers, since Asana is the source of
+truth. If Asana can't be reached it shows the last sync and says so. Setting
+`ASANA_ENABLED=false` turns the whole Asana integration off: no client is
+created, nothing calls Asana, and `/today` shows local tasks without Complete
+buttons.
+
 A task with no `Category:` gets the category last seen on a task with the same
 name (ignoring case and the estimate) and is marked "(category guessed)" in
 `/today`. The guess is only used for grouping here and is never written to Asana.
