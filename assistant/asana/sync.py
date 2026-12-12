@@ -1,0 +1,148 @@
+"""Copy Asana tasks into the local `tasks` table."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from . import parse
+from .client import AsanaClient
+
+# The whole batch goes to Postgres as one JSON parameter and is written with
+# set-based statements, so a sync is a fixed 8 statements whatever the task count.
+# `EXCLUDED` is Postgres's name for the row that hit the conflict, i.e. the new values.
+UPSERT_TASKS = """
+WITH incoming AS (
+    SELECT * FROM jsonb_to_recordset(%(rows)s) AS x(
+        gid text, name text, due_on date, due_at timestamptz, completed_at timestamptz, url text,
+        minutes int, trackable boolean, category text, blocked boolean, early_ok boolean, gap_days int)
+), removed AS (
+    -- Anything not returned was deleted, unassigned, or completed over 30 days ago.
+    DELETE FROM tasks WHERE source = 'asana' AND external_id NOT IN (SELECT gid FROM incoming)
+)
+INSERT INTO tasks (source, external_id, name, due_on, due_at, completed_at, url, synced_at,
+                   minutes, trackable, category, blocked, early_ok, gap_days)
+SELECT 'asana', gid, name, due_on, due_at, completed_at, url, %(now)s,
+       minutes, trackable, category, blocked, early_ok, gap_days
+FROM incoming
+ON CONFLICT (source, external_id) DO UPDATE SET
+    name = EXCLUDED.name, due_on = EXCLUDED.due_on, due_at = EXCLUDED.due_at,
+    completed_at = EXCLUDED.completed_at, url = EXCLUDED.url, synced_at = EXCLUDED.synced_at,
+    minutes = EXCLUDED.minutes, trackable = EXCLUDED.trackable, category = EXCLUDED.category,
+    blocked = EXCLUDED.blocked,
+    early_ok = EXCLUDED.early_ok, gap_days = EXCLUDED.gap_days
+"""
+
+UPSERT_PROJECTS = """
+INSERT INTO projects (source, external_id, name)
+SELECT DISTINCT ON (gid) 'asana', gid, name FROM jsonb_to_recordset(%(projects)s) AS x(gid text, name text)
+ON CONFLICT (source, external_id) DO UPDATE SET name = EXCLUDED.name
+"""
+
+# Subtasks and pick options are owned by their task: replace them wholesale.
+REPLACE_CHILDREN = [
+    "DELETE FROM subtasks s USING tasks t WHERE t.id = s.task_id AND t.source = 'asana'",
+    """
+    INSERT INTO subtasks (task_id, position, text, minutes, done, blocked)
+    SELECT t.id, x.position, x.text, x.minutes, x.done, x.blocked
+    FROM jsonb_to_recordset(%(subtasks)s)
+         AS x(task_gid text, position int, text text, minutes int, done boolean, blocked boolean)
+    JOIN tasks t ON t.source = 'asana' AND t.external_id = x.task_gid
+    """,
+    "DELETE FROM task_pick_options o USING tasks t WHERE t.id = o.task_id AND t.source = 'asana'",
+    """
+    INSERT INTO task_pick_options (task_id, position, option)
+    SELECT t.id, x.position, x.option
+    FROM jsonb_to_recordset(%(options)s) AS x(task_gid text, position int, option text)
+    JOIN tasks t ON t.source = 'asana' AND t.external_id = x.task_gid
+    """,
+]
+
+REPLACE_LINKS = [
+    "DELETE FROM task_projects tp USING tasks t WHERE t.id = tp.task_id AND t.source = 'asana'",
+    """
+    INSERT INTO task_projects (task_id, project_id)
+    SELECT DISTINCT t.id, p.id
+    FROM jsonb_to_recordset(%(links)s) AS x(task_gid text, project_gid text)
+    JOIN tasks t ON t.source = 'asana' AND t.external_id = x.task_gid
+    JOIN projects p ON p.source = 'asana' AND p.external_id = x.project_gid
+    """,
+]
+
+
+def to_row(task: dict, now: datetime) -> dict:
+    name = (task.get("name") or "").strip()
+    est = parse.parse_estimate(name)
+    desc = parse.parse_description(task.get("notes"))
+    completed_at = task.get("completed_at")
+    if task.get("completed") and not completed_at:
+        completed_at = now.isoformat()
+    projects = [m.get("project") or {} for m in task.get("memberships") or []]
+    return {
+        "gid": str(task["gid"]),
+        "name": name,
+        "projects": [{"gid": str(p["gid"]), "name": p.get("name") or ""} for p in projects if p.get("gid")],
+        "due_on": task.get("due_on"),
+        "due_at": task.get("due_at"),
+        "completed_at": completed_at if task.get("completed") else None,
+        "url": task.get("permalink_url"),
+        "minutes": est.minutes,
+        "trackable": est.trackable,
+        "category": desc.category,
+        "subtasks": [s.as_dict() for s in desc.subtasks],
+        "pick_options": desc.pick_options,
+        "blocked": parse.is_blocked(desc),
+        "early_ok": desc.early_ok,
+        "gap_days": desc.gap_days,
+    }
+
+
+async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime | None = None) -> int:
+    """Fetch, then replace the Asana rows in one transaction. Returns the number of tasks."""
+    now = now or datetime.now(timezone.utc)
+    tasks = await client.fetch_tasks(now)  # raises before touching the DB if Asana fails
+    rows = [to_row(t, now) for t in tasks if t.get("gid")]
+    projects = [p for r in rows for p in r["projects"]]
+    links = [{"task_gid": r["gid"], "project_gid": p["gid"]} for r in rows for p in r["projects"]]
+    subtasks = [{"task_gid": r["gid"], "position": i, **s} for r in rows for i, s in enumerate(r["subtasks"])]
+    options = [{"task_gid": r["gid"], "position": i, "option": o}
+               for r in rows for i, o in enumerate(r["pick_options"])]
+    children = ("projects", "subtasks", "pick_options")
+    async with conn.transaction():
+        await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in children}
+                                                          for r in rows]), "now": now})
+        await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
+        await conn.execute(REPLACE_LINKS[0])
+        await conn.execute(REPLACE_LINKS[1], {"links": Jsonb(links)})
+        await conn.execute(REPLACE_CHILDREN[0])
+        await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
+        await conn.execute(REPLACE_CHILDREN[2])
+        await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
+    return len(rows)
+
+
+class SyncMonitor:
+    """One warning after 3 failures in a row, and one message when it recovers."""
+
+    THRESHOLD = 3
+
+    def __init__(self) -> None:
+        self.failures = 0
+        self.warned = False
+        self.last_success: datetime | None = None
+
+    def success(self, now: datetime) -> str | None:
+        self.failures = 0
+        self.last_success = now
+        if self.warned:
+            self.warned = False
+            return "Asana sync recovered."
+        return None
+
+    def failure(self, error: Exception) -> str | None:
+        self.failures += 1
+        if self.failures >= self.THRESHOLD and not self.warned:
+            self.warned = True
+            return f"Asana sync has failed {self.failures} times in a row: {error}"
+        return None

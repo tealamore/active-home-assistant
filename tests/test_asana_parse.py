@@ -1,0 +1,103 @@
+import pytest
+
+from assistant.asana import parse
+
+
+@pytest.mark.parametrize("name,minutes,trackable", [
+    ("Mow back (20)", 20, False),
+    ("Research (t 120)", 120, True),
+    ("Research (T120)", 120, True),
+    ("Call dentist", None, False),
+    ("Read ch. (3) notes (15)", 15, False),   # last estimate wins
+    ("Broken (0)", None, False),
+    ("Weird (abc)", None, False),
+])
+def test_estimate(name, minutes, trackable):
+    assert parse.parse_estimate(name) == parse.Estimate(minutes, trackable)
+
+
+def test_weights_match_plugin_examples():
+    assert parse.weight(20) == 3
+    assert parse.weight(5) == 12
+    assert parse.weight(60) == 1
+    assert parse.chunks(120) == [30, 30, 30, 30]
+    # README: Research (t 100) counts once with chunk weights added up: 2x3 + 6 = 12
+    assert parse.chunks(100) == [30, 30, 30, 10]
+    assert parse.weight(100, trackable=True) == 12
+    assert parse.weight(None) == 0
+
+
+def test_base_name_ignores_estimate_and_case():
+    assert parse.base_name("Mow  Back (20)") == parse.base_name("mow back (t 45)") == "mow back"
+
+
+FULL = """Category: Home
+Some notes the plugin leaves alone.
+
+Subtasks:
+- [ ] switch (5)
+- [x] wash (10)
+- [ ] fold (15) (blocked)
+- [ ] no estimate
+
+Pick one:
+- kitchen
+- office
+- garage
+
+Early: no
+Gap: 3d
+"""
+
+
+def test_full_description():
+    d = parse.parse_description(FULL)
+    assert d.category == "home"
+    assert [s.as_dict() for s in d.subtasks] == [
+        {"text": "switch (5)", "minutes": 5, "done": False, "blocked": False},
+        {"text": "wash (10)", "minutes": 10, "done": True, "blocked": False},
+        {"text": "fold (15)", "minutes": 15, "done": False, "blocked": True},
+        {"text": "no estimate", "minutes": None, "done": False, "blocked": False},
+    ]
+    assert d.pick_options == ["kitchen", "office", "garage"]
+    assert d.early_ok is False
+    assert d.gap_days == 3
+    assert not parse.is_blocked(d)
+
+
+def test_empty_description_defaults():
+    d = parse.parse_description(None)
+    assert d == parse.Description()
+    assert d.early_ok is True and d.gap_days is None
+
+
+def test_pick_list_ends_at_next_key_line():
+    d = parse.parse_description("Pick one:\n- a\n- b\nSubtasks:\n- [ ] x (5)")
+    assert d.pick_options == ["a", "b"]
+    assert [s.text for s in d.subtasks] == ["x (5)"]
+
+
+def test_first_category_wins_and_odd_lines_ignored():
+    d = parse.parse_description("Category: outside\nCategory: home\nGap: soon\nEarly: yes")
+    assert d.category == "outside"
+    assert d.gap_days is None and d.early_ok is True
+
+
+@pytest.mark.parametrize("gap,days", [("Gap: 7", 7), ("Gap: 2D", 2), ("Gap: 0d", None), ("Gap: -1d", None)])
+def test_gap_values(gap, days):
+    assert parse.parse_description(gap).gap_days == days
+
+
+def test_blocked_when_all_open_subtasks_blocked():
+    d = parse.parse_description("Subtasks:\n- [ ] a (5) (blocked)\n- [x] b (5)")
+    assert parse.is_blocked(d)
+
+
+def test_blocked_marker_line():
+    assert parse.is_blocked(parse.parse_description("Blocked: yes"))
+    assert not parse.is_blocked(parse.parse_description("Blocked: no"))
+
+
+def test_hostile_input_is_just_text():
+    d = parse.parse_description("Category: '; DROP TABLE tasks; --\n" + "x" * 100_000)
+    assert d.category == "'; drop table tasks; --"
