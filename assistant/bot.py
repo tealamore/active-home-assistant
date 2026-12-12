@@ -28,6 +28,11 @@ log = logging.getLogger(__name__)
 TIMER_PROMPT = "How long? For example: 20m flip the chicken"
 MAX_LABEL = 200
 
+# Inline button callbacks: prefix -> handler(update, context, *int_args)
+# Callback data is `prefix:n[:n[:n]]`; anything else is ignored.
+CALLBACKS: dict[str, Callable] = {}
+_CALLBACK = re.compile(r"^([a-z_]{1,20})((?::\d{1,18}){1,3})$")
+
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
@@ -122,9 +127,26 @@ async def cmd_sync(update, context):
     await reply(update, context, await context.bot_data["sync_now"]())
 
 
+async def cmd_laundry(update, context):
+    async with context.bot_data["pool"].connection() as conn:
+        async with conn.transaction():
+            text, buttons = await context.bot_data["workflows"].start(conn, "laundry", now_utc())
+    await reply(update, context, text, buttons)
+
+
+async def _cb_workflow(update, context, workflow_id: int, seq: int = -1, index: int = -1):
+    async with context.bot_data["pool"].connection() as conn:
+        async with conn.transaction():
+            text = await context.bot_data["workflows"].press(conn, workflow_id, seq, index, now_utc())
+    await update.callback_query.edit_message_text(text)
+
+CALLBACKS["wf"] = _cb_workflow
+
+
 def core_commands() -> list[Command]:
     return [
         Command("start", "Check the bot is connected", cmd_start),
+        Command("laundry", "Start laundry, or see where it's at", cmd_laundry, button="Laundry"),
         Command("timer", "Set a timer, e.g. /timer 20m flip the chicken", cmd_timer),
         Command("timers", "List timers, with Cancel buttons", cmd_timers, button="Timers"),
         Command("sync", "Sync Asana now", cmd_sync),
@@ -141,9 +163,6 @@ async def _timer_follow_up(update, context, text):
 
 FOLLOW_UPS["timer"] = _timer_follow_up
 
-# Inline button callbacks: prefix -> handler(update, context, int_arg)
-CALLBACKS: dict[str, Callable] = {}
-_CALLBACK = re.compile(r"^([a-z_]{1,20}):(\d{1,18})$")
 
 
 async def _cb_timer_cancel(update, context, event_id: int):
@@ -162,7 +181,7 @@ async def on_callback(update: Update, context):
     if handler is None:
         log.warning("unknown callback data")
         return
-    await handler(update, context, int(m.group(2)))
+    await handler(update, context, *(int(n) for n in m.group(2)[1:].split(":")))
 
 
 def build_app(token: str, chat_id: int, commands: list[Command], bot_data: dict) -> Application:

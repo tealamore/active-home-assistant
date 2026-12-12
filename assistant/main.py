@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 
 from . import bot, db, scheduler
+from .workflows import Engine
 from .asana.client import AsanaClient
 from .asana.sync import SyncMonitor, sync
 from .config import Config
@@ -38,7 +39,8 @@ async def run() -> None:
         "pool": pool, "tz": config.tz, "config": config,
     })
     notifier = Notifier(app.bot, config.telegram_chat_id)
-    handlers = {"timer": bot.timer_handler(notifier)}
+    engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
+    handlers = {"timer": bot.timer_handler(notifier), **engine.handlers()}
 
     async def sync_once() -> str:
         now = datetime.now(timezone.utc)
@@ -60,7 +62,7 @@ async def run() -> None:
         async with pool.connection() as conn:
             await scheduler.tick(conn, handlers, datetime.now(timezone.utc), config.tz)
 
-    app.bot_data.update(sync_now=sync_once, monitor=monitor, notifier=notifier)
+    app.bot_data.update(sync_now=sync_once, monitor=monitor, notifier=notifier, workflows=engine)
 
     async with app:
         await app.start()
