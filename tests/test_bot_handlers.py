@@ -2,7 +2,7 @@
 from zoneinfo import ZoneInfo
 
 from assistant import bot, commands, scheduler
-from assistant.commands import start, sync, timer
+from assistant.commands import laundry, start, sync, timer
 from tests.fakes import FakePool, make_context, make_update, replies
 
 CHI = ZoneInfo("America/Chicago")
@@ -77,3 +77,18 @@ async def test_text_routing(conn):
     u = make_update("hello there")
     await on_text(u, c)
     assert "buttons and commands" in replies(u)[0]
+
+
+async def test_laundry_command_and_button(conn):
+    from assistant.workflows import Engine
+    from tests.fakes import FakeNotifier
+
+    n = FakeNotifier()
+    c = ctx(conn, workflows=Engine(n, CHI, {"wash_minutes": 1}))
+    u = make_update()
+    await laundry.cmd_laundry(u, c)
+    assert replies(u)[0].startswith("Started. Laundry: Washing")
+    (wf,) = await c.bot_data["workflows"].open_all(conn)
+    u = make_update(data=f"wf:{wf['id']}:0:0")  # stale seq
+    await bot.on_callback(u, c)
+    assert u.callback_query.edits[0][0] == "That button is out of date."

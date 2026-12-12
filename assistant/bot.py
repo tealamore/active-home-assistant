@@ -26,9 +26,12 @@ log = logging.getLogger(__name__)
 # Filled in by the @command, @callback and @follow_up decorators below, when
 # assistant/commands/ is imported.
 COMMANDS: list["Command"] = []
-# Inline button callbacks: prefix -> handler(update, context, int_arg)
+# Inline button callbacks: prefix -> handler(update, context, *numbers)
 CALLBACKS: dict[str, Callable] = {}
-_CALLBACK = re.compile(r"^([a-z_]{1,20}):(\d{1,18})$")
+# Button data is a short prefix plus one to three numbers, e.g. "tcancel:12" or
+# "wf:7:3:0" (workflow 7, step 3, button 0). Anything else is ignored, so a
+# forged button can't smuggle in arbitrary text.
+_CALLBACK = re.compile(r"^([a-z_]{1,20})((?::\d{1,18}){1,3})$")
 # Text answers to a follow-up question ("How long?"): state name -> handler(update, context, text)
 FOLLOW_UPS: dict[str, Callable] = {}
 
@@ -103,7 +106,9 @@ async def on_callback(update: Update, context):
     if handler is None:
         log.warning("unknown callback data")
         return
-    await handler(update, context, int(m.group(2)))
+    # ":7:3:0" -> (7, 3, 0): the numbers after the prefix, passed to the handler as arguments.
+    numbers = [int(n) for n in m.group(2).lstrip(":").split(":")]
+    await handler(update, context, *numbers)
 
 
 def error_handler(reporter):

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from . import bot, commands, db, scheduler
 from .commands import timer
 from .errors import ErrorReporter
+from .workflows import Engine
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
@@ -83,8 +84,9 @@ async def run() -> None:
     reporter.notifier = notifier
     asyncio.get_running_loop().set_exception_handler(reporter.asyncio_handler)
     service = Service(pool, asana, notifier, config.tz, reporter=reporter)
-    service.handlers["timer"] = timer.timer_handler(notifier)
-    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier)
+    engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
+    service.handlers.update({"timer": timer.timer_handler(notifier), **engine.handlers()})
+    app.bot_data.update(sync_now=service.sync_once, service=service, notifier=notifier, workflows=engine)
 
     async with app:
         await app.start()
