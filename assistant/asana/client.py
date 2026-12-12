@@ -13,7 +13,7 @@ import httpx
 API = "https://app.asana.com/api/1.0"
 TASK_FIELDS = ",".join([
     "name", "notes", "due_on", "due_at", "completed", "completed_at",
-    "permalink_url", "memberships.project.name",
+    "permalink_url", "memberships.project.name",  # project gid comes back too
 ])
 _GID = re.compile(r"^\d{1,32}$")
 
@@ -54,8 +54,8 @@ class AsanaClient:
 
     async def _paged(self, path: str, params: dict) -> list[dict]:
         out: list[dict] = []
-        params = {**params, "limit": 100}
-        for _ in range(100):  # hard stop: 10,000 tasks
+        params = {**params, "limit": 100}  # Asana's maximum page size
+        for _ in range(100):  # our own safety stop (10,000 tasks), so a bad API response can't loop forever
             body = await self._get(path, params)
             out.extend(body.get("data", []))
             nxt = (body.get("next_page") or {}).get("offset")
