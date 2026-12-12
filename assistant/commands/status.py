@@ -1,0 +1,50 @@
+"""/status: rest and quiet state, nudges today, what's next, last Asana sync. Doubles as a health check."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from .. import scheduler, settings
+from ..bot import Command, now_utc, reply
+from ..timeutil import fmt_duration, is_quiet
+
+
+async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failures: int,
+                 workflow_lines: list[str]) -> str:
+    until = await settings.rest_until(conn)
+    start, end = await settings.quiet_hours(conn)
+    cap = await settings.get(conn, "daily_cap", 6)
+    day_start = datetime.combine(now.astimezone(tz).date(), datetime.min.time(), tzinfo=tz)
+    cur = await conn.execute("SELECT count(*) AS n FROM suggestions WHERE sent_at >= %s", (day_start,))
+    sent = (await cur.fetchone())["n"]
+    lines = [
+        f"Rest: on until {until.astimezone(tz):%a %H:%M}" if until and until > now else "Rest: off",
+        f"Quiet hours: {start:%H:%M}–{end:%H:%M}" + (" (quiet now)" if is_quiet(now, start, end, tz) else ""),
+        f"Nudges today: {sent} (cap {cap})",
+    ]
+    lines += workflow_lines
+    upcoming = await scheduler.pending(conn, limit=5)
+    if upcoming:
+        lines.append("Next up:")
+        for ev in upcoming:
+            label = ev["payload"].get("label") or ev["payload"].get("name") or ev["kind"].replace("_", " ")
+            lines.append(f"  - {ev['due_at'].astimezone(tz):%a %H:%M}  {label}")
+    if last_sync:
+        lines.append(f"Last Asana sync: {fmt_duration(now - last_sync)} ago" if now - last_sync >= timedelta(minutes=1)
+                     else "Last Asana sync: just now")
+    else:
+        lines.append("Last Asana sync: not yet")
+    if sync_failures:
+        lines.append(f"Asana sync failing: {sync_failures} in a row")
+    return "\n".join(lines)
+
+
+async def cmd_status(update, context):
+    data = context.bot_data
+    monitor = data["service"].monitor
+    async with data["pool"].connection() as conn:
+        wf_lines = [data["workflows"].describe(w) for w in await data["workflows"].open_all(conn)]
+        text = await status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines)
+    await reply(update, context, text)
+
+
+COMMAND = Command("status", "Rest, quiet hours, what's coming up, last sync", cmd_status, button="Status")

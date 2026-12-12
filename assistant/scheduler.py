@@ -67,7 +67,7 @@ async def pending(conn, kind: str | None = None, limit: int = 50) -> list[dict]:
 
 
 async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
-               on_failed: FailedHook | None = None) -> int:
+               on_failed: FailedHook | None = None, reporter=None) -> int:
     """Run due events. Returns how many fired."""
     fired = 0
     async with conn.transaction():
@@ -108,9 +108,11 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
                                 ev["id"], ev["kind"], attempts, retry, e)
                     await _update(conn, ev["id"], due_at=retry, attempts=attempts)
                 continue
-            except Exception:
+            except Exception as e:
                 log.exception("event %s (%s) handler crashed", ev["id"], ev["kind"])
                 await _update(conn, ev["id"], status="failed", attempts=ev["attempts"] + 1)
+                if reporter is not None:
+                    await reporter.report(f"the {ev['kind']} event", e)
                 continue
             await _update(conn, ev["id"], status="done")
             fired += 1

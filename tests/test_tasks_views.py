@@ -1,7 +1,8 @@
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from assistant import settings, tasks, views
+from assistant import settings, tasks
+from assistant.commands import quiet, rest, status, today
 from tests.helpers import add_task, sub
 
 CHI = ZoneInfo("America/Chicago")
@@ -22,7 +23,7 @@ async def test_today_layout_matches_plugin_order(conn):
     await add_task(conn, "Tomorrow (5)", due="2026-12-13")
     await add_task(conn, "Done (5)", completed_at=NOW)
 
-    text, buttons = await views.today(conn, NOW, CHI)
+    text, buttons = await today.today(conn, NOW, CHI)
     lines = text.splitlines()
     headings = [ln for ln in lines if ln and not ln.startswith(" ")]
     # outside avg weight 3 < home avg (12+6+4)/3; Uncategorized last, then no estimate.
@@ -35,7 +36,7 @@ async def test_today_layout_matches_plugin_order(conn):
 
 
 async def test_empty_today(conn):
-    text, buttons = await views.today(conn, NOW, CHI)
+    text, buttons = await today.today(conn, NOW, CHI)
     assert text == "Nothing due today." and buttons == []
 
 
@@ -56,46 +57,46 @@ def test_task_weight_uses_open_unblocked_subtasks():
 
 async def test_confirm_prompt(conn):
     tid = await add_task(conn, "Mow (20)")
-    text, buttons = await views.confirm_prompt(conn, tid)
+    text, buttons = await today.confirm_prompt(conn, tid)
     assert text == 'Complete "Mow (20)" in Asana?'
     assert buttons == [[("Yes, complete it", f"tconf:{tid}"), ("Cancel", f"tno:{tid}")]]
-    assert (await views.confirm_prompt(conn, 999999))[1] is None
+    assert (await today.confirm_prompt(conn, 999999))[1] is None
 
 
 async def test_rest_modes(conn):
-    assert not await views.resting(conn, NOW)
-    msg = await views.set_rest(conn, "2h", NOW, CHI)
+    assert not await settings.resting(conn, NOW)
+    msg = await rest.set_rest(conn, "2h", NOW, CHI)
     assert msg.startswith("Resting until Sat 14:00")
-    assert await views.resting(conn, NOW) and not await views.resting(conn, NOW + timedelta(hours=3))
-    msg = await views.set_rest(conn, "tonight", NOW, CHI)
+    assert await settings.resting(conn, NOW) and not await settings.resting(conn, NOW + timedelta(hours=3))
+    msg = await rest.set_rest(conn, "tonight", NOW, CHI)
     assert msg.startswith("Resting until Sun 08:30")
-    assert await views.rest_minutes(conn, 60, NOW, CHI) == await views.set_rest(conn, "1h", NOW, CHI)
-    assert "Try /rest" in await views.set_rest(conn, "forever", NOW, CHI)
-    assert "Try /rest" in await views.set_rest(conn, "2h lol", NOW, CHI)
-    await views.back(conn)
-    assert not await views.resting(conn, NOW)
+    assert await rest.rest_minutes(conn, 60, NOW, CHI) == await rest.set_rest(conn, "1h", NOW, CHI)
+    assert "Try /rest" in await rest.set_rest(conn, "forever", NOW, CHI)
+    assert "Try /rest" in await rest.set_rest(conn, "2h lol", NOW, CHI)
+    await rest.back(conn)
+    assert not await settings.resting(conn, NOW)
 
 
 async def test_tonight_when_already_quiet(conn):
     late = datetime(2026, 12, 13, 5, 0, tzinfo=timezone.utc)  # 23:00 Chicago
-    assert (await views.tonight_end(conn, late, CHI)).astimezone(CHI).hour == 8
+    assert (await rest.tonight_end(conn, late, CHI)).astimezone(CHI).hour == 8
 
 
 async def test_quiet_hours_command(conn):
-    assert await views.set_quiet(conn, "23:00-07:30") == "Quiet hours set to 23:00–07:30. Timers you set still go off."
+    assert await quiet.set_quiet(conn, "23:00-07:30") == "Quiet hours set to 23:00–07:30. Timers you set still go off."
     assert await settings.get(conn, "quiet_hours") == {"start": "23:00", "end": "07:30"}
-    assert "Try /quiet" in await views.set_quiet(conn, "late")
+    assert "Try /quiet" in await quiet.set_quiet(conn, "late")
 
 
 async def test_status(conn):
     from assistant import scheduler
     await scheduler.schedule(conn, "timer", NOW + timedelta(minutes=5), {"label": "tea"})
     await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES ('r4', 'x', %s)", (NOW,))
-    text = await views.status(conn, NOW, CHI, NOW - timedelta(minutes=3), 0, ["Laundry: Washing."])
+    text = await status.status(conn, NOW, CHI, NOW - timedelta(minutes=3), 0, ["Laundry: Washing."])
     assert text.splitlines() == [
         "Rest: off", "Quiet hours: 22:30–08:30", "Nudges today: 1 (cap 6)", "Laundry: Washing.",
-        "Next up:", "  • Sat 12:05  tea", "Last Asana sync: 3m ago",
+        "Next up:", "  - Sat 12:05  tea", "Last Asana sync: 3m ago",
     ]
-    await views.set_rest(conn, "1h", NOW, CHI)
-    text = await views.status(conn, NOW, CHI, None, 4, [])
+    await rest.set_rest(conn, "1h", NOW, CHI)
+    text = await status.status(conn, NOW, CHI, None, 4, [])
     assert "Rest: on until Sat 13:00" in text and "not yet" in text and "failing: 4" in text

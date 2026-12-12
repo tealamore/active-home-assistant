@@ -6,7 +6,8 @@ import pytest
 from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop
 
-from assistant import bot, scheduler
+from assistant import bot, commands, scheduler
+from assistant.commands import start, sync, timer
 from assistant.notify import Notifier, SendError
 
 CHI = ZoneInfo("America/Chicago")
@@ -22,28 +23,28 @@ async def test_gate_blocks_other_chats():
 
 
 async def test_timer_set_list_cancel(conn):
-    reply = await bot.start_timer(conn, "20m water the plants", NOW, CHI)
+    reply = await timer.start_timer(conn, "20m water the plants", NOW, CHI)
     assert reply == "Timer set: water the plants, in 20m (at 12:20)."
-    text, buttons = await bot.list_timers(conn, CHI)
+    text, buttons = await timer.list_timers(conn, CHI)
     assert "water the plants" in text
     (label, data), = buttons[0]
     assert data.startswith("tcancel:")
     eid = int(data.split(":")[1])
-    assert await bot.cancel_timer(conn, eid) == "Timer cancelled."
-    assert await bot.cancel_timer(conn, eid) == "That timer already finished."
-    assert (await bot.list_timers(conn, CHI))[0] == "No timers running."
+    assert await timer.cancel_timer(conn, eid) == "Timer cancelled."
+    assert await timer.cancel_timer(conn, eid) == "That timer already finished."
+    assert (await timer.list_timers(conn, CHI))[0] == "No timers running."
 
 
 async def test_bad_timer_and_long_label(conn):
-    assert "couldn't read" in await bot.start_timer(conn, "later please", NOW, CHI)
-    await bot.start_timer(conn, "5m " + "x" * 1000, NOW, CHI)
+    assert "couldn't read" in await timer.start_timer(conn, "later please", NOW, CHI)
+    await timer.start_timer(conn, "5m " + "x" * 1000, NOW, CHI)
     (ev,) = await scheduler.pending(conn)
-    assert len(ev["payload"]["label"]) == bot.MAX_LABEL
+    assert len(ev["payload"]["label"]) == timer.MAX_LABEL
 
 
 async def test_timer_cancel_cannot_touch_other_event_kinds(conn):
     eid = await scheduler.schedule(conn, "laundry", NOW)
-    assert await bot.cancel_timer(conn, eid) == "That timer already finished."
+    assert await timer.cancel_timer(conn, eid) == "That timer already finished."
 
 
 @pytest.mark.parametrize("data,ok", [
@@ -57,10 +58,10 @@ def test_callback_format(data, ok):
 async def test_timer_message_and_late_prefix():
     sent = []
     notifier = SimpleNamespace(send=lambda text, buttons=None: _rec(sent, text))
-    h = bot.timer_handler(notifier)
+    h = timer.timer_handler(notifier)
     await h(None, {"payload": {"label": "tea"}}, False, NOW)
     await h(None, {"payload": {"label": "tea"}}, True, NOW)
-    assert sent == ["⏰ tea", "(late, server was down) ⏰ tea"]
+    assert sent == ["Timer: tea", "(late, server was down) Timer: tea"]
 
 
 async def _rec(sent, text):
@@ -92,14 +93,14 @@ async def test_notifier_sends_plain_text_to_configured_chat():
 
 
 def test_keyboard_has_buttons_and_commands_have_descriptions():
-    cmds = bot.core_commands()
+    cmds = commands.all_commands()
     assert all(c.description for c in cmds)
     kb = bot.reply_keyboard(cmds)
     assert kb.is_persistent and [b.text for row in kb.keyboard for b in row] == ["Today", "Laundry", "Rest", "Timers", "Status"]
 
 
 def test_build_app_registers_gate_first():
-    app = bot.build_app("123:abc", 42, bot.core_commands(), {"pool": None, "tz": CHI})
+    app = bot.build_app("123:abc", 42, commands.all_commands(), {"pool": None, "tz": CHI})
     assert app.bot_data["chat_id"] == 42
     gate_handlers = app.handlers[-1]
     assert len(gate_handlers) == 1 and gate_handlers[0].callback is bot.gate
