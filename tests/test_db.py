@@ -1,0 +1,40 @@
+import psycopg
+import pytest
+
+from assistant import db
+
+
+async def test_migrate_is_idempotent(conn):
+    assert await db.migrate(conn) == []
+    cur = await conn.execute("SELECT count(*) AS n FROM schema_migrations")
+    assert (await cur.fetchone())["n"] == len(db.migration_files())
+
+
+async def test_default_settings(conn):
+    cur = await conn.execute("SELECT key, value FROM settings ORDER BY key")
+    s = {r["key"]: r["value"] for r in await cur.fetchall()}
+    assert s["daily_cap"] == 6
+    assert s["quiet_hours"] == {"start": "22:30", "end": "08:30"}
+    assert s["wash_minutes"] == 45 and s["dry_minutes"] == 60
+
+
+async def test_one_open_workflow_per_kind(conn):
+    await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
+    await conn.rollback()
+    await conn.execute("INSERT INTO workflows (kind, state, closed_at) VALUES ('laundry', 'closed', now())")
+    await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
+
+
+async def test_task_unique_per_source(conn):
+    q = "INSERT INTO tasks (source, external_id, name) VALUES (%s, %s, 'x')"
+    await conn.execute(q, ("asana", "1"))
+    await conn.execute(q, ("local", "1"))
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        await conn.execute(q, ("asana", "1"))
+
+
+async def test_event_status_is_checked(conn):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        await conn.execute("INSERT INTO scheduled_events (kind, due_at, status) VALUES ('t', now(), 'bogus')")
