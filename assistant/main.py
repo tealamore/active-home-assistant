@@ -68,6 +68,8 @@ class Service:
         return f"Synced {n} tasks from Asana."
 
     async def rules_once(self, now: datetime | None = None):
+        """One pass of the nudge rules (R1 to R5), run every RULES_SECONDS. Open workflows
+        such as laundry are passed in so the morning brief can mention them."""
         now = now or datetime.now(timezone.utc)
         async with self.pool.connection() as conn:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
