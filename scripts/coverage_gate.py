@@ -1,8 +1,8 @@
 """Fail if this branch's test coverage is lower than the base branch's.
 
 Usage: python scripts/coverage_gate.py BASE_JSON HEAD_JSON
-Each file is `coverage json` output. A missing or unreadable base file counts
-as 0% (for example when the base branch has no tests yet).
+Each file is `coverage json` output. A missing or unreadable file counts as 0%
+(for example before the app package exists, or when the base has no tests yet).
 """
 from __future__ import annotations
 
@@ -21,9 +21,8 @@ def percent(path: str) -> float | None:
 
 
 def check(base: float | None, head: float | None) -> tuple[bool, str]:
-    if head is None:
-        return False, "No coverage data for this branch."
     base = base or 0.0
+    head = head or 0.0
     msg = f"Coverage: base {base:.2f}%, this branch {head:.2f}% ({head - base:+.2f})"
     if head + TOLERANCE < base:
         return False, msg + ". Coverage must not decrease: add tests for the new code."
