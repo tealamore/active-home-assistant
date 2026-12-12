@@ -33,7 +33,8 @@ jobs:
         run: |
           git init -q --object-format=sha256 .
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "$REF"
+          # Depth 2 so a PR's merge commit keeps its first parent: the exact base it was built on.
+          git -c http.extraheader="$auth" fetch -q --depth 2 "https://github.com/$REPO" "$REF"
           git checkout -q FETCH_HEAD
       - uses: actions/setup-python@v5
         with:
@@ -46,17 +47,14 @@ jobs:
           coverage run --branch --source=assistant -m pytest -q
           if coverage json -q -o "$RUNNER_TEMP/head.json"; then coverage report; else echo "No app code measured yet: 0%."; fi
       # Gate: a PR may not lower coverage compared with its base branch.
-      # Runs the base branch's own tests the same way and compares totals.
+      # The checked-out code is GitHub's merge of the PR into the base, so the
+      # merge commit's first parent is exactly the base it was built on. Using
+      # it (not the base branch's tip, which may have moved since) means a PR is
+      # never failed by something merged to the base while its CI was running.
       - name: Coverage must not decrease
         if: github.event_name == 'pull_request'
-        env:
-          TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "refs/heads/$BASE_REF"
-          git worktree add -q "$RUNNER_TEMP/base" FETCH_HEAD
+          git worktree add -q "$RUNNER_TEMP/base" HEAD^1
           (cd "$RUNNER_TEMP/base" \
             && coverage run --branch --source=assistant -m pytest -q -p no:cacheprovider \
             && coverage json -q -o "$RUNNER_TEMP/base.json") \
