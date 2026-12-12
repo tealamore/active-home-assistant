@@ -16,22 +16,28 @@ UPSERT_TASKS = """
 WITH incoming AS (
     SELECT * FROM jsonb_to_recordset(%(rows)s) AS x(
         gid text, name text, due_on date, due_at timestamptz, completed_at timestamptz, url text,
-        minutes int, trackable boolean, category text, blocked boolean, early_ok boolean, gap_days int)
+        minutes int, trackable boolean, category text, blocked boolean, early_ok boolean, gap_days int,
+        name_key text)
 ), removed AS (
     -- Anything not returned was deleted, unassigned, or completed over 30 days ago.
     DELETE FROM tasks WHERE source = 'asana' AND external_id NOT IN (SELECT gid FROM incoming)
 )
 INSERT INTO tasks (source, external_id, name, due_on, due_at, completed_at, url, synced_at,
-                   minutes, trackable, category, blocked, early_ok, gap_days)
+                   minutes, trackable, category, blocked, early_ok, gap_days, guessed_category)
 SELECT 'asana', gid, name, due_on, due_at, completed_at, url, %(now)s,
-       minutes, trackable, category, blocked, early_ok, gap_days
+       minutes, trackable, category, blocked, early_ok, gap_days,
+       -- Looked up only for uncategorized tasks; the lookup is by primary key.
+       CASE WHEN category IS NULL THEN (SELECT l.category FROM category_log l WHERE l.name_key = incoming.name_key) END
 FROM incoming
 ON CONFLICT (source, external_id) DO UPDATE SET
     name = EXCLUDED.name, due_on = EXCLUDED.due_on, due_at = EXCLUDED.due_at,
     completed_at = EXCLUDED.completed_at, url = EXCLUDED.url, synced_at = EXCLUDED.synced_at,
     minutes = EXCLUDED.minutes, trackable = EXCLUDED.trackable, category = EXCLUDED.category,
     blocked = EXCLUDED.blocked,
-    early_ok = EXCLUDED.early_ok, gap_days = EXCLUDED.gap_days
+    early_ok = EXCLUDED.early_ok, gap_days = EXCLUDED.gap_days,
+    -- Keep the first guess; a real category clears it.
+    guessed_category = CASE WHEN EXCLUDED.category IS NOT NULL THEN NULL
+                            ELSE COALESCE(tasks.guessed_category, EXCLUDED.guessed_category) END
 """
 
 UPSERT_PROJECTS = """
@@ -72,6 +78,7 @@ REPLACE_LINKS = [
 
 
 # Remember the latest category for each task name, for guessing on repeats.
+# Runs before UPSERT_TASKS, so a repeat in the same batch can already use it.
 LOG_CATEGORIES = """
 INSERT INTO category_log (name_key, category, seen_at)
 SELECT name_key, category, %(now)s FROM jsonb_to_recordset(%(log)s) AS x(name_key text, category text)
@@ -81,7 +88,7 @@ ON CONFLICT (name_key) DO UPDATE SET category = EXCLUDED.category, seen_at = EXC
 
 def category_log(rows: list[dict]) -> list[dict]:
     """One entry per name; if two tasks share a name, the later one in the batch wins."""
-    latest = {parse.base_name(r["name"]): r["category"] for r in rows if r["category"]}
+    latest = {r["name_key"]: r["category"] for r in rows if r["category"]}
     return [{"name_key": k, "category": c} for k, c in latest.items() if k]
 
 
@@ -96,6 +103,7 @@ def to_row(task: dict, now: datetime) -> dict:
     return {
         "gid": str(task["gid"]),
         "name": name,
+        "name_key": parse.base_name(name),
         "projects": [{"gid": str(p["gid"]), "name": p.get("name") or ""} for p in projects if p.get("gid")],
         "due_on": task.get("due_on"),
         "due_at": task.get("due_at"),
@@ -124,6 +132,7 @@ async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime
                for r in rows for i, o in enumerate(r["pick_options"])]
     children = ("projects", "subtasks", "pick_options")
     async with conn.transaction():
+        await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
         await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in children}
                                                           for r in rows]), "now": now})
         await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
@@ -133,7 +142,6 @@ async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime
         await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
         await conn.execute(REPLACE_CHILDREN[2])
         await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
-        await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
     return len(rows)
 
 

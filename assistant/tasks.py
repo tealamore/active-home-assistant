@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from datetime import date
 
-from .asana.parse import base_name, open_subtasks, weight
+from .asana.parse import open_subtasks, weight
 
 PINNED_PROJECT = "Static Day"
 NO_ESTIMATE = "No time estimate found"
@@ -15,34 +15,17 @@ async def open_due_by(conn, day: date) -> list[dict]:
     """Open tasks due on or before `day` (so overdue ones too)."""
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND due_on <= %s ORDER BY due_on, name", (day,))
-    return await guess_categories(conn, await cur.fetchall())
+    return await cur.fetchall()
 
 
 async def get(conn, task_id: int) -> dict | None:
     cur = await conn.execute("SELECT * FROM task_list WHERE id = %s", (task_id,))
-    row = await cur.fetchone()
-    return (await guess_categories(conn, [row]))[0] if row else None
-
-
-async def guess_categories(conn, rows: list[dict]) -> list[dict]:
-    """Give each uncategorized task the category last seen on a task with the same name
-    (ignoring case and the estimate), as `guessed_category`. Local only: never written to Asana."""
-    for t in rows:
-        t["guessed_category"] = None
-    keys = {base_name(t["name"]) for t in rows if not t["category"]}
-    if not keys:
-        return rows
-    cur = await conn.execute("SELECT name_key, category FROM category_log WHERE name_key = ANY(%s)",
-                             (list(keys),))
-    known = {r["name_key"]: r["category"] for r in await cur.fetchall()}
-    for t in rows:
-        if not t["category"]:
-            t["guessed_category"] = known.get(base_name(t["name"]))
-    return rows
+    return await cur.fetchone()
 
 
 def category(task: dict) -> str | None:
-    return task["category"] or task.get("guessed_category")
+    """The task's own Category:, or else the guess saved when it was first synced."""
+    return task["category"] or task["guessed_category"]
 
 
 def is_pinned(task: dict, pinned: str = PINNED_PROJECT) -> bool:
@@ -103,7 +86,7 @@ def group(tasks: list[dict], pinned: str = PINNED_PROJECT) -> list[tuple[str, li
 
 
 def task_lines(task: dict, day: date) -> list[str]:
-    guessed = " (category guessed)" if not task["category"] and task.get("guessed_category") else ""
+    guessed = " (category guessed)" if not task["category"] and task["guessed_category"] else ""
     lines = [f"  • {task['name']}{guessed}"]
     for s in open_subtasks(task["subtasks"]):
         lines.append(f"      ◦ {s['text']}" + (" (blocked)" if s["blocked"] else ""))
