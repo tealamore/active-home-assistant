@@ -128,7 +128,7 @@ Both models share the same feature code, so this costs little extra.
 
 ### The math
 
-For each model, with `d` features (about 40 to 60):
+For each model, with `d` features (42 with 3 categories, 69 with the full 12):
 
 - Prior: weights `w ~ N(mu0, (sigma^2) A0^-1)`, with `A0` diagonal.
 - State: precision `A = A0 + sum(x x^T)` and `b = A0 mu0 + sum(r x)`.
@@ -178,19 +178,21 @@ The model sees a feature vector built by one pure function,
 | Group | Raw value | Encoded as |
 | --- | --- | --- |
 | Bias | | constant 1 |
-| Time of day | local time | one-hot 2-hour buckets (06-08, 08-10, ..., 22-24). A linear model can't learn a peak from a single hour number. |
+| Time of day | local time | one-hot buckets: 00-06 as one, then 2-hour buckets (06-08, ..., 22-24). A linear model can't learn a peak from a single hour number. |
 | Day | weekday | weekend flag |
-| Fatigue | minutes since last non-critical nudge | `log1p(minutes) / log1p(1440)`, clipped to 1 |
+| Fatigue | minutes since last non-critical nudge | `1 - log1p(minutes) / log1p(1440)`, clipped: 1 right after a nudge, 0 after a day or with none today |
 | Fatigue | non-critical nudges sent today | count / `daily_cap` |
 | Mood | dismisses and ignores in the last 24 hours | count, clipped to 5, scaled to [0, 1] |
 | Task | category | one-hot over a fixed vocabulary, plus `other` and `none` |
 | Task | estimate in minutes | `log(minutes) / log(240)`, clipped |
 | Task | trackable chunk, has subtasks, getting ahead, overdue | flags |
 | Weather | precipitation probability, max over the next 3 hours | 0 to 1 |
-| Weather | forecast available and fresh (under 3 hours old) | flag; when 0, the weather values are 0 |
+| Weather | forecast available and fresh (under 3 hours old) | flag (1 = present); when 0, the weather values are 0 |
+| Daylight | coordinates configured | flag (1 = present); when 0, the daylight values are 0 |
 | Daylight | sun below the horizon | flag |
-| Daylight | minutes until sunset | `min(minutes, 240) / 240`, 0 after sunset |
-| Interactions | category x rain, category x dark, `minutes x until-sunset` | products of the above |
+| Daylight | minutes until sunset | `min(minutes, 240) / 240`, 0 after sunset, 1 in polar day |
+| Daylight | short of daylight: dark now, or the task's estimate runs past sunset | flag |
+| Interactions | category x rain, category x short of daylight | products of the above |
 
 Choice uses all groups. Timing uses all groups too, since it sees the chosen
 unit. Choice also gets a `rerolled` flag for picks made by Pick another.
@@ -199,7 +201,8 @@ unit. Choice also gets a `rerolled` flag for picks made by Pick another.
 allowed to grow the model without limit. The vocabulary is the categories
 seen at least 3 times, capped at 12, frozen per encoder version. Anything
 else maps to `other`. A new category becomes its own feature only with a new
-encoder version, which rebuilds the model from the log (see below).
+encoder version, which rebuilds the model from the log (see
+[Adding features later](#adding-features-later)).
 
 **Weather.** From Open-Meteo, exactly as issue #15 designed it: free, no API
 key, `LATITUDE`/`LONGITUDE` in `.env` (2 decimals), fetched at most hourly by
@@ -214,6 +217,38 @@ deterministic and easy to test around DST and the solstices.
 
 **Later features** slot in the same way: sensors from issue #27 ("home",
 "basket full") become features with a fresh-data flag, like weather.
+
+### Adding features later
+
+Adding context never throws the model away. A new feature starts at its
+prior, uncertain, so Thompson sampling explores it, and every existing
+weight keeps its evidence. Two things make that work:
+
+- **The log keeps the raw context, not the vector.** A new encoder version
+  re-reads every logged decision on rebuild. Anything computable from what
+  was logged (a new interaction, different hour buckets, a category that
+  used to be `other` getting its own feature) is backfilled with real history
+  and starts partly learned.
+- **Missing data encodes to 0.** Availability flags read "data present = 1",
+  never "missing = 1", and a value that is absent or malformed contributes 0.
+  For truly new data, such as a sensor, old decisions have no value, so the
+  new feature is 0 in all of them. In the update that leaves its row and
+  column of `A` at the prior and its entry of `b` at the prior's, which is
+  exactly padding the posterior with the prior for the new dimension: no
+  evidence, full uncertainty. Rebuilding from the log and padding the cached
+  matrix give the same model.
+
+The encoder's tests enforce the second rule: an empty context encodes to the
+bias alone, and dropping any single raw field never turns a feature on.
+
+Weights of existing features can still move after a feature is added, when
+the new one explains something the old ones were standing in for (for
+example, the "evening" hour buckets losing some blame once "dark" exists).
+That is the model getting more accurate, not losing what it learned.
+
+The encoder fingerprint (version plus feature names, so it includes the
+vocabulary) is stored with the cached model, and any mismatch triggers the
+rebuild.
 
 ## Rewards
 
@@ -323,7 +358,7 @@ CREATE TABLE bandit_context (
 -- Cached model state. Rebuildable from the two tables above.
 CREATE TABLE bandit_models (
     model            text PRIMARY KEY,
-    encoder_version  integer NOT NULL,
+    encoder_fingerprint text NOT NULL, -- Encoder.fingerprint(): version plus feature names
     dim              integer NOT NULL,
     precision_matrix bytea NOT NULL,   -- float64, row-major, d x d
     b_vector         bytea NOT NULL,   -- float64, d
@@ -351,8 +386,8 @@ How each failure is handled:
   `suggestions` row and the reward event are written in the transaction that
   already wraps the Telegram send in `rules.send`. If Telegram fails, all of
   it rolls back, as today.
-- **Encoder changes.** On startup, if `bandit_models.encoder_version` differs
-  from the code's, rebuild: start from the prior, re-encode every resolved
+- **Encoder changes.** On startup, if `bandit_models.encoder_fingerprint`
+  differs from the code's (a new version or a new vocabulary), rebuild: start from the prior, re-encode every resolved
   decision from `bandit_context`, re-apply the updates and the forgetting by
   day. At a few thousand decisions a year this takes well under a second.
 - **A corrupt or non-positive-definite matrix** (Cholesky fails): rebuild from
