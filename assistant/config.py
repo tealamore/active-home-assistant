@@ -4,6 +4,7 @@ Secrets are kept out of repr() so they never end up in logs or tracebacks.
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
@@ -35,6 +36,14 @@ class Config:
     # Shortened only for the acceptance demo; normal defaults live in the settings table.
     wash_minutes: int | None = None
     dry_minutes: int | None = None
+    # Rough location for weather and daylight, rounded to 2 decimals (about 1 km).
+    # Personal data: kept out of repr and logs, and sent only to Open-Meteo.
+    latitude: float | None = field(default=None, repr=False)
+    longitude: float | None = field(default=None, repr=False)
+
+    @property
+    def has_location(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -62,7 +71,27 @@ class Config:
             asana_project_gids=projects,
             wash_minutes=_opt_int(env, "WASH_MINUTES"),
             dry_minutes=_opt_int(env, "DRY_MINUTES"),
+            **_location(env),
         )
+
+
+def _location(env: dict[str, str]) -> dict[str, float | None]:
+    """LATITUDE and LONGITUDE: both or neither. Errors never include the values."""
+    raw = {name: env.get(name, "").strip() for name in ("LATITUDE", "LONGITUDE")}
+    if not any(raw.values()):
+        return {"latitude": None, "longitude": None}
+    if not all(raw.values()):
+        raise ConfigError("set both LATITUDE and LONGITUDE, or neither")
+    out = {}
+    for name, limit in (("LATITUDE", 90), ("LONGITUDE", 180)):
+        try:
+            value = float(raw[name])
+        except ValueError:
+            raise ConfigError(f"{name} must be a number") from None
+        if not math.isfinite(value) or abs(value) > limit:
+            raise ConfigError(f"{name} must be between -{limit} and {limit}")
+        out[name.lower()] = round(value, 2)
+    return out
 
 
 def _flag(env: dict[str, str], name: str, default: bool) -> bool:

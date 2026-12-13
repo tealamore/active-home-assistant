@@ -54,6 +54,13 @@ A task with no `Category:` gets the category last seen on a task with the same
 name (ignoring case and the estimate) and is marked "(category guessed)" in
 `/today`. The guess is only used for grouping here and is never written to Asana.
 
+With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), the bot
+fetches an hourly rain forecast from Open-Meteo once an hour, for the learned
+suggestions in [docs/bandit.md](docs/bandit.md). The coordinates go only to
+Open-Meteo. `/status` shows when the forecast was last updated. A forecast more
+than 3 hours old counts as unknown, never as dry. Leave both empty to turn
+weather off.
+
 ## Back up
 
 `scripts/backup.sh` dumps the database to `backups/` and keeps 14 days. Add it

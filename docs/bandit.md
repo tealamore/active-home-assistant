@@ -322,7 +322,7 @@ the old ratios.
 The decision log is the source of truth. The model's matrices are a cache
 that can always be rebuilt from it.
 
-New tables (one migration, `005_bandit.sql`):
+New tables (one migration, `006_bandit.sql`; `005_weather.sql` holds the forecast):
 
 ```sql
 -- One row per decision: a timing decision for a slot, or a choice.
@@ -498,7 +498,7 @@ alone and comes with its tests.
 3. **Weather loop.** Open-Meteo client, `weather_forecast` table, the
    `weather` loop, `LATITUDE`/`LONGITUDE` config. This is the data half of
    issue #15.
-4. **Decision log and shadow mode.** Migration `005_bandit.sql`, logging,
+4. **Decision log and shadow mode.** Migration `006_bandit.sql`, logging,
    reward resolution (buttons, completions, window event), rebuild on startup,
    `nudge_engine` setting defaulting to `shadow`. Integration test.
 5. **Choice live.** Bandit picks for R4, `/free` and Pick another, behind the
