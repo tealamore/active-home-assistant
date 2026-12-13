@@ -1,8 +1,9 @@
 # Learned nudges: the Thompson sampling design
 
-Status: design, not built yet. Implementation is tracked in its own issue; this
-document is the reference for it. It supersedes the hard weather and daylight
-rules proposed in issue #15.
+Status: built (#31). It runs in shadow mode by default: the rules decide and
+the models learn. `/nudges learned` puts the models in charge and
+`/nudges rules` turns them off. This document is the reference for how it works.
+It supersedes the hard weather and daylight rules proposed in issue #15.
 
 ## Why
 
@@ -180,8 +181,8 @@ The model sees a feature vector built by one pure function,
 | Bias | | constant 1 |
 | Time of day | local time | one-hot buckets: 00-06 as one, then 2-hour buckets (06-08, ..., 22-24). A linear model can't learn a peak from a single hour number. |
 | Day | weekday | weekend flag |
-| Fatigue | minutes since last non-critical nudge | `1 - log1p(minutes) / log1p(1440)`, clipped: 1 right after a nudge, 0 after a day or with none today |
-| Fatigue | non-critical nudges sent today | count / `daily_cap` |
+| Fatigue | minutes since last non-critical nudge today | one-hot buckets: under 45, 45-120, 120-240; none if longer or none today |
+| Fatigue | non-critical nudges sent today | one-hot buckets: 1, 2, 3 or more; none at 0 |
 | Mood | dismisses and ignores in the last 24 hours | count, clipped to 5, scaled to [0, 1] |
 | Task | category | one-hot over a fixed vocabulary, plus `other` and `none` |
 | Task | estimate in minutes | `log(minutes) / log(240)`, clipped |
@@ -289,18 +290,19 @@ Changing them later only needs a model rebuild from the log.
 ## Cold start: priors from today's rules
 
 The prior mean `mu0` writes the current rules down as beliefs, and the prior
-precision says how strongly. A prior worth about 10 observations per
-feature (`A0 = 10 I` for rule features, `2 I` for the rest) means about two
-weeks of contrary evidence moves it.
+precision says how strongly. Rule features have a prior worth 25
+observations and the rest 20 (`priors.py`), firm enough that sampling noise
+doesn't drown the rules on day one, and loose enough that a few weeks of
+contrary evidence moves them.
 
 **Timing:**
 
 | Feature | Prior mean | Encodes |
 | --- | --- | --- |
-| Hour buckets 12-14 through 20-22 | +0.3 | R4's 13:00-21:00 window |
-| Other hour buckets | -0.4 | outside the window |
-| Minutes since last nudge (low values) | strong negative near 0, crossing 0 around 2 hours | R4's 2-hour gap |
-| Nudges today | negative, crossing 0 at the 2-a-day mark | R4's max 2 a day |
+| Hour buckets 12-14 through 20-22 | +0.6 | R4's 13:00-21:00 window (12:00-22:00 at bucket resolution) |
+| Other hour buckets | -0.6 | outside the window |
+| Since last nudge: under 45 min, 45-120 min | -1.5, -1.2 | R4's 2-hour gap |
+| Nudges today: 2, 3 or more | -1.2, -1.5 | R4's max 2 a day |
 | category x rain, category x dark, for `outside` | -0.5 | issue #15's rules, as a lean rather than a ban |
 
 **Choice:**
@@ -312,10 +314,11 @@ weeks of contrary evidence moves it.
 | category x rain, category x dark, for `outside` | -0.5 | issue #15 |
 | Everything else | 0 | no opinion |
 
-A unit test checks that the prior alone reproduces the old behavior: with no
-data, timing says yes inside 13:00-21:00 after a 2-hour gap and no outside
-that window, in well over 90% of seeded draws, and choice favors short tasks at roughly
-the old ratios.
+A unit test (`tests/test_bandit_shadow.py`) checks that the prior alone
+reproduces R4: with no data, timing says yes in over 90% of draws inside the
+window, just past the 2-hour gap, and no in over 90% outside the window,
+inside the gap, or after 2 nudges today. Choice favors short tasks and leans
+away from outdoor tasks in rain.
 
 ## Persistence and restart safety
 
@@ -404,9 +407,13 @@ dismissed task. Beyond that:
   lookup.
 - **Exploration scale `v`** and **`interruption_cost`** are settings, so too
   many or too few nudges can be fixed without code.
-- **Kill switch:** setting `nudge_engine` = `rules` | `shadow` | `bandit`.
-  `rules` is today's behavior exactly. The rules code stays in place until the
-  bandit has run for a while.
+- **Kill switch:** `/nudges rules | shadow | learned` sets `nudge_engine` to
+  `rules`, `shadow` (the default) or `bandit`. `rules` is the old behavior
+  exactly and logs nothing. The rules code stays in place until the bandit has
+  run for a while.
+- **Knobs** in the settings table: `interruption_cost` (default 0, clamped to
+  [-1, 1]; higher means fewer, surer nudges) and `exploration_scale`
+  (default 1, clamped to [0.1, 3]).
 - **Any exception** in the bandit path is reported and falls back to the rule
   engine for that run. A model bug can cost a suggestion, never a deadline.
 
@@ -438,47 +445,45 @@ dismissed task. Beyond that:
 - Guard rails: dismisses per week, nudges per day, and the share of slots
   where the model sent.
 - The shadow-phase rule baseline for the same metrics.
-- `/status` gets one line: `Nudges: learning (412 outcomes), 3 sent today`.
+- `/status` gets one line, for example `Nudge engine: learned (live), 412 outcomes learned`.
+- `scripts/bandit_report.sql` prints the tables above from the log:
+  `docker compose exec -T db psql -U assistant assistant < scripts/bandit_report.sql`.
 
 ## Migration from the rule engine
 
-1. **Shadow.** The rules decide everything, as today. The bandit runs
-   alongside, logs what it would have done (`mode = 'shadow'`), and learns from
-   the outcomes of the rules' nudges. The rules' choices aren't the bandit's,
-   so shadow learning is approximate, but it starts the log and checks the
-   plumbing with no user-visible change.
-2. **Choice live.** `nudge_engine = bandit` for choice: R4, `/free` and Pick
-   another use the choice model. Timing is still R4's window, gap and limit.
-3. **Timing live.** R4's window, 2-hour gap and 2-a-day limit are replaced by
-   the timing model, inside the hard constraints.
-4. **Clean up.** Once it has run well for a few weeks, remove the R4 constants
+1. **Shadow** (the default). The rules decide everything, as before. The
+   models log each suggestion the rules send (`mode = 'shadow'`, with the
+   weighted pick's probability as the propensity) and learn from its outcome.
+   The rules' choices aren't the models', so shadow learning is approximate,
+   but it builds the log and checks the plumbing with no visible change.
+2. **Live** (`/nudges learned`). The choice model picks for R4, `/free` and
+   Pick another, from the same pool the rules use. The timing model replaces
+   R4's window, 2-hour gap and 2-a-day limit, deciding once per 30-minute
+   slot inside the hard limits. A 'wait' is logged at once. A 'send' is logged
+   with the suggestion, so a failed Telegram send leaves the slot undecided
+   and it is retried. Choice and timing go live together, with one switch,
+   rather than in two stages.
+3. **Clean up.** Once it has run well for a few weeks, remove the R4 constants
    and the weighted pick, and keep `rules` mode only as the fallback path.
 
 Each step is a settings change, and each can be reverted the same way.
 
-## Implementation plan
+## Implementation
 
-Each item is one small PR, branched from `main`, landed in order. Each stands
-alone and comes with its tests.
+Built in PRs 32 to 36 for #31:
 
-1. **Encoder and daylight.** `assistant/bandit/features.py` and the sunrise
-   function. Pure code, no schema, nothing wired in.
-2. **Linear Thompson sampling model.** `assistant/bandit/model.py`: prior,
-   update, sample, forgetting, propensity, serialization; adds `numpy`; the
-   simulated-user tests.
-3. **Weather loop.** Open-Meteo client, `weather_forecast` table, the
-   `weather` loop, `LATITUDE`/`LONGITUDE` config. This is the data half of
-   issue #15.
-4. **Decision log and shadow mode**, in two PRs:
-   - 4a. Migration `006_bandit.sql`, logging, resolving outcomes into rewards,
-     and loading or rebuilding the models.
-   - 4b. The priors, shadow decisions in the rules loop, reward hooks (buttons,
-     completions, the window event), and the `nudge_engine` setting defaulting
-     to `shadow`. Integration test.
-5. **Choice live.** Bandit picks for R4, `/free` and Pick another, behind the
-   setting.
-6. **Timing live.** Slots, the send-or-wait decision, `/status` line.
-7. **Evaluation queries.** A `scripts/` SQL report for the metrics above.
+| Part | Where |
+| --- | --- |
+| Feature encoder | `assistant/bandit/features.py` |
+| Sunrise and sunset | `assistant/bandit/sun.py` |
+| Linear Thompson sampling | `assistant/bandit/model.py` |
+| Weather | `assistant/weather.py`, `005_weather.sql` |
+| Decision log, rewards, persistence | `assistant/bandit/store.py`, `006_bandit.sql` |
+| Priors | `assistant/bandit/priors.py` |
+| Raw context | `assistant/bandit/context.py` |
+| Shadow and live engine | `assistant/bandit/shadow.py`, hooks in `assistant/rules.py` |
+| Switch | `/nudges` (`assistant/commands/nudges.py`) |
+| Report | `scripts/bandit_report.sql` |
 
 ## Open questions
 

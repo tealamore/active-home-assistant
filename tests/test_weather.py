@@ -228,7 +228,7 @@ async def test_weather_loop_only_with_a_location(conn):
 
 async def test_status_weather_line(conn):
     async def line(now, on=True):
-        return (await status.status(conn, now, CHI, None, 0, [], weather_on=on)).splitlines()[-1]
+        return (await status.status(conn, now, CHI, None, 0, [], weather_on=on)).splitlines()[-2]
 
     assert await line(NOW, on=False) == "Weather: off (no location set)"
     assert await line(NOW) == "Weather: no forecast yet"

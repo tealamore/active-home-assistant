@@ -13,6 +13,7 @@ replays it on the same days, so a rebuilt model equals the incremental one.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
@@ -133,6 +134,12 @@ class Learner:
         mean, precision = self.prior(self.encoder)
         return LinearTS(mean, precision)
 
+    def fingerprint(self) -> str:
+        """The encoder's fingerprint plus the prior's: a cache made with either one different is rebuilt."""
+        mean, precision = self.prior(self.encoder)
+        digest = hashlib.sha256(np.asarray(mean, "<f8").tobytes() + np.asarray(precision, "<f8").tobytes())
+        return f"{self.encoder.fingerprint()}-{digest.hexdigest()[:16]}"
+
     def _advance(self, model: LinearTS, through: date, day: date) -> date:
         """Apply forgetting for the days from `through` to `day`. Returns the new 'forgotten through'."""
         if day > through:
@@ -146,7 +153,7 @@ class Learner:
         today = _utc_day(now)
         cur = await conn.execute("SELECT * FROM bandit_models WHERE model = %s", (self.name,))
         row = await cur.fetchone()
-        if row is not None and row["encoder_fingerprint"] == self.encoder.fingerprint():
+        if row is not None and row["encoder_fingerprint"] == self.fingerprint():
             model = self._fresh()
             try:
                 model.load_bytes(bytes(row["precision_matrix"]), bytes(row["b_vector"]), row["n_updates"])
@@ -188,7 +195,7 @@ class Learner:
             " dim = EXCLUDED.dim, precision_matrix = EXCLUDED.precision_matrix, b_vector = EXCLUDED.b_vector,"
             " n_updates = EXCLUDED.n_updates, forgotten_through = EXCLUDED.forgotten_through,"
             " updated_at = EXCLUDED.updated_at",
-            (self.name, self.encoder.fingerprint(), model.dim, precision, b_vector, model.n_updates, through, now))
+            (self.name, self.fingerprint(), model.dim, precision, b_vector, model.n_updates, through, now))
 
     async def resolve(self, conn, decision_id: int, outcome: str, now: datetime) -> bool:
         """Record the outcome and learn from it, once. Returns False if the decision doesn't exist,

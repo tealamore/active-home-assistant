@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .. import scheduler, settings, weather
+from ..bandit import shadow
 from ..bot import command, now_utc, reply
 from ..timeutil import fmt_duration, is_quiet
 
@@ -38,7 +39,18 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
     if sync_failures:
         lines.append(f"Asana sync failing: {sync_failures} in a row")
     lines.append(await _weather_line(conn, now) if weather_on else "Weather: off (no location set)")
+    lines.append(await _engine_line(conn))
     return "\n".join(lines)
+
+
+async def _engine_line(conn) -> str:
+    mode = await shadow.engine(conn)
+    if mode == "rules":
+        return "Nudge engine: rules"
+    cur = await conn.execute("SELECT count(*) AS n FROM bandit_decisions WHERE reward IS NOT NULL")
+    n = (await cur.fetchone())["n"]
+    label = "learned (live)" if mode == "bandit" else "rules, learning in the background"
+    return f"Nudge engine: {label}, {n} outcome{'' if n == 1 else 's'} learned"
 
 
 async def _weather_line(conn, now: datetime) -> str:

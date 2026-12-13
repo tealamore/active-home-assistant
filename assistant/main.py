@@ -10,6 +10,8 @@ from . import bot, commands, completion, db, rules, scheduler, weather
 from .commands import timer
 from .errors import ErrorReporter
 from .workflows import Engine
+from .bandit import shadow
+from .bandit.shadow import Bandit
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
@@ -52,6 +54,7 @@ class Service:
         self.on_failed = None
         self.workflows = None
         self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
+        self.bandit = None   # the learned nudges (shadow mode by default)
 
     async def sync_once(self, now: datetime | None = None) -> str:
         if self.asana is None:
@@ -88,7 +91,7 @@ class Service:
         now = now or datetime.now(timezone.utc)
         async with self.pool.connection() as conn:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
-            return await rules.run_once(conn, self.notifier, now, self.tz, lines)
+            return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit)
 
     async def weather_once(self, now: datetime | None = None) -> bool:
         """Fetch and store the forecast. An outage is only logged: the forecast goes stale and
@@ -166,8 +169,11 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.on_failed = completion.failed_hook(notifier)
     service.workflows = engine
     service.weather = make_weather(config, weather_transport)
+    location = (config.latitude, config.longitude) if config.has_location else None
+    service.bandit = Bandit(config.tz, location, reporter)
+    service.handlers[shadow.EVENT] = service.bandit.reward_handler()
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
-                        workflows=engine, asana=asana)
+                        workflows=engine, asana=asana, bandit=service.bandit)
     return Assembly(app, service, engine, asana, reporter, notifier)
 
 

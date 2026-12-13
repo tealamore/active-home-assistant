@@ -6,7 +6,8 @@ from ..bot import callback, command, now_utc, reply
 @command("free", "I have time now: suggest something", button="I'm free", order=30)
 async def cmd_free(update, context):
     async with context.bot_data["pool"].connection() as conn:
-        text = await rules.free(conn, context.bot_data["notifier"], now_utc(), context.bot_data["tz"])
+        text = await rules.free(conn, context.bot_data["notifier"], now_utc(), context.bot_data["tz"],
+                                bandit=context.bot_data.get("bandit"))
     if text:
         await reply(update, context, text)
 
@@ -15,7 +16,8 @@ def _nudge_response(action):
     async def handle(update, context, sid: int):
         async with context.bot_data["pool"].connection() as conn:
             async with conn.transaction():
-                text = await rules.respond(conn, sid, action, now_utc(), context.bot_data["tz"])
+                text = await rules.respond(conn, sid, action, now_utc(), context.bot_data["tz"],
+                                           bandit=context.bot_data.get("bandit"))
         await update.callback_query.edit_message_text(text)
     return handle
 
@@ -24,7 +26,7 @@ def _nudge_response(action):
 async def _cb_pick_another(update, context, sid: int):
     async with context.bot_data["pool"].connection() as conn:
         text = await rules.pick_another(conn, context.bot_data["notifier"], sid, now_utc(),
-                                        context.bot_data["tz"])
+                                        context.bot_data["tz"], bandit=context.bot_data.get("bandit"))
     await update.callback_query.edit_message_text(text)
 
 

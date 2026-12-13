@@ -289,6 +289,7 @@ async def test_quiet_hours_silence_rules_but_not_timers(world):
     sent = len(world.telegram.sent)
     await world.rules()
     assert len(world.telegram.sent) == sent
+    assert not any("Unexpected error" in t for t in world.replies())   # nothing went to the error reporter
     await world.tick(minutes=1)
     assert world.replies()[-1] == "Timer: tea"
 
@@ -390,7 +391,7 @@ async def test_weather_forecast_flow(conn, monkeypatch):
         assert await w.parts.service.weather_once(clock.now)
         assert dict(requests[0].url.params)["latitude"] == "41.88"
         await w.say("/status")
-        assert w.replies()[-1].splitlines()[-1] == "Weather: updated just now"
+        assert w.replies()[-1].splitlines()[-2] == "Weather: updated just now"
         async with pool.connection() as c:
             assert (await weather.outlook(c, clock.now)).precip_prob == 0.6
 
@@ -401,7 +402,7 @@ async def test_weather_forecast_flow(conn, monkeypatch):
             assert not await w.parts.service.weather_once(clock.advance(hours=1))
         assert len(w.telegram.sent) == sent_before
         await w.say("/status")
-        assert w.replies()[-1].splitlines()[-1] == "Weather: updated 4h ago (stale, ignored)"
+        assert w.replies()[-1].splitlines()[-2] == "Weather: updated 4h ago (stale, ignored)"
 
         # A restart keeps the stored forecast; the first fetch after recovery makes it fresh again.
         up["ok"] = True
@@ -418,4 +419,42 @@ async def test_no_location_means_no_weather_requests(world):
     assert world.parts.service.weather is None
     assert not await world.parts.service.weather_once(world.clock.now)
     await world.say("/status")
-    assert world.replies()[-1].splitlines()[-1] == "Weather: off (no location set)"
+    assert world.replies()[-1].splitlines()[-2] == "Weather: off (no location set)"
+
+
+# Shadow mode: the rules decide, the learned models log and learn, and nothing visible changes.
+
+async def test_shadow_mode_logs_and_learns_from_a_suggestion(world):
+    from assistant.bandit import shadow
+
+    world.asana.add("71", "Mow back (20)", "Category: outside", due_on="2026-12-14")
+    await world.sync()
+    await world.rules()
+    nudge = world.telegram.sent[-1]
+    assert "Got a few minutes?" in nudge["text"]   # the rules' suggestion, unchanged
+
+    async with world.pool.connection() as c:
+        cur = await c.execute("SELECT model, mode, outcome FROM bandit_decisions ORDER BY id")
+        assert await cur.fetchall() == [{"model": "choice", "mode": "shadow", "outcome": None},
+                                        {"model": "timing", "mode": "shadow", "outcome": None}]
+
+    # Restart before answering: the models load from the database and the tap still counts, once.
+    await world.restart()
+    await world.tap_label("Done")
+    await world.tap_label("Done")
+    async with world.pool.connection() as c:
+        cur = await c.execute("SELECT outcome, reward FROM bandit_decisions ORDER BY id")
+        assert await cur.fetchall() == [{"outcome": "done", "reward": 1.0}, {"outcome": "done", "reward": 1.0}]
+        cur = await c.execute("SELECT model, n_updates FROM bandit_models ORDER BY model")
+        assert await cur.fetchall() == [{"model": "choice", "n_updates": 1}, {"model": "timing", "n_updates": 1}]
+
+    # The end-of-window event fires later and changes nothing; no extra messages to you.
+    sent = len(world.telegram.sent)
+    await world.tick(hours=3, minutes=20)
+    async with world.pool.connection() as c:
+        cur = await c.execute("SELECT status FROM scheduled_events WHERE kind = %s", (shadow.EVENT,))
+        assert (await cur.fetchone())["status"] == "done"
+        cur = await c.execute("SELECT n_updates FROM bandit_models WHERE model = 'timing'")
+        assert (await cur.fetchone())["n_updates"] == 1
+    assert len(world.telegram.sent) == sent
+    assert not any("Unexpected error" in t for t in world.replies())   # nothing went to the error reporter
