@@ -55,3 +55,37 @@ def test_asana_flag_defaults_on_and_off_needs_no_token():
 def test_asana_flag_rejects_typos():
     with pytest.raises(ConfigError, match="ASANA_ENABLED"):
         Config.from_env({**BASE, "ASANA_ENABLED": "flase"})
+
+
+# ---------- location ----------
+
+def test_location_is_optional_and_off_by_default():
+    c = Config.from_env(BASE)
+    assert c.latitude is None and c.longitude is None and not c.has_location
+
+
+def test_location_is_rounded_to_two_decimals():
+    c = Config.from_env({**BASE, "LATITUDE": " 41.878113 ", "LONGITUDE": "-87.629799"})
+    assert (c.latitude, c.longitude) == (41.88, -87.63) and c.has_location
+
+
+def test_location_is_not_in_repr():
+    text = repr(Config.from_env({**BASE, "LATITUDE": "41.87", "LONGITUDE": "-87.62"}))
+    assert "41.87" not in text and "87.62" not in text
+
+
+@pytest.mark.parametrize("lat,lon", [("41.8", ""), ("", "-87.6")])
+def test_location_needs_both(lat, lon):
+    with pytest.raises(ConfigError, match="both"):
+        Config.from_env({**BASE, "LATITUDE": lat, "LONGITUDE": lon})
+
+
+@pytest.mark.parametrize("lat,lon", [
+    ("91", "0"), ("0", "-180.5"), ("nan", "0"), ("0", "inf"), ("41,8", "0"), ("north", "0"), ("1e400", "0"),
+])
+def test_bad_location_fails_without_echoing_it(lat, lon):
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env({**BASE, "LATITUDE": lat, "LONGITUDE": lon})
+    message = str(caught.value)
+    assert lat not in message or lat == "0"
+    assert ("LATITUDE" in message) or ("LONGITUDE" in message)

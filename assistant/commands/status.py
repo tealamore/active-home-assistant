@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .. import scheduler, settings
+from .. import scheduler, settings, weather
 from ..bot import command, now_utc, reply
 from ..timeutil import fmt_duration, is_quiet
 
 
 async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failures: int,
-                 workflow_lines: list[str], asana_on: bool = True) -> str:
+                 workflow_lines: list[str], asana_on: bool = True, weather_on: bool = False) -> str:
     until = await settings.rest_until(conn)
     start, end = await settings.quiet_hours(conn)
     cap = await settings.get(conn, "daily_cap", 6)
@@ -37,7 +37,17 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
         lines.append("Last Asana sync: not yet")
     if sync_failures:
         lines.append(f"Asana sync failing: {sync_failures} in a row")
+    lines.append(await _weather_line(conn, now) if weather_on else "Weather: off (no location set)")
     return "\n".join(lines)
+
+
+async def _weather_line(conn, now: datetime) -> str:
+    fetched = await weather.last_fetch(conn)
+    if fetched is None:
+        return "Weather: no forecast yet"
+    age = now - fetched
+    text = "Weather: updated just now" if age < timedelta(minutes=1) else f"Weather: updated {fmt_duration(age)} ago"
+    return text + (" (stale, ignored)" if age > weather.STALE_AFTER else "")
 
 
 @command("status", "Rest, quiet hours, what's coming up, last sync", button="Status", order=70)
@@ -47,5 +57,6 @@ async def cmd_status(update, context):
     async with data["pool"].connection() as conn:
         wf_lines = [data["workflows"].describe(w) for w in await data["workflows"].open_all(conn)]
         text = await status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines,
-                            asana_on=data["service"].asana is not None)
+                            asana_on=data["service"].asana is not None,
+                            weather_on=data["service"].weather is not None)
     await reply(update, context, text)

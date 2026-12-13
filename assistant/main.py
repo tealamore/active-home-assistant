@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import bot, commands, completion, db, rules, scheduler
+from . import bot, commands, completion, db, rules, scheduler, weather
 from .commands import timer
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 SCHEDULER_SECONDS = 30
 SYNC_SECONDS = 600
 RULES_SECONDS = 300
+WEATHER_SECONDS = 3600
 ASANA_OFF = "Asana is turned off (ASANA_ENABLED=false), so there's nothing to sync."
 
 
@@ -50,6 +51,7 @@ class Service:
         self.reporter = reporter
         self.on_failed = None
         self.workflows = None
+        self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
 
     async def sync_once(self, now: datetime | None = None) -> str:
         if self.asana is None:
@@ -88,6 +90,20 @@ class Service:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
             return await rules.run_once(conn, self.notifier, now, self.tz, lines)
 
+    async def weather_once(self, now: datetime | None = None) -> bool:
+        """Fetch and store the forecast. An outage is only logged: the forecast goes stale and
+        suggestions treat the weather as unknown. Anything else is a bug and reaches the reporter."""
+        if self.weather is None:
+            return False
+        try:
+            rows = await self.weather.fetch()
+        except weather.WeatherError as e:
+            log.warning("weather fetch failed: %s", e)
+            return False
+        async with self.pool.connection() as conn:
+            await weather.store(conn, rows, now or datetime.now(timezone.utc))
+        return True
+
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
             return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
@@ -106,6 +122,8 @@ def background_loops(service: Service, reporter) -> list:
              every(RULES_SECONDS, service.rules_once, "rules", reporter)]
     if service.asana is not None:
         loops.append(every(SYNC_SECONDS, service.sync_once, "asana sync", reporter))
+    if service.weather is not None:
+        loops.append(every(WEATHER_SECONDS, service.weather_once, "weather", reporter))
     return loops
 
 
@@ -119,7 +137,15 @@ class Assembly:
     notifier: Notifier
 
 
-def assemble(config: Config, pool, telegram_request=None, asana_transport=None) -> Assembly:
+def make_weather(config: Config, transport=None) -> weather.WeatherClient | None:
+    """Weather is off unless a location is configured."""
+    if not config.has_location:
+        return None
+    return weather.WeatherClient(config.latitude, config.longitude, transport=transport)
+
+
+def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
+             weather_transport=None) -> Assembly:
     """Wire everything together. run() uses it as is; the integration tests swap only the
     Telegram and Asana HTTP layers, so they exercise exactly this wiring."""
     asana = make_asana(config, asana_transport)
@@ -139,6 +165,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None) 
     })
     service.on_failed = completion.failed_hook(notifier)
     service.workflows = engine
+    service.weather = make_weather(config, weather_transport)
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana)
     return Assembly(app, service, engine, asana, reporter, notifier)
@@ -164,7 +191,8 @@ async def run() -> None:
     async with app:
         await start_app(app)
         await app.updater.start_polling(allowed_updates=["message", "callback_query"])
-        log.info("started, time zone %s, Asana %s", config.tz.key, "on" if asana else "off")
+        log.info("started, time zone %s, Asana %s, weather %s", config.tz.key, "on" if asana else "off",
+                 "on" if service.weather else "off")
         try:
             await asyncio.gather(*background_loops(service, reporter))
         except Exception as e:  # last resort: report before the container restarts us
@@ -175,6 +203,8 @@ async def run() -> None:
             await app.stop()
             if asana is not None:
                 await asana.aclose()
+            if service.weather is not None:
+                await service.weather.aclose()
             await pool.close()
 
 

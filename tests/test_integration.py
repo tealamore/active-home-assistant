@@ -46,10 +46,12 @@ class World:
     def __init__(self, pool, clock: Clock, env: dict):
         self.pool, self.clock, self.env = pool, clock, env
         self.telegram, self.asana = StubTelegram(), StubAsana()
+        self.weather = None  # an httpx.MockTransport for Open-Meteo, when a test sets a location
 
     async def start(self):
         config = Config.from_env(self.env)
-        self.parts = main.assemble(config, self.pool, self.telegram.request(), self.asana.transport())
+        self.parts = main.assemble(config, self.pool, self.telegram.request(), self.asana.transport(),
+                                   weather_transport=self.weather)
         self.app = self.parts.app
         await self.app.initialize()
         await main.start_app(self.app)
@@ -60,6 +62,8 @@ class World:
         await self.app.shutdown()
         if self.parts.asana is not None:
             await self.parts.asana.aclose()
+        if self.parts.service.weather is not None:
+            await self.parts.service.weather.aclose()
 
     async def restart(self):
         await self.stop()
@@ -353,3 +357,65 @@ async def test_a_slow_tick_is_not_marked_late(world):
     await world.say("/timer 3m tea")
     await world.tick(minutes=4, seconds=59)  # within 5 minutes of due: a normal, if slow, tick
     assert world.replies()[-1] == "Timer: tea"
+
+
+# Weather: fetched by its own loop, shown in /status, and never a reason to message you.
+
+async def test_weather_forecast_flow(conn, monkeypatch):
+    import httpx
+
+    from assistant import weather
+    from tests.test_weather import forecast
+
+    await conn.commit()
+    pool = await db.open_pool(TEST_DB)
+    clock = Clock(monkeypatch, START)
+    w = World(pool, clock, {**ENV, "LATITUDE": "41.878", "LONGITUDE": "-87.63"})
+    up = {"ok": True}
+    requests = []
+
+    def open_meteo(request):
+        requests.append(request)
+        if not up["ok"]:
+            return httpx.Response(503)
+        return httpx.Response(200, json=forecast(start=clock.now.replace(minute=0), prob=lambda i: 60))
+
+    w.weather = httpx.MockTransport(open_meteo)
+    await w.start()
+    try:
+        loops = main.background_loops(w.parts.service, None)
+        assert len(loops) == 4  # scheduler, rules, sync, weather
+        for coro in loops:
+            coro.close()  # built, never started
+        assert await w.parts.service.weather_once(clock.now)
+        assert dict(requests[0].url.params)["latitude"] == "41.88"
+        await w.say("/status")
+        assert w.replies()[-1].splitlines()[-1] == "Weather: updated just now"
+        async with pool.connection() as c:
+            assert (await weather.outlook(c, clock.now)).precip_prob == 0.6
+
+        # Open-Meteo goes down for 4 hours: no message to you, and the forecast is ignored as stale.
+        up["ok"] = False
+        sent_before = len(w.telegram.sent)
+        for _ in range(4):
+            assert not await w.parts.service.weather_once(clock.advance(hours=1))
+        assert len(w.telegram.sent) == sent_before
+        await w.say("/status")
+        assert w.replies()[-1].splitlines()[-1] == "Weather: updated 4h ago (stale, ignored)"
+
+        # A restart keeps the stored forecast; the first fetch after recovery makes it fresh again.
+        up["ok"] = True
+        await w.restart()
+        assert await w.parts.service.weather_once(clock.now)
+        async with pool.connection() as c:
+            assert (await weather.outlook(c, clock.now)).fresh
+    finally:
+        await w.stop()
+        await pool.close()
+
+
+async def test_no_location_means_no_weather_requests(world):
+    assert world.parts.service.weather is None
+    assert not await world.parts.service.weather_once(world.clock.now)
+    await world.say("/status")
+    assert world.replies()[-1].splitlines()[-1] == "Weather: off (no location set)"

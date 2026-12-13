@@ -141,7 +141,7 @@ async def test_rest_back_quiet_status_handlers(conn):
     from tests.fakes import FakeNotifier
 
     monitor = SimpleNamespace(last_success=None, failures=0)
-    c = ctx(conn, service=SimpleNamespace(monitor=monitor, asana=object()), workflows=Engine(FakeNotifier(), CHI))
+    c = ctx(conn, service=SimpleNamespace(monitor=monitor, asana=object(), weather=None), workflows=Engine(FakeNotifier(), CHI))
 
     u = make_update()
     await rest.cmd_rest(u, c)

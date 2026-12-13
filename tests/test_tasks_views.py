@@ -95,7 +95,7 @@ async def test_status(conn):
     text = await status.status(conn, NOW, CHI, NOW - timedelta(minutes=3), 0, ["Laundry: Washing."])
     assert text.splitlines() == [
         "Rest: off", "Quiet hours: 22:30–08:30", "Nudges today: 1 (cap 6)", "Laundry: Washing.",
-        "Next up:", "  - Sat 12:05  tea", "Last Asana sync: 3m ago",
+        "Next up:", "  - Sat 12:05  tea", "Last Asana sync: 3m ago", "Weather: off (no location set)",
     ]
     await rest.set_rest(conn, "1h", NOW, CHI)
     text = await status.status(conn, NOW, CHI, None, 4, [])
