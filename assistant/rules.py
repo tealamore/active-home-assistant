@@ -134,7 +134,9 @@ async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False) -> list[Candi
     text = f"Got a few minutes? {unit.label}"
     if ahead:
         text += f"\nGetting ahead: due {unit.task['due_on']:%a}."
-    return [Candidate("r4", unit.subject_key, text, task=unit.task, pick_another=True)]
+    # What the learned engine needs to log this pick (see bandit/shadow.py).
+    extra = {"unit": unit, "getting_ahead": ahead, "propensity": pick.chance(units, unit)}
+    return [Candidate("r4", unit.subject_key, text, task=unit.task, pick_another=True, extra=extra)]
 
 
 async def r5_stale(conn, now, tz) -> list[Candidate]:
@@ -221,8 +223,10 @@ def buttons_for(c: Candidate, sid: int) -> list[list[Button]] | None:
     return rows or None
 
 
-async def send(conn, notifier, c: Candidate, now) -> bool:
-    """Record and send one nudge. Returns False (and records nothing) if Telegram is down."""
+async def send(conn, notifier, c: Candidate, now, on_sent=None) -> bool:
+    """Record and send one nudge. Returns False (and records nothing) if Telegram is down.
+    on_sent(conn, suggestion_id) runs in the same transaction after the send (the learned
+    engine's log); it handles its own errors."""
     try:
         async with conn.transaction():
             cur = await conn.execute(
@@ -233,23 +237,27 @@ async def send(conn, notifier, c: Candidate, now) -> bool:
             sid = (await cur.fetchone())["id"]
             msg_id = await notifier.send(c.text, buttons_for(c, sid))
             await conn.execute("UPDATE suggestions SET tg_message_id = %s WHERE id = %s", (msg_id, sid))
+            if on_sent is not None:
+                await on_sent(conn, sid)
     except SendError as e:
         log.warning("couldn't send nudge: %s", e)
         return False
     return True
 
 
-async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = None, rng=None) -> Candidate | None:
+async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = None, rng=None,
+                   bandit=None) -> Candidate | None:
     cands = (await r1_deadlines(conn, now, tz) + await r2_digest(conn, now, tz)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz)
              + await r4_suggest(conn, now, tz, rng))
     chosen = best(await filter_candidates(conn, cands, now, tz))
-    if chosen and await send(conn, notifier, chosen, now):
+    on_sent = bandit.on_sent(chosen, now, "r4") if bandit is not None and chosen and chosen.family == "r4" else None
+    if chosen and await send(conn, notifier, chosen, now, on_sent):
         return chosen
     return None
 
 
-async def free(conn, notifier, now, tz, rng=None) -> str | None:
+async def free(conn, notifier, now, tz, rng=None, bandit=None, kind: str = "free") -> str | None:
     """'I'm free': suggest something now. A direct reply, so the engine's limits don't apply,
     but done, dismissed, snoozed and passed-over tasks are still skipped."""
     cands = await r4_suggest(conn, now, tz, rng, ignore_limits=True)
@@ -257,30 +265,34 @@ async def free(conn, notifier, now, tz, rng=None) -> str | None:
         return "Nothing to suggest right now. Enjoy the free time!"
     c = cands[0]
     c.rule = "free"
-    if not await send(conn, notifier, c, now):
+    on_sent = bandit.on_sent(c, now, kind) if bandit is not None else None
+    if not await send(conn, notifier, c, now, on_sent):
         return "I couldn't send that, Telegram seems to be down."
     return None
 
 
 # ---------- responses to nudge buttons ----------
 
-async def respond(conn, sid: int, action: str, now, tz) -> str:
+async def respond(conn, sid: int, action: str, now, tz, bandit=None) -> str:
     cur = await conn.execute("SELECT * FROM suggestions WHERE id = %s FOR UPDATE", (sid,))
     s = await cur.fetchone()
     if s is None:
         return "That nudge is gone."
+    if action not in ("done", "dismiss", "snooze"):
+        raise ValueError(action)
+    if bandit is not None:
+        await bandit.resolve_suggestion(conn, sid, {"done": "done", "dismiss": "dismissed",
+                                                    "snooze": "snoozed"}[action], now)
     if action == "done":
         await _set_response(conn, sid, "done", now)
         return f"Nice. {s['text']}\n(Marked done here. Asana is unchanged; use /today to complete it there.)"
     if action == "dismiss":
         await _set_response(conn, sid, "dismissed", now)
         return f"Dismissed. I won't bring this up again.\n{s['text']}"
-    if action == "snooze":
-        until = now + timedelta(hours=1)
-        await _set_response(conn, sid, "snoozed", now, until)
-        await scheduler.schedule(conn, "nudge_again", until, {"suggestion_id": sid, "follow_up": True})
-        return f"Snoozed until {until.astimezone(tz):%H:%M}.\n{s['text']}"
-    raise ValueError(action)
+    until = now + timedelta(hours=1)  # snooze, the only action left
+    await _set_response(conn, sid, "snoozed", now, until)
+    await scheduler.schedule(conn, "nudge_again", until, {"suggestion_id": sid, "follow_up": True})
+    return f"Snoozed until {until.astimezone(tz):%H:%M}.\n{s['text']}"
 
 
 async def _set_response(conn, sid, response, now, snooze_until=None):
@@ -289,13 +301,15 @@ async def _set_response(conn, sid, response, now, snooze_until=None):
         (response, now, snooze_until, sid))
 
 
-async def pick_another(conn, notifier, sid: int, now, tz, rng=None) -> str:
+async def pick_another(conn, notifier, sid: int, now, tz, rng=None, bandit=None) -> str:
     cur = await conn.execute("SELECT * FROM suggestions WHERE id = %s FOR UPDATE", (sid,))
     s = await cur.fetchone()
     if s is None:
         return "That nudge is gone."
     await _set_response(conn, sid, "rerolled", now)
-    result = await free(conn, notifier, now, tz, rng)
+    if bandit is not None:
+        await bandit.resolve_suggestion(conn, sid, "rerolled", now)
+    result = await free(conn, notifier, now, tz, rng, bandit, kind="another")
     return f"Skipped: {s['text']}" + (f"\n{result}" if result else "")
 
 

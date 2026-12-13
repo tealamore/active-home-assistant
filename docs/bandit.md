@@ -180,8 +180,8 @@ The model sees a feature vector built by one pure function,
 | Bias | | constant 1 |
 | Time of day | local time | one-hot buckets: 00-06 as one, then 2-hour buckets (06-08, ..., 22-24). A linear model can't learn a peak from a single hour number. |
 | Day | weekday | weekend flag |
-| Fatigue | minutes since last non-critical nudge | `1 - log1p(minutes) / log1p(1440)`, clipped: 1 right after a nudge, 0 after a day or with none today |
-| Fatigue | non-critical nudges sent today | count / `daily_cap` |
+| Fatigue | minutes since last non-critical nudge today | one-hot buckets: under 45, 45-120, 120-240; none if longer or none today |
+| Fatigue | non-critical nudges sent today | one-hot buckets: 1, 2, 3 or more; none at 0 |
 | Mood | dismisses and ignores in the last 24 hours | count, clipped to 5, scaled to [0, 1] |
 | Task | category | one-hot over a fixed vocabulary, plus `other` and `none` |
 | Task | estimate in minutes | `log(minutes) / log(240)`, clipped |
@@ -289,18 +289,19 @@ Changing them later only needs a model rebuild from the log.
 ## Cold start: priors from today's rules
 
 The prior mean `mu0` writes the current rules down as beliefs, and the prior
-precision says how strongly. A prior worth about 10 observations per
-feature (`A0 = 10 I` for rule features, `2 I` for the rest) means about two
-weeks of contrary evidence moves it.
+precision says how strongly. Rule features have a prior worth 25
+observations and the rest 20 (`priors.py`), firm enough that sampling noise
+doesn't drown the rules on day one, and loose enough that a few weeks of
+contrary evidence moves them.
 
 **Timing:**
 
 | Feature | Prior mean | Encodes |
 | --- | --- | --- |
-| Hour buckets 12-14 through 20-22 | +0.3 | R4's 13:00-21:00 window |
-| Other hour buckets | -0.4 | outside the window |
-| Minutes since last nudge (low values) | strong negative near 0, crossing 0 around 2 hours | R4's 2-hour gap |
-| Nudges today | negative, crossing 0 at the 2-a-day mark | R4's max 2 a day |
+| Hour buckets 12-14 through 20-22 | +0.6 | R4's 13:00-21:00 window (12:00-22:00 at bucket resolution) |
+| Other hour buckets | -0.6 | outside the window |
+| Since last nudge: under 45 min, 45-120 min | -1.5, -1.2 | R4's 2-hour gap |
+| Nudges today: 2, 3 or more | -1.2, -1.5 | R4's max 2 a day |
 | category x rain, category x dark, for `outside` | -0.5 | issue #15's rules, as a lean rather than a ban |
 
 **Choice:**
@@ -312,10 +313,11 @@ weeks of contrary evidence moves it.
 | category x rain, category x dark, for `outside` | -0.5 | issue #15 |
 | Everything else | 0 | no opinion |
 
-A unit test checks that the prior alone reproduces the old behavior: with no
-data, timing says yes inside 13:00-21:00 after a 2-hour gap and no outside
-that window, in well over 90% of seeded draws, and choice favors short tasks at roughly
-the old ratios.
+A unit test (`tests/test_bandit_shadow.py`) checks that the prior alone
+reproduces R4: with no data, timing says yes in over 90% of draws inside the
+window, just past the 2-hour gap, and no in over 90% outside the window,
+inside the gap, or after 2 nudges today. Choice favors short tasks and leans
+away from outdoor tasks in rain.
 
 ## Persistence and restart safety
 

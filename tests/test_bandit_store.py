@@ -194,7 +194,22 @@ async def test_first_load_starts_at_the_prior(conn):
     assert await learner.load(conn, NOW) == "rebuilt"
     assert learner.model.n_updates == 0 and np.allclose(learner.model.mean(), 0)
     cur = await conn.execute("SELECT dim, encoder_fingerprint FROM bandit_models WHERE model = 'timing'")
-    assert await cur.fetchone() == {"dim": ENC.dim, "encoder_fingerprint": ENC.fingerprint()}
+    assert await cur.fetchone() == {"dim": ENC.dim, "encoder_fingerprint": learner.fingerprint()}
+    assert learner.fingerprint().startswith(ENC.fingerprint())
+
+
+async def test_a_changed_prior_rebuilds(conn):
+    learner = await loaded(conn)
+    await _history(conn, learner)
+
+    def firmer(encoder):
+        return np.zeros(encoder.dim), np.full(encoder.dim, 9.0)
+    changed = Learner("choice", ENC, firmer)
+    assert changed.fingerprint() != learner.fingerprint()
+    assert await changed.load(conn, NOW + timedelta(days=9, hours=2)) == "rebuilt"
+    expected = Learner("choice", ENC, firmer)
+    await expected.rebuild(conn, NOW + timedelta(days=9, hours=2))
+    assert np.allclose(changed.model.A, expected.model.A)
 
 
 async def _history(conn, learner, days=(0, 0, 2, 9)):

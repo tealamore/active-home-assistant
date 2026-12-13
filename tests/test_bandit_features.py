@@ -112,21 +112,25 @@ def test_weekend(weekday, weekend):
 
 # ---------- fatigue ----------
 
-@pytest.mark.parametrize("minutes,expected", [(0, 1.0), (-30, 1.0), (1440, 0.0), (10**9, 0.0)])
-def test_recent_nudge_ends(minutes, expected):
-    assert feat({"minutes_since_nudge": minutes}, "recent_nudge") == pytest.approx(expected)
+def lit(raw, prefix):
+    return [n for n, v in zip(ENC.names(), ENC.encode(raw)) if n.startswith(prefix) and v]
 
 
-def test_recent_nudge_falls_with_time():
-    values = [feat({"minutes_since_nudge": m}, "recent_nudge") for m in (5, 45, 120, 600)]
-    assert values == sorted(values, reverse=True) and len(set(values)) == 4
-
-
-@pytest.mark.parametrize("sent,cap,expected", [
-    (3, 6, 0.5), (6, 6, 1.0), (10, 6, 1.0), (3, 0, 0.5), (3, -2, 0.5), (3, None, 0.5), (-1, 6, 0.0),
+@pytest.mark.parametrize("minutes,bucket", [
+    (0, ["since_nudge_0_45"]), (-30, ["since_nudge_0_45"]), (44.9, ["since_nudge_0_45"]),
+    (45, ["since_nudge_45_120"]), (119.9, ["since_nudge_45_120"]), (120, ["since_nudge_120_240"]),
+    (240, []), (10**9, []), (None, []), (math.nan, []), ("5", []),
 ])
-def test_nudges_today_against_cap(sent, cap, expected):
-    assert feat({"nudges_today": sent, "daily_cap": cap}, "nudges_today") == pytest.approx(expected)
+def test_since_nudge_buckets(minutes, bucket):
+    assert lit({"minutes_since_nudge": minutes}, "since_nudge_") == bucket
+
+
+@pytest.mark.parametrize("sent,bucket", [
+    (0, []), (1, ["nudges_today_1"]), (2, ["nudges_today_2"]), (3, ["nudges_today_3_plus"]),
+    (50, ["nudges_today_3_plus"]), (1.5, []), (-1, []), (None, []),
+])
+def test_nudges_today_buckets(sent, bucket):
+    assert lit({"nudges_today": sent}, "nudges_today_") == bucket
 
 
 def test_recent_negative_is_clipped():

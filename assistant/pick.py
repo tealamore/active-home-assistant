@@ -22,6 +22,7 @@ class Unit:
     task: dict
     label: str
     weight: float
+    minutes: int | None = None   # this unit's own estimate (a subtask's, or one chunk's)
 
     @property
     def subject_key(self) -> str:
@@ -33,14 +34,15 @@ def units(task: dict, day: date) -> list[Unit]:
     choice = daily_choice(task, day)
     suffix = f" → {choice}" if choice else ""
     if subs:
-        return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"])) for s in subs]
+        return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"]), s["minutes"])
+                for s in subs]
     if not task["minutes"]:
         return []
     if task["trackable"]:
         first = chunks(task["minutes"])[0]
         return [Unit(task, f"{task['name']}: one {first}-minute chunk{suffix}",
-                     weight(task["minutes"], trackable=True))]
-    return [Unit(task, f"{task['name']}{suffix}", weight(task["minutes"]))]
+                     weight(task["minutes"], trackable=True), first)]
+    return [Unit(task, f"{task['name']}{suffix}", weight(task["minutes"]), task["minutes"])]
 
 
 async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> set[str]:
@@ -97,3 +99,9 @@ def choose(pool: list[Unit], rng: random.Random | None = None) -> Unit | None:
         return None
     rng = rng or random.Random()
     return rng.choices(pool, weights=[u.weight for u in pool], k=1)[0]
+
+
+def chance(pool: list[Unit], unit: Unit) -> float:
+    """The probability that `choose` picks `unit`: logged as the rules' propensity in shadow mode."""
+    total = sum(u.weight for u in pool)
+    return unit.weight / total if total > 0 else 0.0

@@ -22,15 +22,17 @@ from dataclasses import dataclass
 
 # Bump when the meaning of any feature changes. The vocabulary is part of the
 # fingerprint too, so a new category also triggers a rebuild from the log.
-ENCODER_VERSION = 1
+ENCODER_VERSION = 2   # 2: fatigue as buckets, so the prior can express R4's gap and limit
 
 # Local-time buckets: night as one, then 2-hour buckets. A linear model can't
 # learn a peak in the afternoon from a single hour number.
 HOUR_BUCKETS = ((0, 6), (6, 8), (8, 10), (10, 12), (12, 14), (14, 16), (16, 18), (18, 20), (20, 22), (22, 24))
 MAX_MINUTES = 240           # task estimates above this all look "long"
 SUNSET_HORIZON = 240        # minutes; more daylight than this all looks "plenty"
-DAY_MINUTES = 1440
-DEFAULT_CAP = 6             # the settings table's default daily_cap
+# Fatigue buckets. Like the hours, buckets let a linear model learn steps ("not within
+# 2 hours", "not a third today") that a single smooth number can't.
+SINCE_BUCKETS = ((0, 45), (45, 120), (120, 240))   # minutes since the last nudge; none if longer
+TODAY_BUCKETS = ((1, 1), (2, 2), (3, None))        # nudges sent today; 0 lights none
 MAX_RECENT_NEGATIVE = 5
 CATEGORY_MAX_LEN = 64
 VOCAB_MIN_COUNT = 3
@@ -120,7 +122,10 @@ class Encoder:
     def names(self) -> list[str]:
         names = ["bias"]
         names += [f"hour_{lo:02d}_{hi:02d}" for lo, hi in HOUR_BUCKETS]
-        names += ["weekend", "recent_nudge", "nudges_today", "recent_negative"]
+        names += ["weekend"]
+        names += [f"since_nudge_{lo}_{hi}" for lo, hi in SINCE_BUCKETS]
+        names += [f"nudges_today_{lo}" + ("_plus" if hi is None else "") for lo, hi in TODAY_BUCKETS]
+        names += ["recent_negative"]
         names += [f"cat_{c}" for c in self.categories]
         names += ["log_minutes", "trackable", "has_subtasks", "getting_ahead", "overdue", "rerolled"]
         names += ["forecast_fresh", "rain", "daylight_known", "dark", "until_sunset", "short_of_daylight"]
@@ -156,13 +161,14 @@ class Encoder:
         weekday = _number(raw, "weekday")
         x.append(1.0 if weekday in (5.0, 6.0) else 0.0)
 
-        # Fatigue: 1 right after a nudge, falling to 0 after a day (or with none today).
+        # Fatigue. A negative "since" (clock skew) counts as just now.
         since = _number(raw, "minutes_since_nudge")
-        x.append(0.0 if since is None else 1.0 - _clip(math.log1p(max(since, 0.0)) / math.log1p(DAY_MINUTES)))
-        sent, cap = _number(raw, "nudges_today"), _number(raw, "daily_cap")
-        if cap is None or cap <= 0:
-            cap = DEFAULT_CAP
-        x.append(0.0 if sent is None else _clip(sent / cap))
+        if since is not None:
+            since = max(since, 0.0)
+        x += [1.0 if since is not None and lo <= since < hi else 0.0 for lo, hi in SINCE_BUCKETS]
+        sent = _number(raw, "nudges_today")
+        x += [1.0 if sent is not None and sent >= lo and (hi is None or sent <= hi) else 0.0
+              for lo, hi in TODAY_BUCKETS]
         negative = _number(raw, "recent_negative")
         x.append(0.0 if negative is None else _clip(negative / MAX_RECENT_NEGATIVE))
 
