@@ -322,51 +322,22 @@ the old ratios.
 The decision log is the source of truth. The model's matrices are a cache
 that can always be rebuilt from it.
 
-New tables (one migration, `006_bandit.sql`; `005_weather.sql` holds the forecast):
+Three tables, in [`006_bandit.sql`](../assistant/migrations/006_bandit.sql)
+(`005_weather.sql` holds the forecast). The code is in
+[`assistant/bandit/store.py`](../assistant/bandit/store.py).
 
-```sql
--- One row per decision: a timing decision for a slot, or a choice.
-CREATE TABLE bandit_decisions (
-    id              bigserial PRIMARY KEY,
-    model           text NOT NULL CHECK (model IN ('timing', 'choice')),
-    slot_start      timestamptz,          -- timing only; unique per slot
-    made_at         timestamptz NOT NULL,
-    encoder_version integer NOT NULL,
-    mode            text NOT NULL CHECK (mode IN ('shadow', 'live')),
-    action          text NOT NULL,        -- 'send' / 'wait', or the chosen subject_key
-    task_id         bigint,
-    suggestion_id   bigint REFERENCES suggestions(id),
-    propensity      real,                 -- estimated P(this action), for offline evaluation
-    sampled_score   real,
-    mean_score      real,
-    reward          real,                 -- null until resolved, and for 'wait'
-    outcome         text,                 -- 'done', 'completed', 'rerolled', 'snoozed', 'dismissed', 'ignored', 'void'
-    resolved_at     timestamptz
-);
-CREATE UNIQUE INDEX bandit_decisions_slot ON bandit_decisions (slot_start) WHERE model = 'timing';
-CREATE INDEX bandit_decisions_open ON bandit_decisions (made_at) WHERE resolved_at IS NULL;
+- `bandit_decisions`: one row per decision, a timing decision for a slot (at
+  most one per slot, by a unique index) or a choice. It records the action,
+  propensity, sampled and mean scores, and once resolved, the outcome, the
+  reward the update used, and when.
+- `bandit_context`: the raw context of each decision, one row per value. An
+  absent name means unknown; a row with both values null is an explicit
+  None (the encoder treats them differently, for example polar day).
+- `bandit_models`: the cached matrices per model, with the encoder
+  fingerprint they were built with and the last day forgetting was applied.
 
--- The raw context of each decision, one row per value, so a new encoder can rebuild vectors.
-CREATE TABLE bandit_context (
-    decision_id  bigint NOT NULL REFERENCES bandit_decisions(id) ON DELETE CASCADE,
-    name         text NOT NULL,
-    value_num    double precision,
-    value_text   text,
-    PRIMARY KEY (decision_id, name)
-);
-
--- Cached model state. Rebuildable from the two tables above.
-CREATE TABLE bandit_models (
-    model            text PRIMARY KEY,
-    encoder_fingerprint text NOT NULL, -- Encoder.fingerprint(): version plus feature names
-    dim              integer NOT NULL,
-    precision_matrix bytea NOT NULL,   -- float64, row-major, d x d
-    b_vector         bytea NOT NULL,   -- float64, d
-    n_updates        integer NOT NULL,
-    forgotten_through date NOT NULL,   -- last day forgetting was applied
-    updated_at       timestamptz NOT NULL
-);
-```
+Rebuilds re-derive rewards from the stored outcome with the current reward
+table, so changing a reward only needs a rebuild.
 
 The matrices are stored as opaque `bytea` on purpose: they are a cache, not
 data anyone queries, and the normalized record is the decision log.
@@ -498,9 +469,12 @@ alone and comes with its tests.
 3. **Weather loop.** Open-Meteo client, `weather_forecast` table, the
    `weather` loop, `LATITUDE`/`LONGITUDE` config. This is the data half of
    issue #15.
-4. **Decision log and shadow mode.** Migration `006_bandit.sql`, logging,
-   reward resolution (buttons, completions, window event), rebuild on startup,
-   `nudge_engine` setting defaulting to `shadow`. Integration test.
+4. **Decision log and shadow mode**, in two PRs:
+   - 4a. Migration `006_bandit.sql`, logging, resolving outcomes into rewards,
+     and loading or rebuilding the models.
+   - 4b. The priors, shadow decisions in the rules loop, reward hooks (buttons,
+     completions, the window event), and the `nudge_engine` setting defaulting
+     to `shadow`. Integration test.
 5. **Choice live.** Bandit picks for R4, `/free` and Pick another, behind the
    setting.
 6. **Timing live.** Slots, the send-or-wait decision, `/status` line.
