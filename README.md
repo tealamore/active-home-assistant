@@ -30,7 +30,8 @@ Timers · Status**) and in the command menu next to the text box.
 | `/timer 20m water the plants`, `/timers` | Persistent timers |
 | `/rest 2h`, `/rest tonight`, `/back` | Only urgent deadlines get through while resting |
 | `/quiet 23:00-08:00` | Quiet hours: no nudges, but your own timers still go off |
-| `/status` | Rest, quiet hours, nudges today, what's next, last Asana sync |
+| `/status` | Rest, quiet hours, nudges today, what's next, last Asana sync, weather, nudge engine |
+| `/nudges rules`, `/nudges shadow`, `/nudges learned` | How suggestions are picked: fixed rules, rules while the models learn (default), or the learned models ([docs/bandit.md](docs/bandit.md)) |
 | `/sync` | Sync Asana now (it also syncs every 10 minutes) |
 
 Nudge buttons: **Done** only records it here and never changes Asana.

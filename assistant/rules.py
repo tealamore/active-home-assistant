@@ -117,7 +117,9 @@ async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
     return [Candidate("r3", f"brief:{day}", text, task_buttons=False)]
 
 
-async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False) -> list[Candidate]:
+async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False, chooser=None) -> list[Candidate]:
+    """chooser(units, ahead) -> (unit, live info) replaces the weighted pick when the learned
+    engine is live; the pool (and every exclusion in it) is the same either way."""
     local = now.astimezone(tz)
     if not ignore_limits:
         if not R4_HOURS[0] <= local.time() < R4_HOURS[1]:
@@ -128,14 +130,19 @@ async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False) -> list[Candi
         if await _count_today(conn, now, tz, ("r4",)) >= R4_MAX:
             return []
     units, ahead = await pick.candidates(conn, now, tz)
-    unit = pick.choose(units, rng)
-    if unit is None:
+    if not units:
         return []
+    live = None
+    if chooser is not None:
+        unit, live = await chooser(units, ahead)
+    else:
+        unit = pick.choose(units, rng)
     text = f"Got a few minutes? {unit.label}"
     if ahead:
         text += f"\nGetting ahead: due {unit.task['due_on']:%a}."
     # What the learned engine needs to log this pick (see bandit/shadow.py).
-    extra = {"unit": unit, "getting_ahead": ahead, "propensity": pick.chance(units, unit)}
+    extra = {"unit": unit, "getting_ahead": ahead, "live": live,
+             "propensity": live["propensity"] if live else pick.chance(units, unit)}
     return [Candidate("r4", unit.subject_key, text, task=unit.task, pick_another=True, extra=extra)]
 
 
@@ -245,12 +252,29 @@ async def send(conn, notifier, c: Candidate, now, on_sent=None) -> bool:
     return True
 
 
+async def _r4(conn, now, tz, rng, bandit) -> list[Candidate]:
+    """R4 by the rules, or, when the learned engine is live, by the choice model with R4's
+    window, gap and daily limit left to the timing model (once per 30-minute slot)."""
+    if bandit is not None and await bandit.live(conn):
+        if await bandit.slot_decided(conn, now):
+            return []
+        cands = await bandit.guarded(conn, "choosing a task", r4_suggest(
+            conn, now, tz, rng, ignore_limits=True, chooser=bandit.chooser(conn, now, "r4")))
+        if cands is not None:
+            return cands
+    return await r4_suggest(conn, now, tz, rng)
+
+
 async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = None, rng=None,
                    bandit=None) -> Candidate | None:
     cands = (await r1_deadlines(conn, now, tz) + await r2_digest(conn, now, tz)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz)
-             + await r4_suggest(conn, now, tz, rng))
+             + await _r4(conn, now, tz, rng, bandit))
     chosen = best(await filter_candidates(conn, cands, now, tz))
+    if chosen is not None and chosen.family == "r4" and chosen.extra.get("live"):
+        # It passed every hard limit; now the timing model decides whether this moment is worth it.
+        if not await bandit.guarded(conn, "deciding the timing", bandit.timing_gate(conn, chosen, now)):
+            return None
     on_sent = bandit.on_sent(chosen, now, "r4") if bandit is not None and chosen and chosen.family == "r4" else None
     if chosen and await send(conn, notifier, chosen, now, on_sent):
         return chosen
@@ -260,7 +284,12 @@ async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = N
 async def free(conn, notifier, now, tz, rng=None, bandit=None, kind: str = "free") -> str | None:
     """'I'm free': suggest something now. A direct reply, so the engine's limits don't apply,
     but done, dismissed, snoozed and passed-over tasks are still skipped."""
-    cands = await r4_suggest(conn, now, tz, rng, ignore_limits=True)
+    cands = None
+    if bandit is not None and await bandit.live(conn):
+        cands = await bandit.guarded(conn, "choosing a task", r4_suggest(
+            conn, now, tz, rng, ignore_limits=True, chooser=bandit.chooser(conn, now, kind)))
+    if cands is None:
+        cands = await r4_suggest(conn, now, tz, rng, ignore_limits=True)
     if not cands:
         return "Nothing to suggest right now. Enjoy the free time!"
     c = cands[0]

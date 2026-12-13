@@ -96,6 +96,7 @@ async def test_status(conn):
     assert text.splitlines() == [
         "Rest: off", "Quiet hours: 22:30–08:30", "Nudges today: 1 (cap 6)", "Laundry: Washing.",
         "Next up:", "  - Sat 12:05  tea", "Last Asana sync: 3m ago", "Weather: off (no location set)",
+        "Nudge engine: rules, learning in the background, 0 outcomes learned",
     ]
     await rest.set_rest(conn, "1h", NOW, CHI)
     text = await status.status(conn, NOW, CHI, None, 4, [])

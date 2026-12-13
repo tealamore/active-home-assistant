@@ -391,7 +391,7 @@ async def test_weather_forecast_flow(conn, monkeypatch):
         assert await w.parts.service.weather_once(clock.now)
         assert dict(requests[0].url.params)["latitude"] == "41.88"
         await w.say("/status")
-        assert w.replies()[-1].splitlines()[-1] == "Weather: updated just now"
+        assert w.replies()[-1].splitlines()[-2] == "Weather: updated just now"
         async with pool.connection() as c:
             assert (await weather.outlook(c, clock.now)).precip_prob == 0.6
 
@@ -402,7 +402,7 @@ async def test_weather_forecast_flow(conn, monkeypatch):
             assert not await w.parts.service.weather_once(clock.advance(hours=1))
         assert len(w.telegram.sent) == sent_before
         await w.say("/status")
-        assert w.replies()[-1].splitlines()[-1] == "Weather: updated 4h ago (stale, ignored)"
+        assert w.replies()[-1].splitlines()[-2] == "Weather: updated 4h ago (stale, ignored)"
 
         # A restart keeps the stored forecast; the first fetch after recovery makes it fresh again.
         up["ok"] = True
@@ -419,7 +419,7 @@ async def test_no_location_means_no_weather_requests(world):
     assert world.parts.service.weather is None
     assert not await world.parts.service.weather_once(world.clock.now)
     await world.say("/status")
-    assert world.replies()[-1].splitlines()[-1] == "Weather: off (no location set)"
+    assert world.replies()[-1].splitlines()[-2] == "Weather: off (no location set)"
 
 
 # Shadow mode: the rules decide, the learned models log and learn, and nothing visible changes.
