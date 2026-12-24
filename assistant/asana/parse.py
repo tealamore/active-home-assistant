@@ -194,24 +194,28 @@ def parse_description(notes: str | None) -> Description:
     return d
 
 
-def tick_subtask(notes: str | None, text: str) -> str | None:
+def tick_subtask(notes: str | None, text: str, left_open: int = 0) -> str | None:
     """The description with this subtask finished once: ticked, or with one repeat fewer
     (`study (30x2)` becomes `study (30)`). `text` is the subtask exactly as written, without
-    `(blocked)`. Everything else is kept as it was. None if it isn't there, or already done."""
+    `(blocked)`. Everything else is kept as it was. None if it isn't there, or already done: no more
+    than `left_open` that read the same are still open."""
     lines = (notes or "").split("\n")
     header = next((i for i, line in enumerate(lines) if _SUBTASKS.match(line)), len(lines))
+    same = []
     for i in range(header + 1, len(lines)):
         item = _CHECK.match(lines[i])
         if not item:
             break
         if item.group(1) == " " and _without_blocked(item.group(2))[0] == text:
-            if parse_subtask_estimate(text)[1] == 1:
-                mark = item.start(1)
-                lines[i] = lines[i][:mark] + "x" + lines[i][mark + 1:]
-            else:
-                lines[i] = lines[i].replace(text, one_fewer(text), 1)
-            return "\n".join(lines)
-    return None
+            same.append((i, item.start(1)))
+    if len(same) <= left_open:
+        return None
+    i, mark = same[0]
+    if parse_subtask_estimate(text)[1] == 1:
+        lines[i] = lines[i][:mark] + "x" + lines[i][mark + 1:]
+    else:
+        lines[i] = lines[i].replace(text, one_fewer(text), 1)
+    return "\n".join(lines)
 
 
 def one_fewer(text: str) -> str:

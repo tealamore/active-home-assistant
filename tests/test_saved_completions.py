@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -67,7 +68,8 @@ class Setup:
         await sync(self.conn, self.client, now)
 
     async def tick(self, now):
-        handlers = {completion.SEND: completion.send_handler(self.client, self.notifier)}
+        handlers = {completion.SEND: completion.send_handler(self.client),
+                    completion.MESSAGE: completion.message_handler(self.notifier)}
         await scheduler.tick(self.conn, handlers, now, CHI, completion.failed_hook(self.notifier))
 
     async def save(self, gid="1", id=None, now=NOW, at=None, **kw):
@@ -236,33 +238,144 @@ async def test_a_sync_that_read_asana_just_before_we_wrote_does_not_undo_it(s):
     assert len(await s.record()) == 2
 
 
-async def test_giving_up_tells_you_and_the_task_comes_back(s):
+async def test_a_long_outage_loses_nothing(s):
+    """No internet for days: neither Asana nor Telegram. It stays done here, reaches Asana in the
+    end, and you hear about it once you can."""
     await s.save("2")
-    s.asana.status = 503
+    s.asana.status, s.notifier.down = 503, True
     now = NOW + UNDO
-    while await scheduler.pending(s.conn):
+    while now < NOW + timedelta(days=4):
         await s.tick(now)
-        now += timedelta(hours=13)
+        now += timedelta(minutes=10)
+    assert (await s.task("2"))["completed_at"] is not None and await s.states() == ["waiting"]
+    assert s.notifier.sent == []
+    s.notifier.down = False
+    for _ in range(7):   # within the hour
+        now += timedelta(minutes=10)
+        await s.tick(now)
     ((text, _),) = s.notifier.sent
-    assert text.startswith("I couldn't reach Asana to complete \"Dishes (15)\"")
+    assert text == ("I haven't been able to complete \"Dishes (15)\" in Asana for about a day. "
+                    "It's saved here, and I'll keep trying.")
     s.asana.status = 200
-    await s.sync(now)
-    assert (await s.task("2"))["completed_at"] is None and await s.record() == [] and await s.states() == ["failed"]
+    for _ in range(7):
+        now += timedelta(minutes=10)
+        await s.tick(now)
+    assert s.asana.writes == [("2", {"completed": True})] and await s.states() == ["sent"]
+    assert len(s.notifier.sent) == 1 and await scheduler.pending(s.conn) == []
+
+
+@pytest.mark.parametrize("answer", ["<html>Log in to the hotel's Wi-Fi</html>", "[]", "{}", '{"data": null}', ""])
+@pytest.mark.parametrize("subtask", [None, "read (30)"])
+async def test_an_answer_that_is_not_asanas_is_tried_again(s, answer, subtask):
+    await s.save("1", subtask=subtask)
+    ours, s.client._http = s.client._http, httpx.AsyncClient(
+        base_url="https://asana.example", transport=httpx.MockTransport(lambda r: httpx.Response(200, text=answer)))
+    await s.tick(NOW + UNDO)
+    assert await s.states() == ["waiting"]
+    s.client._http = ours
+    await s.tick(NOW + UNDO + timedelta(minutes=1))
+    assert await s.states() == ["sent"] and len(s.asana.writes) == 1 and s.notifier.sent == []
+
+
+async def test_a_mistake_of_ours_does_not_lose_it(s, monkeypatch):
+    await s.save("2")
+    complete = s.client.complete_task
+
+    async def broken(gid):
+        raise KeyError("a bug")
+    monkeypatch.setattr(s.client, "complete_task", broken)
+    await s.tick(NOW + UNDO)
+    monkeypatch.setattr(s.client, "complete_task", complete)
+    await s.tick(NOW + UNDO + timedelta(hours=1))
+    assert await s.states() == ["sent"]
 
 
 async def test_a_refusal_is_final(s):
     await s.save("2")
-    s.asana.status = 403
+    s.asana.status, s.notifier.down = 403, True
     await s.tick(NOW + UNDO)
+    assert await s.states() == ["failed"]   # that stands, even if you can't be told yet
+    s.asana.status, s.notifier.down = 200, False
+    for minutes in (0, 1):
+        await s.tick(NOW + UNDO + timedelta(minutes=minutes, seconds=1))
     assert "refused to complete \"Dishes (15)\" (Asana returned 403)" in s.notifier.sent[0][0]
-    assert await scheduler.pending(s.conn) == [] and await s.states() == ["failed"]
+    await s.sync(NOW + timedelta(minutes=10))
+    assert (await s.task("2"))["completed_at"] is None and await s.record() == []   # back on your list
+    assert await scheduler.pending(s.conn) == []
 
 
 async def test_asana_turned_off_after_saving(s):
     await s.save("2")
-    handlers = {completion.SEND: completion.send_handler(None, s.notifier)}
-    await scheduler.tick(s.conn, handlers, NOW + UNDO, CHI)
+    handlers = {completion.SEND: completion.send_handler(None), completion.MESSAGE: completion.message_handler(s.notifier)}
+    for _ in range(2):
+        await scheduler.tick(s.conn, handlers, NOW + UNDO, CHI)
     assert "Asana is turned off" in s.notifier.sent[0][0] and await s.states() == ["failed"]
+
+
+TWINS = "Subtasks:\n- [ ] set (10)\n- [ ] set (10)\n- [ ] set (10x2)"
+
+
+@pytest.mark.parametrize("left,after", [
+    (0, TWINS.replace("[ ] set (10)\n", "[x] set (10)\n", 1)),
+    (1, TWINS.replace("[ ] set (10)\n", "[x] set (10)\n", 1)),
+    (2, None), (9, None),
+])
+def test_ticking_one_of_two_that_read_the_same(left, after):
+    assert parse.tick_subtask(TWINS, "set (10)", left) == after
+
+
+@pytest.mark.parametrize("lose", [0, 1, 2])
+async def test_two_subtasks_that_read_the_same(s, lose):
+    """Asana ticks one, but its answer gets lost. The next try must not tick the other."""
+    s.asana.tasks["1"]["notes"] = TWINS
+    s.asana.lost_answers = {lose}
+    await s.sync()
+    for i, text in enumerate(["set (10x2)", "set (10)", "set (10)"]):
+        await s.save(subtask=text, now=NOW + timedelta(seconds=i))
+    now = NOW + UNDO + timedelta(seconds=2)
+    while "waiting" in await s.states():
+        await s.tick(now)
+        now += timedelta(minutes=1)
+        await s.sync(now)
+        # The copy just read from Asana agrees with ours, however recent the tick.
+        assert await s.open_subtasks() == ["set (10)"]
+    assert await s.states() == ["sent"] * 3 and len(s.asana.writes) == 3
+    await s.sync(now + timedelta(hours=1))
+    assert await s.open_subtasks() == ["set (10)"]
+
+
+async def test_undoing_pomodoros_goes_backwards(s):
+    """Undoing the first of two would leave no telling what the second one was."""
+    first, second = uuid4(), uuid4()
+    await s.save(id=first, subtask="study (30x2)")
+    await s.save(id=second, subtask="study (30)")
+    await s.save(subtask="read (30)")   # nothing to do with it
+    with pytest.raises(completion.NotCompleted) as e:
+        await completion.undo(s.conn, first, NOW)
+    assert e.value.code == "too_late"
+    for id in (second, first):
+        await completion.undo(s.conn, id, NOW)
+    assert await s.open_subtasks() == ["study (30x2)"] and await s.record() == [("subtask", "read (30)", 30)]
+
+
+async def test_undo_and_the_send_at_the_same_moment(s, other):
+    """They used to wait for each other until the database stopped one."""
+    for i in range(15):
+        id, now = uuid4(), NOW + timedelta(minutes=i)
+        await s.save("2", id=id, now=now)
+        await s.conn.commit()
+        async def undo():
+            try:
+                await completion.undo(other, id, now + UNDO)
+                return "undone"
+            except completion.NotCompleted:
+                return "sent"
+        outcome, _ = await asyncio.gather(undo(), s.tick(now + UNDO))
+        await other.commit()
+        assert (await s.states())[-1] == outcome
+        await s.conn.execute("UPDATE tasks SET completed_at = NULL")
+        await s.conn.commit()
+    assert "failed" not in {e["status"] for e in await (await s.conn.execute("SELECT status FROM scheduled_events")).fetchall()}
 
 
 async def test_a_crash_after_asana_answered_changes_nothing_twice(s):
@@ -372,7 +485,7 @@ async def test_completed_in_the_app_while_todays_retry_is_waiting(s):
     await s.save("2", now=NOW + timedelta(seconds=10))
     s.asana.status = 200
     handlers = {completion.KIND: completion.handler(s.client, s.notifier),
-                completion.SEND: completion.send_handler(s.client, s.notifier)}
+                completion.SEND: completion.send_handler(s.client)}
     await scheduler.tick(s.conn, handlers, NOW + timedelta(minutes=2), CHI)
     assert (await s.task("2"))["completed_at"] == NOW + timedelta(seconds=10) and len(await s.record()) == 1
 

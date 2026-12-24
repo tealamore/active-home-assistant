@@ -28,6 +28,17 @@ def _status_error(status: int, what: str) -> AsanaError:
     return AsanaError(f"Asana returned {status}{what}", transient=status == 429 or status >= 500)
 
 
+def _body(response: httpx.Response) -> dict:
+    """Asana's answer. Anything else, like a hotel's login page or a broken proxy's, is worth another try."""
+    try:
+        body = response.json()
+        if isinstance(body["data"], (dict, list)):
+            return body
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise AsanaError("the answer wasn't from Asana", transient=True)
+
+
 def check_gid(gid: str) -> str:
     if not _GID.match(str(gid)):
         raise AsanaError("invalid Asana id")
@@ -56,7 +67,7 @@ class AsanaClient:
             raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
         if r.status_code != 200:
             raise _status_error(r.status_code, f" for {path.split('?')[0]}")
-        return r.json()
+        return _body(r)
 
     async def _paged(self, path: str, params: dict) -> list[dict]:
         out: list[dict] = []
@@ -113,3 +124,4 @@ class AsanaClient:
             raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
         if r.status_code != 200:
             raise _status_error(r.status_code, "")
+        _body(r)   # a login page also comes with a 200

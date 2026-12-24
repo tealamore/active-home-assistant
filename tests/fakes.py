@@ -2,6 +2,8 @@
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+from assistant.notify import SendError
+
 
 class FakePool:
     def __init__(self, conn):
@@ -15,8 +17,11 @@ class FakePool:
 class FakeNotifier:
     def __init__(self):
         self.sent = []
+        self.down = False
 
     async def send(self, text, buttons=None):
+        if self.down:
+            raise SendError("Telegram is down")
         self.sent.append((text, buttons))
         return len(self.sent)
 

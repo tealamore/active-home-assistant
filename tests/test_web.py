@@ -409,6 +409,13 @@ async def closed_after(reader: asyncio.StreamReader) -> float:
     return asyncio.get_running_loop().time() - start
 
 
+async def test_the_gateway_outlives_a_caller_that_vanishes():
+    class Gone:
+        async def read(self, n):
+            raise ConnectionResetError
+    await gateway._copy(Gone(), None)
+
+
 @pytest.mark.parametrize("through", ["port", "gateway"])
 async def test_silent_connections_cannot_keep_you_out(live, through):
     port = getattr(live, through)

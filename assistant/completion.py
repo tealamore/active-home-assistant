@@ -5,9 +5,10 @@
   saved first, so it counts right away and survives a restart. Asana hears of it once
   the time to `undo` it is over.
 
-If Asana is down either is retried with exponential backoff for about a day
-(scheduler.BACKOFF); you're told if it finally fails. Until Asana has it, `apply_unsent`
-keeps a sync from bringing it back.
+If Asana is down either is retried (scheduler.BACKOFF). /today's gives up after about a day and
+tells you. A saved one is never given up on, and you hear after a day that it's still waiting.
+Until Asana has it, `apply_unsent` keeps a sync from bringing it back. What you have to hear is a job
+of its own, so it still arrives if Telegram is out of reach at the same time.
 """
 from __future__ import annotations
 
@@ -18,12 +19,13 @@ from uuid import UUID, uuid4
 
 from . import crossed, scheduler, settings
 from .asana.client import AsanaError
-from .asana.parse import chunks, one_fewer, open_subtasks, parse_subtask_estimate, tick_subtask
+from .asana.parse import chunks, one_fewer, open_subtasks, parse_subtask_estimate, subtask_name, tick_subtask
+from .notify import SendError
 
 log = logging.getLogger(__name__)
 KIND = "asana_complete"   # /today's retries
 SEND = "completion"       # sending a saved completion once it can't be undone any more
-UNDO_SECONDS = 30
+MESSAGE = "message"       # telling you something about one
 # A sync that was already reading from Asana when a completion got there can still show it open.
 SYNC_OVERLAP = timedelta(minutes=5)
 
@@ -96,10 +98,12 @@ def failed_hook(notifier):
     """Told once when a queued completion runs out of retries."""
     async def on_failed(conn, ev):
         if ev["kind"] == SEND:
-            name = await _fail(conn, ev["payload"]["id"])
-            await notifier.send(
-                f"I couldn't reach Asana to complete \"{name}\" after trying for about a day. "
-                "It's back on your list; please complete it in Asana.")
+            cur = await conn.execute("SELECT COALESCE(subtask, name) AS name FROM completions WHERE id = %s"
+                                     " AND state = 'waiting'", (ev["payload"]["id"],))
+            c = await cur.fetchone()
+            if c is not None:
+                await tell(conn, f"I haven't been able to complete \"{c['name']}\" in Asana for about a day. "
+                                 "It's saved here, and I'll keep trying.", ev["due_at"])
         if ev["kind"] == KIND:
             await notifier.send(
                 f"I couldn't reach Asana to complete \"{ev['payload']['name']}\" after retrying for "
@@ -132,6 +136,7 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
 
     The same id again gets the same answer and changes nothing. Something already completed
     gets ALREADY."""
+    left_open = 0
     async with conn.transaction():
         # The task's row is the lock: two requests at once, or a sync, go one after the other.
         cur = await conn.execute(
@@ -156,17 +161,19 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
             done = await _tick(conn, task, subtask)
             if done is None:
                 return ALREADY
+            left_open = done["same"] - 1
             kind = "pomodoro" if done["repeats"] > 1 else "subtask"
             record = await crossed.record(conn, kind, task, subtask, done["minutes"], when, now)
         else:
             record = await crossed.record(conn, "task", task, task["name"], task["minutes"], when, now)
             await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (when, task["id"]))
-        undo_until = now + timedelta(seconds=int(await settings.get(conn, "undo_seconds", UNDO_SECONDS)))
+        undo_until = now + timedelta(seconds=await settings.number(conn, "undo_seconds"))
         await conn.execute(
             "INSERT INTO completions (id, via, task_gid, name, subtask, block_minutes, completed_at, received_at,"
-            " undo_until, state, crossed_off_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " undo_until, state, crossed_off_id, left_open)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (id, via, gid, task["name"], subtask, block_minutes, when, now, undo_until,
-             "waiting" if block_minutes is None else "local", record))
+             "waiting" if block_minutes is None else "local", record, left_open))
         if block_minutes is None:   # a block is only ours: Asana has nowhere to keep it
             await scheduler.schedule(conn, SEND, undo_until, {
                 "id": str(id), "label": f"Complete in Asana: {subtask or task['name']}"[:200]})
@@ -176,7 +183,8 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
 async def _tick(conn, task: dict, subtask: str) -> dict | None:
     """Finish an open subtask once in our copy. Returns it as it was, or None if it isn't open."""
     cur = await conn.execute(
-        "SELECT * FROM subtasks WHERE task_id = %s AND text = %s AND NOT done ORDER BY position LIMIT 1",
+        "SELECT *, count(*) OVER () AS same FROM subtasks WHERE task_id = %s AND text = %s AND NOT done"
+        " ORDER BY position LIMIT 1",
         (task["id"], subtask))
     row = await cur.fetchone()
     if row is None:
@@ -210,9 +218,10 @@ async def undo(conn, id: UUID, now: datetime) -> None:
         c = await cur.fetchone()
         if c is None:
             raise NotCompleted("too_late", "Asana may already have that. Reopen it there.")
+        if c["subtask"] is not None and await _done_again_since(conn, c):
+            raise NotCompleted("too_late", "You finished the same one again after this. Undo that first.")
+        # The job to send it finds nothing waiting, and ends by itself. Cancelling it here could clash with it.
         await conn.execute("UPDATE completions SET state = 'undone', crossed_off_id = NULL WHERE id = %s", (id,))
-        await conn.execute("UPDATE scheduled_events SET status = 'cancelled' WHERE kind = %s AND status = 'pending'"
-                           " AND payload->>'id' = %s", (SEND, str(id)))
         if c["crossed_off_id"] is not None:
             await crossed.forget(conn, c["crossed_off_id"])
         if c["subtask"] is not None:
@@ -220,6 +229,14 @@ async def undo(conn, id: UUID, now: datetime) -> None:
         elif c["block_minutes"] is None:
             await conn.execute("UPDATE tasks SET completed_at = NULL WHERE source = 'asana' AND external_id = %s",
                                (c["task_gid"],))
+
+
+async def _done_again_since(conn, c: dict) -> bool:
+    """Whether a later pomodoro of the same subtask was finished: "study (30)" after "study (30x2)"."""
+    cur = await conn.execute(
+        "SELECT subtask FROM completions WHERE task_gid = %s AND subtask IS NOT NULL AND state IN ('waiting', 'sent')"
+        " AND (received_at, crossed_off_id) > (%s, %s)", (c["task_gid"], c["received_at"], c["crossed_off_id"]))
+    return any(subtask_name(r["subtask"]) == subtask_name(c["subtask"]) for r in await cur.fetchall())
 
 
 async def _untick(conn, gid: str, subtask: str) -> None:
@@ -242,7 +259,21 @@ async def _fail(conn, id: str) -> str:
     return (await cur.fetchone())["name"]
 
 
-def send_handler(client, notifier):
+async def tell(conn, text: str, now: datetime) -> None:
+    """Something you have to hear, as a job that's tried until it gets through."""
+    await scheduler.schedule(conn, MESSAGE, now, {"text": text})
+
+
+def message_handler(notifier):
+    async def handle(conn, ev, late, now):
+        try:
+            await notifier.send(ev["payload"]["text"])
+        except SendError as e:
+            raise scheduler.Retry(str(e)) from None
+    return handle
+
+
+def send_handler(client):
     """Scheduler handler: tell Asana about a saved completion. Doing it twice (after a crash between
     Asana's answer and ours being saved) changes nothing: the task is already completed, or the
     subtask no longer reads as it did."""
@@ -260,20 +291,20 @@ def send_handler(client, notifier):
         if client is not None and await cur.fetchone() is not None:
             raise scheduler.Retry("an earlier one for this task hasn't been sent yet")
         if client is None:
-            await notifier.send(f"Asana is turned off, so \"{await _fail(conn, c['id'])}\" wasn't completed there.")
+            await tell(conn, f"Asana is turned off, so \"{await _fail(conn, c['id'])}\" wasn't completed there.", now)
             return
         try:
             if c["subtask"] is None:
                 await client.complete_task(c["task_gid"])
             else:
                 # Read again right before writing, to keep whatever else changed in the description.
-                notes = tick_subtask(await client.get_notes(c["task_gid"]), c["subtask"])
+                notes = tick_subtask(await client.get_notes(c["task_gid"]), c["subtask"], c["left_open"])
                 if notes is not None:
                     await client.set_notes(c["task_gid"], notes)
         except AsanaError as e:
             if e.transient:
                 raise scheduler.Retry(str(e)) from None
-            await notifier.send(f"Asana refused to complete \"{await _fail(conn, c['id'])}\" ({e}). It's still open there.")
+            await tell(conn, f"Asana refused to complete \"{await _fail(conn, c['id'])}\" ({e}). It's still open there.", now)
             return
         await conn.execute("UPDATE completions SET state = 'sent', sent_at = %s WHERE id = %s", (now, c["id"]))
     return handle
@@ -282,7 +313,7 @@ def send_handler(client, notifier):
 async def unsent(conn, now: datetime) -> list[dict]:
     """Completions that a copy of Asana read at `now` may not show yet, oldest first."""
     cur = await conn.execute(
-        "SELECT task_gid, subtask, completed_at FROM completions"
+        "SELECT task_gid, subtask, left_open, completed_at FROM completions"
         " WHERE state = 'waiting' OR (state = 'sent' AND sent_at >= %s) ORDER BY received_at, crossed_off_id",
         (now - SYNC_OVERLAP,))
     return await cur.fetchall()
@@ -296,7 +327,7 @@ def apply_unsent(tasks: list[dict], unsent: list[dict]) -> list[dict]:
         if task is None:
             continue
         if c["subtask"] is not None:
-            task["notes"] = tick_subtask(task.get("notes"), c["subtask"]) or task.get("notes")
+            task["notes"] = tick_subtask(task.get("notes"), c["subtask"], c["left_open"]) or task.get("notes")
         elif not task.get("completed"):
             task.update(completed=True, completed_at=c["completed_at"].isoformat())
     return list(by_gid.values()) if unsent else tasks

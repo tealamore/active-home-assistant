@@ -29,7 +29,12 @@ BACKOFF: dict[str, list[int]] = {
     # Asana writes back off exponentially for about a day before giving up.
     "asana_complete": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
     "completion": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
+    "message": [1, 2, 5, 10, 30, 60],
 }
+# These are never given up on: something you completed, and news that you have to hear. Once the list
+# runs out they go on every hour, and `on_failed` hears of it once.
+KEEP_TRYING = ("completion", "message")
+HOURLY = timedelta(hours=1)
 # 5 minutes or more past due means the server was down: the loop ticks every 30s.
 LATE_AFTER = timedelta(minutes=5)
 LATE_PREFIX = "(late, server was down) "
@@ -100,19 +105,24 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
             except Retry as e:
                 attempts = ev["attempts"] + 1
                 backoff = BACKOFF.get(ev["kind"], DEFAULT_BACKOFF)
-                if attempts > len(backoff):
+                if attempts > len(backoff) and ev["kind"] not in KEEP_TRYING:
                     log.error("event %s (%s) failed after %s attempts: %s", ev["id"], ev["kind"], attempts, e)
                     await _update(conn, ev["id"], status="failed", attempts=attempts)
                     await _report_failure(conn, on_failed, ev)
                 else:
-                    retry = now + timedelta(minutes=backoff[attempts - 1])
+                    retry = now + (timedelta(minutes=backoff[attempts - 1]) if attempts <= len(backoff) else HOURLY)
                     log.warning("event %s (%s) attempt %s failed, retrying at %s: %s",
                                 ev["id"], ev["kind"], attempts, retry, e)
                     await _update(conn, ev["id"], due_at=retry, attempts=attempts)
+                    if attempts == len(backoff) + 1:
+                        await _report_failure(conn, on_failed, ev)
                 continue
             except Exception as e:
                 log.exception("event %s (%s) handler crashed", ev["id"], ev["kind"])
-                await _update(conn, ev["id"], status="failed", attempts=ev["attempts"] + 1)
+                if ev["kind"] in KEEP_TRYING:
+                    await _update(conn, ev["id"], due_at=now + HOURLY, attempts=ev["attempts"] + 1)
+                else:
+                    await _update(conn, ev["id"], status="failed", attempts=ev["attempts"] + 1)
                 if reporter is not None:
                     await reporter.report(f"the {ev['kind']} event", e)
                 continue
