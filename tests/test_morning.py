@@ -289,30 +289,72 @@ async def test_it_waits_for_the_start_of_the_day(world):
     assert (await world.phone.current())["kind"] == "morning"
 
 
-async def test_more_than_ten_late_tasks(world):
+async def many_late(world):
+    """12 tasks from yesterday, and the question about them."""
     for n in range(10, 22):
         world.asana.add(str(n), f"Old {n} (5)", due_on=SAT)
     await put(world, "new_day", 1)
     q = await eleven(world)
+    return q, [t["gid"] for t in q["tasks"]]
+
+
+async def test_more_than_ten_late_tasks(world):
+    q, late = await many_late(world)
     assert q["text"] == "12 tasks are from earlier days. Move them all to today?"
-    assert len(q["tasks"]) == 12 and ids(q) == ["bump", "keep"]
-    after = await answer(world, q, "bump")
+    assert len(late) == 12 and ids(q) == ["bump", "keep"]
+    after = await answer(world, q, "bump", task_gids=late)
     assert len(world.asana.writes) == 12
     assert after["text"].startswith("Today adds up to 11 h 50 min.") and len(after["changes"]) == 12
 
 
+async def test_only_the_late_tasks_you_ticked_move(world):
+    q, late = await many_late(world)
+    world.asana.add("99", "Turned up since (5)", due_on=SAT)   # not in the question, so not yours to move by it
+    after = await answer(world, q, "bump", task_gids=["12", "10", "99", "2", "12345"])
+    assert sorted(gid for gid, _ in world.asana.writes) == ["10", "12"]
+    assert sorted(c["task_gid"] for c in after["changes"]) == ["10", "12"]
+    await world.tick(minutes=11)
+    await world.phone.post(q, "bump", task_gids=late)   # the old question, once more
+    await world.tick(minutes=11)
+    assert len(world.asana.writes) == 2
+
+
+@pytest.mark.parametrize("fields", [{}, {"task_gids": []}])
+async def test_moving_late_tasks_needs_to_know_which(world, fields):
+    q, _ = await many_late(world)
+    assert (await world.phone.post(q, "bump", **fields)).status_code == 400
+    assert world.asana.writes == [] and (await world.phone.current())["id"] == q["id"]
+
+
 async def test_late_tasks_with_asana_down(world):
-    for n in range(10, 22):
-        world.asana.add(str(n), f"Old {n} (5)", due_on=SAT)
-    await put(world, "new_day", 1)
-    q = await eleven(world)
+    q, late = await many_late(world)
     world.asana.status = 503
-    assert (await world.phone.post(q, "bump")).status_code == 503
+    assert (await world.phone.post(q, "bump", task_gids=late[:3])).status_code == 503
     world.asana.status = 200
-    await world.tick(minutes=11)   # it carries on without the app
-    assert len(world.asana.writes) == 12
-    assert (await world.phone.post(q, "bump")).json()["status"] == "accepted"
-    assert len(world.asana.writes) == 12
+    await world.tick(minutes=11)   # it carries on without the app, and only with those
+    assert sorted(gid for gid, _ in world.asana.writes) == sorted(late[:3])
+    assert (await world.phone.post(q, "bump", task_gids=late[:3])).json()["status"] == "accepted"
+    assert len(world.asana.writes) == 3
+
+
+async def test_late_tasks_still_move_once_it_is_switched_off(world):
+    """You said yes to these, so they move, but only while you ask."""
+    q, late = await many_late(world)
+    await put(world, "new_day", 0)
+    world.asana.status = 503
+    assert (await world.phone.post(q, "bump", task_gids=late[:2])).status_code == 503
+    world.asana.status = 200
+    await world.tick(minutes=11)
+    assert world.asana.writes == []
+    assert (await world.phone.post(q, "bump", task_gids=late[:2])).json()["status"] == "accepted"
+    assert sorted(gid for gid, _ in world.asana.writes) == sorted(late[:2])
+
+
+async def test_a_late_task_you_moved_meanwhile_stays_where_you_put_it(world):
+    q, late = await many_late(world)
+    world.asana.tasks["10"]["due_on"] = MON
+    await answer(world, q, "bump", task_gids=["10", "11"])
+    assert [gid for gid, _ in world.asana.writes] == ["11"] and world.asana.tasks["10"]["due_on"] == MON
 
 
 async def test_late_tasks_you_moved_yourself_before_eleven(world):

@@ -160,7 +160,7 @@ class Morning:
     async def act(self, option: str, gids: tuple[str, ...], change_ids: tuple[UUID, ...], now: datetime) -> str | None:
         """Do what you answered. Doing it twice changes nothing, so it's safe to send again. Returns
         something to tell you, if there is anything."""
-        steps = {"bump": [(self.new_day.bump_anyway, now)], "undo": [(self.new_day.undo, id, now) for id in change_ids],
+        steps = {"bump": [(self.new_day.bump_these, gids, now)], "undo": [(self.new_day.undo, id, now) for id in change_ids],
                  "move": [(self._to_tomorrow, gid, now) for gid in gids]}
         told: list[str | None] = []
         for step, *about in steps.get(option, []):
