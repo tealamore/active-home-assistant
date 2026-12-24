@@ -57,7 +57,7 @@ class FakeGitHub:
                 self.send_response(status)
                 for name, value in more.items():
                     self.send_header(name, value)
-                self.send_header("Content-Length", str(len(body) + (5 if world.short else 0)))
+                self.send_header("Content-Length", str(len(body) + (5 if world.short and self.server is world.files else 0)))
                 self.end_headers()
                 self.wfile.write(body)
 

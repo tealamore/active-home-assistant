@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import runpy
 import sys
 import threading
 import time
@@ -13,6 +14,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -245,7 +247,7 @@ def test_github_cannot_be_reached(github, tmp_path):
     with pytest.raises(Unreachable, match="broke off"):
         hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "no such folder/x", 10**6)
     github.short = True   # the line breaks before the end
-    with pytest.raises(Unreachable):
+    with pytest.raises(Unreachable, match="didn't arrive whole"):
         hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "x", 10**6)
 
 
@@ -643,6 +645,14 @@ def test_a_file_that_a_virus_scanner_holds(tmp_path, monkeypatch):
         home.rename(tmp_path / "b", tmp_path / "c")
 
 
+def test_only_one_on_windows(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=2, locking=lambda *args: asked.append(args[1:])))
+    monkeypatch.setattr(home, "WINDOWS", True)
+    with home.OnlyOne(home.Home(tmp_path)) as only:
+        assert only and asked == [(2, 1)]
+
+
 def test_where_it_lives(monkeypatch):
     assert home.folder() == Path.home() / ".local/share/assistant-updater"
 
@@ -703,6 +713,19 @@ def test_the_starters_own_start(pc, monkeypatch):
     assert starter.main() == 0 and ran == [(0, "run"), (0, "now")]
     starter.Starter(pc.home.path).use([99])
     assert starter.main() == starter.CANNOT_RUN
+
+
+@pytest.mark.parametrize("module", ["updater", "updater.starter"])
+def test_run_as_a_program(tmp_path, monkeypatch, module, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", [module])
+    if module == "updater.starter":
+        monkeypatch.setattr(json, "loads", lambda _: {"versions": []})
+        monkeypatch.setattr(Path, "read_text", lambda *_, **__: "")
+        monkeypatch.delitem(sys.modules, module)
+    with pytest.raises(SystemExit) as e:
+        runpy.run_module(module, run_name="__main__")
+    assert e.value.code == starter.CANNOT_RUN
 
 
 def test_the_starter_passes_commands_on(pc, monkeypatch, capfd):
