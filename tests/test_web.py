@@ -73,7 +73,7 @@ def error(response):
 
 async def test_health_needs_no_key(call):
     r = await call("GET", "/v1/health")
-    assert (r.status_code, r.json()) == (200, {"ok": True})
+    assert (r.status_code, r.json()) == (200, {"ok": True, "version": 0})
 
 
 async def test_only_the_right_key_opens_a_call(conn, call):
@@ -450,7 +450,7 @@ async def test_a_connection_in_use_stays_open(live):
     for _ in range(12):   # well past the time a quiet one gets
         writer.write(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
         head = await reader.readuntil(b"\r\n\r\n")
-        assert b" 200 " in head and await reader.readexactly(11) == b'{"ok":true}'
+        assert b" 200 " in head and await reader.readexactly(23) == b'{"ok":true,"version":0}'
         await asyncio.sleep(0.1)
     assert await closed_after(reader) < 1
 
@@ -465,7 +465,7 @@ async def test_the_gateway_while_the_assistant_is_off(live, monkeypatch):
             with pytest.raises(httpx.TransportError):
                 await http.get(f"http://127.0.0.1:{port}/v1/health")
         back = asyncio.create_task(gateway.serve("127.0.0.1", off, "127.0.0.1", live.port))
-        assert (await get_health(port)).json() == {"ok": True}
+        assert (await get_health(port)).json() == {"ok": True, "version": 0}
         back.cancel()
     finally:
         running.cancel()
@@ -494,13 +494,38 @@ async def test_run_starts_everything_and_stops_cleanly(conn, monkeypatch):
         config, pool, telegram.request(), StubAsana().transport()))
     running = asyncio.create_task(main.run())
     try:
-        assert (await get_health(port)).json() == {"ok": True}
+        assert (await get_health(port)).json() == {"ok": True, "version": 0}
         assert any(method == "setMyCommands" for method, _ in telegram.calls)
     finally:
         running.cancel()
         assert isinstance((await asyncio.gather(running, return_exceptions=True))[0], asyncio.CancelledError)
     with socket.create_server(("127.0.0.1", port)):
         pass   # the port was let go
+
+
+@pytest.mark.parametrize("new", [False, True])
+async def test_an_empty_database(conn, monkeypatch, new):
+    """Under another Docker project name your data seems gone. Starting over would hide that."""
+    await conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    await conn.commit()
+
+    class Started(Exception):
+        pass
+
+    def assemble(config, pool):
+        raise Started
+    monkeypatch.setattr(main, "assemble", assemble)
+    monkeypatch.setattr(main.Config, "from_env", lambda: Config(
+        telegram_token="t", telegram_chat_id=42, asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC"), new_database=new))
+    with pytest.raises(Started if new else SystemExit) as e:
+        await main.run()
+    assert new or "COMPOSE_PROJECT_NAME" in str(e.value)
+    assert await db.is_new(conn) is not new   # nothing was made in it, or everything
+    if new:   # and from then on it starts without being told
+        monkeypatch.setattr(main.Config, "from_env", lambda: Config(
+            telegram_token="t", telegram_chat_id=42, asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC")))
+        with pytest.raises(Started):
+            await main.run()
 
 
 async def test_the_assembled_app_answers_on_its_port(conn, monkeypatch):
@@ -520,7 +545,7 @@ async def test_the_assembled_app_answers_on_its_port(conn, monkeypatch):
             "Unexpected error in the web server loop: OSError. Details are in docker compose logs."]
         taken.close()
         r = await get_health(port)
-        assert r.json() == {"ok": True} and "server" not in r.headers
+        assert r.json() == {"ok": True, "version": 0} and "server" not in r.headers
     finally:
         taken.close()
         loop.cancel()

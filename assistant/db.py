@@ -33,6 +33,14 @@ def migration_files() -> list[Path]:
     return files
 
 
+async def is_new(conn: psycopg.AsyncConnection) -> bool:
+    """Whether the assistant has never used this database."""
+    cur = await conn.execute("SELECT to_regclass('schema_migrations') IS NULL AS new")
+    row = await cur.fetchone()
+    await conn.commit()
+    return row["new"]
+
+
 async def migrate(conn: psycopg.AsyncConnection) -> list[str]:
     """Apply pending migrations. Returns the names applied."""
     applied: list[str] = []

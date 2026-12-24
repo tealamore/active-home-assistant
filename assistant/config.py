@@ -48,6 +48,10 @@ class Config:
     # to the container and publishes the port on the host's 127.0.0.1 only.
     api_host: str = "127.0.0.1"
     api_port: int = 8420
+    # Where the updater puts new versions of the app, the watcher and the add-on.
+    updates_dir: str = "updates"
+    # Starting with an empty database is only right the first time.
+    new_database: bool = False
     # Other names it's reached by, such as the PC's Tailscale name. Calls to any other are refused.
     api_hosts: tuple[str, ...] = ()
 
@@ -85,6 +89,8 @@ class Config:
             api_host=env.get("API_HOST", "").strip() or "127.0.0.1",
             api_port=_port(env, "API_PORT", 8420),
             api_hosts=_hosts(env),
+            updates_dir=env.get("UPDATES_DIR", "").strip() or "updates",
+            new_database=_flag(env, "NEW_DATABASE", default=False),
         )
 
 

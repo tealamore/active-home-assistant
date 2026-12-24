@@ -5,8 +5,9 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
-from . import bot, commands, completion, db, rules, scheduler, weather
+from . import bot, commands, completion, db, rules, scheduler, updates, weather
 from .commands import timer
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -16,7 +17,7 @@ from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .notify import Notifier, SendError
-from .web import server, watch
+from .web import server, updates as web_updates, watch
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +110,10 @@ class Service:
             await weather.store(conn, rows, now or datetime.now(timezone.utc))
         return True
 
+    async def tell(self, text: str) -> None:
+        """A plain message for you."""
+        await _try_send(self.notifier, text)
+
     async def scheduler_once(self, now: datetime | None = None) -> int:
         async with self.pool.connection() as conn:
             return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
@@ -141,6 +146,18 @@ class Assembly:
     reporter: ErrorReporter
     notifier: Notifier
     api: object   # the web server's Starlette app
+
+
+EMPTY = """
+The database is empty, so I stopped before starting over without your data.
+
+- If you've used the assistant before, your data is still there, under another Docker project name.
+  1. docker compose down
+  2. docker compose ls --all   (shows the other name)
+  3. Add COMPOSE_PROJECT_NAME=that-name to .env
+  4. docker compose up -d --build
+- If this is a new install, add NEW_DATABASE=true to .env, and run `docker compose up -d`.
+"""
 
 
 def make_weather(config: Config, transport=None) -> weather.WeatherClient | None:
@@ -178,7 +195,9 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.handlers[shadow.EVENT] = service.bandit.reward_handler()
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana, bandit=service.bandit)
-    api = server.build_api(pool, reporter, watch.routes(), hosts=config.api_hosts)
+    api = server.build_api(
+        pool, reporter, [*watch.routes(), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
+        hosts=config.api_hosts, version=updates.own_version())
     return Assembly(app, service, engine, asana, reporter, notifier, api)
 
 
@@ -200,6 +219,9 @@ async def run() -> None:
     config = Config.from_env()
     pool = await db.open_pool(config.database_url)
     async with pool.connection() as conn:
+        if not config.new_database and await db.is_new(conn):
+            await pool.close()
+            raise SystemExit(EMPTY)
         await db.migrate(conn)
     parts = assemble(config, pool)
     app, service, asana, reporter = parts.app, parts.service, parts.asana, parts.reporter

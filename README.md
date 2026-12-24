@@ -13,6 +13,11 @@ docker compose up -d --build
 docker compose logs -f assistant
 ```
 
+On an empty database it only starts with `NEW_DATABASE=true` in `.env`, which the
+example has. Take that out after the first start: if the assistant ever stops with
+"The database is empty" later, your data is under another Docker project name, and
+the message says how to get back to it.
+
 The stack is three containers: `assistant` (Python 3.12), `db` (Postgres 16,
 named volume `pgdata`) and `web`, which only passes port 8420 through to the
 assistant, on this PC only (`127.0.0.1`). The database port is not published.
@@ -33,6 +38,7 @@ docker compose exec assistant python -m assistant.keys new app phone
 docker compose exec assistant python -m assistant.keys new watcher pc
 docker compose exec assistant python -m assistant.keys new watcher laptop
 docker compose exec assistant python -m assistant.keys new plugin laptop
+docker compose exec assistant python -m assistant.keys new updater pc
 ```
 
 The device can be any short name. The key is shown once and only a hash of it is
