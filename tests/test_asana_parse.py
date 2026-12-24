@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from assistant.asana import parse
@@ -148,3 +150,15 @@ def test_blocked_marker_line():
 def test_hostile_input_is_just_text():
     d = parse.parse_description("Category: '; DROP TABLE tasks; --\n" + "x" * 100_000)
     assert d.category == "'; drop table tasks; --"
+
+
+@pytest.mark.parametrize("line", ["- [ ] a{}b", "- [ ] a{}(blocked)b", "a{}b", "Category: a{}b", "- a{}b", "{}(blocked", "(t{}b"])
+@pytest.mark.parametrize("start", ["Subtasks:\n", "Pick one:\n", ""])
+def test_a_very_long_line_does_not_hold_everything_up(line, start):
+    """100,000 spaces took a minute: the patterns tried every way to split them."""
+    notes = start + line.format(" " * 100_000)
+    began = time.process_time()
+    parse.parse_description(notes)
+    parse.tick_subtask(notes, "a")
+    parse.parse_estimate(notes)
+    assert time.process_time() - began < 0.5

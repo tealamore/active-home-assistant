@@ -29,6 +29,7 @@ MAX_MINUTES = 999_999
 MAX_REPEATS = 999
 # Each finds one thing in a name or a line of the description. The first three are exactly the
 # plugin's (its breakdown.ts), so that both read every name the same way.
+# Anyone who can edit a task writes these lines, so each must also be quick on a very long one.
 #
 # "Dishes (15)" -> "15": 15 minutes
 _ESTIMATE = re.compile(r"\(([0-9]+)\)")
@@ -36,14 +37,15 @@ _ESTIMATE = re.compile(r"\(([0-9]+)\)")
 _TRACKABLE = re.compile(r"\(t\s*([0-9]+)\)", re.IGNORECASE)
 # "study (30x2)" -> "30" and "2": 30 minutes, to do twice
 _REPEAT = re.compile(r"\(([0-9]+)x([0-9]+)\)", re.IGNORECASE)
-# "Category: home" -> "Category" and "home"
-_KEY_LINE = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?)\s*:\s*(.*?)\s*$")
+# "Category" and "Pick one": what can stand before the colon in "Category: home"
+_KEY = re.compile(r"[A-Za-z][A-Za-z ]*")
 # "- [x] wash (10)" -> "x" and "wash (10)", and "- [ ] switch (5)" -> " " and "switch (5)"
-_CHECK = re.compile(r"^\s*[-*] \[( |x|X)\] (.+?)\s*$")
+_CHECK = re.compile(r"^\s*[-*] \[( |x|X)\] (.*\S|.)\s*$")
+# "Subtasks:": finds the line that starts the list
+_SUBTASKS = re.compile(r"^\s*subtasks:\s*$", re.IGNORECASE)
 # "- kitchen" -> "kitchen"
-_BULLET = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
-# "fold (15) (blocked)": finds the " (blocked)" at the end
-_BLOCKED_SUFFIX = re.compile(r"\s*\(blocked\)\s*$", re.IGNORECASE)
+_BULLET = re.compile(r"^\s*[-*]\s+(\S.*)$")
+_BLOCKED = "(blocked)"
 # "3d", "3 d" or "3" -> "3": 3 days
 _GAP = re.compile(r"^(\d{1,3})\s*d?$", re.IGNORECASE)
 
@@ -134,6 +136,13 @@ class Description:
     blocked: bool = False
 
 
+def _without_blocked(text: str) -> tuple[str, bool]:
+    """`fold (15) (blocked)` -> (`fold (15)`, True)."""
+    if text[-len(_BLOCKED):].lower() == _BLOCKED:
+        return text[:-len(_BLOCKED)].rstrip(), True
+    return text, False
+
+
 def parse_description(notes: str | None) -> Description:
     d = Description()
     section: str | None = None  # "subtasks" or "pick" while reading a list
@@ -143,9 +152,7 @@ def parse_description(notes: str | None) -> Description:
         if section == "subtasks":
             m = _CHECK.match(raw)
             if m:
-                text = m.group(2)
-                blocked = bool(_BLOCKED_SUFFIX.search(text))
-                text = _BLOCKED_SUFFIX.sub("", text)
+                text, blocked = _without_blocked(m.group(2))
                 minutes, repeats = parse_subtask_estimate(text)
                 d.subtasks.append(Subtask(text, minutes, done=m.group(1) != " ", blocked=blocked, repeats=repeats))
                 continue
@@ -159,10 +166,10 @@ def parse_description(notes: str | None) -> Description:
                 continue
             section = None
 
-        m = _KEY_LINE.match(line)
-        if not m:
+        key, colon, value = (part.strip() for part in line.partition(":"))
+        if not colon or not _KEY.fullmatch(key):
             continue
-        key, value = m.group(1).strip().casefold(), m.group(2)
+        key = key.casefold()
         if key == "category" and value and d.category is None:
             d.category = value.casefold()
         elif key == "subtasks" and not value and not subtasks_seen:
@@ -178,6 +185,34 @@ def parse_description(notes: str | None) -> Description:
         elif key == "blocked":
             d.blocked = value.casefold() in ("", "yes", "true")
     return d
+
+
+def tick_subtask(notes: str | None, text: str) -> str | None:
+    """The description with this subtask finished once: ticked, or with one repeat fewer
+    (`study (30x2)` becomes `study (30)`). `text` is the subtask exactly as written, without
+    `(blocked)`. Everything else is kept as it was. None if it isn't there, or already done."""
+    lines = (notes or "").split("\n")
+    header = next((i for i, line in enumerate(lines) if _SUBTASKS.match(line)), len(lines))
+    for i in range(header + 1, len(lines)):
+        item = _CHECK.match(lines[i])
+        if not item:
+            break
+        if item.group(1) == " " and _without_blocked(item.group(2))[0] == text:
+            if parse_subtask_estimate(text)[1] == 1:
+                mark = item.start(1)
+                lines[i] = lines[i][:mark] + "x" + lines[i][mark + 1:]
+            else:
+                lines[i] = lines[i].replace(text, one_fewer(text), 1)
+            return "\n".join(lines)
+    return None
+
+
+def one_fewer(text: str) -> str:
+    """`study (30x3)` -> `study (30x2)` -> `study (30)`."""
+    def fewer(m: re.Match) -> str:
+        left = _number(m[2], 1_000_000_000) - 1
+        return f"({m[1]}x{left})" if left > 1 else f"({m[1]})"
+    return _REPEAT.sub(fewer, text, count=1)
 
 
 def open_subtasks(subtasks: list[Subtask] | list[dict]) -> list[dict]:
