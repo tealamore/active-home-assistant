@@ -34,6 +34,30 @@ busy on purpose, by calling `/v1/health` over and over. A page served from port
 same origin, but it still needs a key. The port speaks plain HTTP, because it never
 leaves the PC. Anything beyond it needs HTTPS, which Tailscale provides.
 
+## The watcher's calls
+
+| Call | What it does |
+| --- | --- |
+| `POST /v1/state` | What's in front, on every change and every 30 seconds. Returns `{"ok": true, "settings_version"}`. |
+| `GET /v1/watcher/settings` | What to look for. Fetch it at the start and when `settings_version` changes. |
+
+Every computer runs its own watcher with its own key (`keys new watcher laptop`).
+The key's device says which computer a report is about, so the report itself
+doesn't have to, and one computer's reports never change another's. A report whose
+`seq` isn't higher than the last one of the same `run_id` is ignored.
+
+Only the newest report is kept, and only a game's name. Anything else is just
+`browser`, `other`, `blocked` or `none`, and a name sent with those is dropped.
+`playing` and `idle_seconds` are ignored for now.
+
+The lists of games, programs and sites are the same for every computer. See and
+change them with:
+
+```sh
+docker compose exec assistant python -m assistant.watcher
+docker compose exec assistant python -m assistant.watcher add game_programs emulator.exe
+```
+
 ## Rules for the programs that call it
 
 - Send `Authorization: Bearer <key>`.

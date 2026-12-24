@@ -38,7 +38,8 @@ docker compose exec assistant python -m assistant.keys new plugin laptop
 The device can be any short name. The key is shown once and only a hash of it is
 stored. Making a new one for the same program and device, or `revoke watcher
 laptop`, stops the old one at once and leaves the others alone. `list` shows
-which exist. So far the only call is `GET /v1/health`, which needs no key.
+which exist. So far only the watcher's calls are there, and `GET /v1/health`,
+which needs no key.
 [docs/web-server.md](docs/web-server.md) says what the server protects against.
 
 A program on another device, like your phone or laptop, can't use `127.0.0.1`. It

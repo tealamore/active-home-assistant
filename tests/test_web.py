@@ -1,7 +1,9 @@
 """The web server: keys, limits and errors, over a real socket for the parts that need one."""
 import asyncio
+import itertools
+import os
 import socket
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -304,12 +306,17 @@ async def test_the_key_command(conn):
 
 async def test_wrong_key_commands_change_nothing(conn):
     for wrong in ([], ["new"], ["new", "toaster"], ["revoke", "toaster"], ["new", "app", "my pc"], ["new", "app", ""],
-                  ["new", "app", "x" * 31], ["new", "app", "pc\n"], ["new", "app", "pc", "x"], ["list", "app"], ["old", "app"]):
+                  ["new", "app", "x" * 31], ["new", "app", "--help"], ["new", "app", "-h"], ["--help"], ["new", "app", "pc\n"], ["new", "app", "pc", "x"], ["list", "app"], ["old", "app"]):
         assert "python -m assistant.keys new watcher laptop" in await keys.run(conn, wrong)
     for part, device in (("toaster", "pc"), ("app", "my pc")):
         with pytest.raises(ValueError):
             await keys.new(conn, part, device)
     assert await keys.run(conn, ["list"]) == "No keys."
+
+
+async def test_an_old_key_with_an_odd_name_can_still_be_cancelled(conn):
+    await conn.execute("INSERT INTO api_keys (part, device, key_hash) VALUES ('app', '--help', 'x')")
+    assert await keys.run(conn, ["revoke", "app", "--help"]) == "The key for the app on --help is cancelled."
 
 
 async def test_the_key_command_saves_what_it_prints(conn, monkeypatch, capsys):
@@ -345,9 +352,16 @@ def test_docker_opens_the_port_on_this_pc_only():
     assert "privileged: true" not in lines
 
 
+_ports = itertools.count(20_000 + os.getpid() % 100 * 100)   # test runs side by side don't pick the same one
+
+
 def free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as s:
-        return s.getsockname()[1]
+    while True:
+        try:
+            with socket.create_server(("127.0.0.1", port := next(_ports))):
+                return port
+        except OSError:
+            continue
 
 
 async def get_health(port: int, attempts: int = 100) -> httpx.Response:
@@ -513,3 +527,7 @@ async def test_the_assembled_app_answers_on_its_port(conn, monkeypatch):
         await asyncio.gather(loop, return_exceptions=True)
         await parts.asana.aclose()
         await pool.close()
+
+
+async def test_the_servers_own_clock(call):
+    assert abs(call.api.state.now() - datetime.now(ZoneInfo("UTC"))) < timedelta(seconds=5)
