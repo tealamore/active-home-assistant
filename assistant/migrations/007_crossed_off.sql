@@ -4,7 +4,8 @@
 CREATE TABLE crossed_off (
     id           bigserial PRIMARY KEY,
     -- task: a whole task. subtask: one ticked off. pomodoro: one repeat taken off
-    -- "study (30x2)". block: 30 minutes of a task like "Research (t 120)". step: a workflow started or moved along, like the laundry.
+    -- "study (30x2)". block: 30 minutes of a task like "Research (t 120)".
+    -- step: a workflow started or moved along, like the laundry.
     kind         text NOT NULL CHECK (kind IN ('task', 'subtask', 'pomodoro', 'block', 'step')),
     source       text NOT NULL,          -- the task's source, or 'workflow'
     external_id  text NOT NULL,          -- the task's id there (for a subtask, its task's), or the workflow's

@@ -22,7 +22,7 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
         f"Quiet hours: {start:%H:%M}–{end:%H:%M}" + (" (quiet now)" if is_quiet(now, start, end, tz) else ""),
         f"Nudges today: {sent} (cap {cap})",
     ]
-    lines.append(await _crossed_line(conn, now, tz))
+    lines.append(await _crossed_line(conn, now))
     lines += workflow_lines
     upcoming = await scheduler.pending(conn, limit=5)
     if upcoming:
@@ -44,11 +44,12 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
     return "\n".join(lines)
 
 
-async def _crossed_line(conn, now: datetime, tz) -> str:
+async def _crossed_line(conn, now: datetime) -> str:
     last = await crossed.last(conn)
     if last is None:
         return "Last crossed off: nothing yet"
-    return f"Last crossed off: {last['name'][:100]}, {fmt_duration(now - last['crossed_at'])} ago"
+    age = max(now - last["crossed_at"], timedelta())   # Asana's clock can be a little ahead of ours
+    return f"Last crossed off: {last['name'][:100]}, {fmt_duration(age)} ago"
 
 
 async def _engine_line(conn) -> str:

@@ -1,4 +1,5 @@
 """The record of what gets crossed off: noticed by comparing syncs, or recorded on the spot."""
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -11,6 +12,7 @@ from assistant import completion, crossed, db
 from assistant.asana.client import AsanaClient
 from assistant.asana.parse import parse_description
 from assistant.asana.sync import sync
+from assistant.commands import status
 from assistant.workflows import Engine
 from tests.fakes import FakeNotifier
 from tests.helpers import add_task
@@ -149,6 +151,35 @@ async def test_a_failed_sync_records_nothing(conn, asana, monkeypatch):
     monkeypatch.undo()
     await sync(conn, asana.client, NOW + timedelta(minutes=20))
     assert len(await log(conn)) == 1
+
+
+async def test_completing_during_a_sync_waits_and_is_not_lost(conn, asana):
+    """Two connections at once: a tap in Telegram while a sync is writing."""
+    asana.add("1", "Dishes (15)")
+    await sync(conn, asana.client, NOW)
+    await conn.commit()
+    cur = await conn.execute("SELECT * FROM tasks")
+    task = await cur.fetchone()
+    await conn.commit()
+    other = await psycopg.AsyncConnection.connect(os.environ["TEST_DATABASE_URL"], row_factory=dict_row)
+    try:
+        await crossed.notice(conn, [], NOW)   # the sync has begun and holds its rows
+        tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW + timedelta(minutes=1)))
+        await asyncio.sleep(0.2)
+        assert not tap.done()
+        await conn.commit()
+        assert await tap == "Completed in Asana: Dishes (15)"
+        await other.commit()
+    finally:
+        await other.close()
+    assert [name for _, name, _, _ in await log(conn)] == ["Dishes (15)"]
+
+
+async def test_status_when_asanas_clock_is_ahead(conn, asana):
+    asana.add("1", "Dishes (15)", completed=True, completed_at=(NOW + timedelta(seconds=40)).isoformat())
+    await sync(conn, asana.client, NOW)
+    text = await status.status(conn, NOW, CHI, NOW, 0, [])
+    assert "Last crossed off: Dishes (15), 0m ago" in text
 
 
 async def test_local_tasks_are_left_alone(conn, asana):

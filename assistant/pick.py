@@ -3,8 +3,8 @@
 Each pickable unit's chance is 60 / its minutes, so a 5-minute task comes up
 12 times as often as a 60-minute one. A task with open subtasks is never
 picked itself, only its subtasks that have an estimate; a repeated one like
-`study (30x2)` counts once per repeat. A trackable `(t 120)` task counts once with its chunks' weights
-added, and is offered as one 30-minute chunk.
+`study (30x2)` counts once per repeat. A trackable `(t 120)` task counts once
+with its chunks' weights added, and is offered as one 30-minute chunk.
 """
 from __future__ import annotations
 
@@ -35,7 +35,8 @@ def units(task: dict, day: date) -> list[Unit]:
     choice = daily_choice(task, day)
     suffix = f" → {choice}" if choice else ""
     if subs:
-        return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"]) * s["repeats"], s["minutes"])
+        return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"]) * s["repeats"],
+                     s["minutes"])
                 for s in subs if s["minutes"] and not s["blocked"]]
     if not task["minutes"]:
         return []
