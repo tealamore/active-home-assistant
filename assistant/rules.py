@@ -117,7 +117,8 @@ async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
     items = await tasks.open_due_by(conn, day)
     body = tasks.format_today(items, day)
     text = "Good morning. Today:\n" + body + ("\n\n" + "\n".join(workflow_lines) if workflow_lines else "")
-    return [Candidate("r3", f"brief:{day}", text, task_buttons=False)]
+    return [Candidate("r3", f"brief:{day}", text, task_buttons=False,
+                      extra={"tasks": items, "day": day, "workflows": workflow_lines})]
 
 
 async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False, chooser=None) -> list[Candidate]:
@@ -233,6 +234,17 @@ def buttons_for(c: Candidate, sid: int) -> list[list[Button]] | None:
     return rows or None
 
 
+def _short_brief(c: Candidate) -> str:
+    """In the app the tasks are listed below it."""
+    items, day = c.extra["tasks"], c.extra["day"]
+    late = sum(t["due_on"] < day for t in items)
+    if not items:
+        text = "Good morning. Nothing is due today."
+    else:
+        text = f"Good morning. {len(items)} task{'s' if len(items) > 1 else ''} today" + (f", {late} of them late." if late else ".")
+    return " ".join([text, *c.extra["workflows"]])
+
+
 async def _deliver(conn, notifier, app, c: Candidate, sid: int, now) -> None:
     """To the app if it can show this kind of reminder, and to Telegram if not. Never both."""
     if c.family == "r1" and app is not None and await app.shown_by_app(conn, "deadline"):
@@ -243,6 +255,9 @@ async def _deliver(conn, notifier, app, c: Candidate, sid: int, now) -> None:
         wf = c.extra["workflow"]
         await app.ask(conn, "workflow", None, c.text, now, suggestion_id=sid, workflow_id=wf["id"],
                       workflow_seq=wf["data"]["seq"], workflow_state=STALE)
+    elif c.family == "r3" and app is not None and await app.shown_by_app(conn, "brief"):
+        await app.ask(conn, "brief", None, _short_brief(c), now, suggestion_id=sid, lasts=timedelta(hours=16),
+                      task_gids=tuple(t["external_id"] for t in c.extra["tasks"] if t["source"] == "asana"))
     else:
         msg_id = await notifier.send(c.text, buttons_for(c, sid))
         await conn.execute("UPDATE suggestions SET tg_message_id = %s WHERE id = %s", (msg_id, sid))
@@ -285,7 +300,9 @@ async def _r4(conn, now, tz, rng, bandit) -> list[Candidate]:
 async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = None, rng=None,
                    bandit=None, suggest: bool = True, app=None) -> Candidate | None:
     """`suggest` is whether R4 may: "Got a few minutes?". `app` is the app's questions."""
-    cands = (await r1_deadlines(conn, now, tz) + await r2_digest(conn, now, tz)
+    # The app's brief has the overdue tasks already.
+    in_brief = app is not None and await app.shown_by_app(conn, "brief")
+    cands = (await r1_deadlines(conn, now, tz) + ([] if in_brief else await r2_digest(conn, now, tz))
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz)
              + (await _r4(conn, now, tz, rng, bandit) if suggest else []))
     chosen = best(await filter_candidates(conn, cands, now, tz))
