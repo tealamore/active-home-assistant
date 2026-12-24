@@ -146,9 +146,26 @@ class Pusher:
         if self.firebase is None:
             return
         async with self._one_at_a_time:
+            await self._push_session()
             for _ in range(20):   # more can wait half a minute
                 if not await self._push_one(now):
                     return
+
+    async def _push_session(self) -> None:
+        """Tell the phone to set its alarm again, or that the game closed."""
+        async with self.pool.connection() as conn:
+            s = await self.questions.sessions.untold(conn)
+            phone = await self._phone(conn) if s is not None else None
+        if phone is None:
+            return
+        closed = s["closed"] and s["ended_at"] is None
+        try:
+            await self.firebase.send(phone, {"type": "session_closed" if closed else "session", "id": str(s["id"])}, urgent=True)
+        except PushError as e:
+            log.warning("push not sent: %s", e)
+            return   # tried again in half a minute. A question's push reports what's wrong.
+        async with self.pool.connection() as conn:
+            await self.questions.sessions.told(conn, s)
 
     async def _push_one(self, now: datetime) -> bool:
         """True if one was sent and there may be more."""

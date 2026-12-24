@@ -50,6 +50,8 @@ async def choices(conn, now: datetime, tz, running: bool = False) -> list[dict]:
         " WHERE a.accepted AND q.kind = 'blocked_by' AND a.option IN ('shower', 'other') AND a.received_at >= %s",
         (day_start,))
     put_off = {(r["gid"], r["subtask"]) for r in await cur.fetchall()}
+    cur = await conn.execute("SELECT gid, subtask FROM sessions WHERE ended_at >= %s AND gid IS NOT NULL", (day_start,))
+    put_off |= {(r["gid"], r["subtask"]) for r in await cur.fetchall()}   # the PC went off before the break
     cur = await conn.execute(
         "SELECT lower(name) AS name FROM answers WHERE accepted AND option = 'other' AND received_at >= %s",
         (now - NAMED_FOR,))

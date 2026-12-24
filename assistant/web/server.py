@@ -119,6 +119,7 @@ async def _authorize(request: Request, part: str) -> None:
         raise ApiError(429, "slow_down", "Too many calls. Try again in a minute.")
     if owner[0] != part:
         raise ApiError(403, "wrong_part", f"The {owner[0]}'s key can't be used here.")
+    request.state.device = owner[1]
 
 
 def _sound(value: Any) -> bool:
