@@ -245,7 +245,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.nudger = Nudger(pool, config.tz, service.questions, service.pusher, service.bandit, service.sync_once)
     api = server.build_api(
         pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *controls.routes(service),
-                         *watch.routes(), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
+                         *watch.routes(service), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
         hosts=config.api_hosts, version=updates.own_version())
     return Assembly(app, service, engine, asana, reporter, notifier, api)
 
