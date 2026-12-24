@@ -685,6 +685,15 @@ async def test_completed_on_two_phones_counts_a_block_once(world):
     assert await rows(world, "SELECT name, minutes FROM crossed_off") == [("Write (t 90)", 30)]
 
 
+async def test_completed_undone_and_completed_again(world):
+    doing, id = await world.phone.answer(await nudge(world, "read"), "doing"), str(uuid4())
+    await world.phone.answer(doing, "completed", answer_id=id)
+    assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
+    assert await rows(world, "SELECT * FROM crossed_off") == []
+    await world.phone.answer(doing, "completed")
+    assert await rows(world, "SELECT name FROM crossed_off") == [("read (30)",)]
+
+
 async def test_a_subtask_renamed_while_you_were_doing_it(world):
     doing = await world.phone.answer(await nudge(world, "read"), "doing")
     world.asana.tasks["3"]["notes"] = "Subtasks:\n- [ ] study (30x2)\n- [ ] read chapter 2 (30)"
