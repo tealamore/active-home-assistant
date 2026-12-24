@@ -1,7 +1,7 @@
 """Key/value preferences stored in the `settings` table as JSON."""
 from __future__ import annotations
 
-from datetime import time
+from datetime import datetime, time
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -13,6 +13,17 @@ from .timeutil import parse_clock
 NUMBERS = {
     "undo_seconds": 30,                  # to take back a completion before Asana hears of it
     "explore_percent": 10,               # how often the rules do something else on purpose
+    # What the app's questions do, in minutes unless they say otherwise.
+    "snooze_minutes": 15,
+    "second_snooze_minutes": 5,
+    "blocked_by_seconds": 60,            # "What's blocking you?" ignored this long counts as Not today
+    "hungry_minutes": 30,
+    "tired_minutes": 180,
+    "not_today_minutes": 90,             # until it checks in again
+    "out_minutes": 120,
+    "tiny_minutes": 5,                   # the longest tiny task
+    "in_progress_minutes": 60,           # Done never pressed: the note goes away
+    "running_minutes": 60,               # when to ask about a chore that runs by itself
 }
 
 
@@ -46,9 +57,21 @@ async def quiet_hours(conn) -> tuple[time, time]:
 
 
 async def rest_until(conn):
-    from datetime import datetime
     raw = await get(conn, "rest_until")
     return datetime.fromisoformat(raw) if raw else None
+
+
+async def hold(conn, until: datetime, reason: str) -> None:
+    """No nudges until then: you're hungry, tired, out, or said Not today. A shorter one never
+    cuts a longer one short."""
+    current = await held_until(conn)
+    if current is None or until > current:
+        await put(conn, "nudge_hold", {"until": until.isoformat(), "reason": reason})
+
+
+async def held_until(conn) -> datetime | None:
+    raw = await get(conn, "nudge_hold")
+    return datetime.fromisoformat(raw["until"]) if raw else None
 
 
 async def resting(conn, now) -> bool:

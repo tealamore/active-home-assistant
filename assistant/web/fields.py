@@ -1,0 +1,57 @@
+"""Reading fields out of a request's JSON. A field that isn't what it should be is a 400 that
+names the field and never repeats the value. `read_json` has already refused text and numbers that
+can't be stored."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from uuid import UUID
+
+from .server import bad_field
+
+_GID = re.compile(r"[0-9]{1,32}")
+
+
+def uuid(value, name: str) -> UUID:
+    try:
+        parsed = UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        parsed = None
+    if parsed is None or str(parsed) != value.lower():   # UUID() also takes braces and urn: forms
+        raise bad_field(f"{name} must be a uuid.")
+    return parsed
+
+
+def moment(value, name: str) -> datetime:
+    """A time with its offset, such as 2026-12-24T01:11:00Z."""
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None or not 2000 <= parsed.year <= 2100:
+            raise ValueError
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
+        raise bad_field(f"{name} must be a UTC time like 2026-12-24T01:11:00Z.") from None
+
+
+def gid(value, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _GID.fullmatch(value):
+        raise bad_field(f"{name} must be a task's gid.")
+    return value
+
+
+def exact(value, name: str, longest: int = 1000) -> str | None:
+    """Text used as it is, such as a subtask as written."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or len(value) > longest:
+        raise bad_field(f"{name} must be text of 1 to {longest} characters.")
+    return value
+
+
+def typed(value, name: str, longest: int = 200) -> str | None:
+    """Text somebody typed: one line, without stray spaces. Only spaces counts as nothing."""
+    if value is None or value == "":
+        return None
+    return " ".join(exact(value, name, longest).split()) or None

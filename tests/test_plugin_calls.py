@@ -14,10 +14,9 @@ import httpx
 import pytest
 
 from assistant import db, keys
-from assistant.web import server
 from tests.conftest import TEST_DB
+from tests.live import live_world
 from tests.test_integration import ENV, START, Clock, World
-from tests.test_web import free_port, get_health
 
 TASK_FIELDS = "name,due_on,completed,projects.name,notes"
 NOTES = "Category: research\n\nSubtasks:\n- [ ] study (30x2)\n- [ ] read (30)"
@@ -54,27 +53,18 @@ class PluginClient:
                                    headers={"Content-Type": "application/json"})
 
 
+def add_tasks(asana):
+    asana.add("1", "Research (120)", NOTES, due_on="2026-12-12", projects=[{"gid": "5", "name": "School"}])
+    asana.add("2", "Dishes (15)", due_on="2026-12-12")
+
+
 @pytest.fixture
 async def world(conn, monkeypatch):
-    await conn.commit()
-    pool = await db.open_pool(TEST_DB)
-    w = await World(pool, Clock(monkeypatch, START), ENV).start()
-    w.asana.add("1", "Research (120)", NOTES, due_on="2026-12-12", projects=[{"gid": "5", "name": "School"}])
-    w.asana.add("2", "Dishes (15)", due_on="2026-12-12")
-    await w.sync()
-    port = free_port()
-    w.parts.api.state.now = lambda: w.clock.now
-    serving = asyncio.create_task(server.serve(w.parts.api, "127.0.0.1", port))
-    await get_health(port)
-    async with pool.connection() as c:
-        w.plugin = PluginClient(port, await keys.new(c, "plugin"))
-        w.other_key = await keys.new(c, "app")
-    yield w
-    await w.plugin.http.aclose()
-    serving.cancel()
-    await asyncio.gather(serving, return_exceptions=True)
-    await w.stop()
-    await pool.close()
+    async with live_world(conn, monkeypatch, add_tasks) as w:
+        w.plugin = PluginClient(w.port, w.http["plugin"].headers["Authorization"].removeprefix("Bearer "))
+        w.other_key = w.http["app"].headers["Authorization"].removeprefix("Bearer ")
+        yield w
+        await w.plugin.http.aclose()
 
 
 async def record(world) -> list[tuple]:

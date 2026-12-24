@@ -35,7 +35,11 @@ class Unit:
 
     @property
     def subject_key(self) -> str:
-        return f"{self.task['source']}:{self.task['external_id']}:{self.task['due_on']}"
+        return _subject(self.task)
+
+
+def name_of(task: dict, subtask: str | None) -> str:
+    return subtask_display_name(subtask) if subtask else display_name(task["name"])
 
 
 def units(task: dict, day: date) -> list[Unit]:
@@ -44,7 +48,7 @@ def units(task: dict, day: date) -> list[Unit]:
     suffix = f" → {choice}" if choice else ""
     if subs:
         return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"]) * s["repeats"],
-                     s["minutes"], subtask_display_name(s["text"]), subtask=s["text"])
+                     s["minutes"], name_of(task, s["text"]), subtask=s["text"])
                 for s in subs if s["minutes"] and not s["blocked"]]
     if not task["minutes"]:
         return []
@@ -91,6 +95,20 @@ class SelfRunning:
         return (base_name(unit.task["name"]) in self.running or subtask_name(unit.subtask or "") in self.running
                 or any(r["workflow"] in self.open_workflows for r in self._matches(unit)))
 
+    async def start(self, conn, unit: Unit, now: datetime, until: datetime) -> str | None:
+        """You said it's running: remember that this chore runs by itself. Returns the workflow that
+        follows it from here, or None if there isn't one."""
+        name = subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])
+        matches = self._matches(unit)
+        if not matches:
+            await conn.execute("INSERT INTO self_running (name, whole) VALUES (%s, true)", (name,))
+        workflow = next((r["workflow"] for r in matches if r["workflow"]), None)
+        if workflow is None:
+            await conn.execute("INSERT INTO running_chores VALUES (%s, %s, %s) ON CONFLICT (name)"
+                               " DO UPDATE SET started_at = EXCLUDED.started_at, until = EXCLUDED.until",
+                               (name, now, until))
+        return workflow
+
 
 async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> set[str]:
     """Done, dismissed, or rerolled today, or still snoozed."""
@@ -112,40 +130,51 @@ async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
     return latest
 
 
+async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset()) -> list[Unit]:
+    """Everything due today that can be picked, except these subjects."""
+    day = now.astimezone(tz).date()
+    cur = await conn.execute(
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on = %s ORDER BY id", (day,))
+    due = [t for t in await cur.fetchall() if not is_pinned(t)]
+    self_running = await SelfRunning.load(conn, now)
+    return [u for t in due if _subject(t) not in excluded
+            and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
+            for u in _pickable(t, day, self_running)]
+
+
+def _subject(task: dict) -> str:
+    return f"{task['source']}:{task['external_id']}:{task['due_on']}"
+
+
+def _pickable(task: dict, day: date, self_running: SelfRunning) -> list[Unit]:
+    found = [u for u in units(task, day) if not self_running.is_running(u)]
+    for u in found:
+        u.self_running = self_running.has(u)
+    return found
+
+
 async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
     """Today's pickable units, or (if none) units from the next 7 days. Returns (units, getting_ahead)."""
     local = now.astimezone(tz)
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded = await _excluded_subjects(conn, now, day_start)
-    self_running = await SelfRunning.load(conn, now)
-    cur = await conn.execute(
-        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on BETWEEN %s AND %s",
-        (day, day + timedelta(days=AHEAD_DAYS)))
-    rows = [t for t in await cur.fetchall() if not is_pinned(t)]
-
-    def ok(t):
-        return f"{t['source']}:{t['external_id']}:{t['due_on']}" not in excluded
-
-    def pickable(t) -> list[Unit]:
-        found = [u for u in units(t, day) if not self_running.is_running(u)]
-        for u in found:
-            u.self_running = self_running.has(u)
-        return found
-
-    due = [t for t in rows if t["due_on"] == day]
-    today = [u for t in due if ok(t) and (open_subtasks(t["subtasks"]) or not _nests_others(t, due)) for u in pickable(t)]
+    today = await due_today(conn, now, tz, excluded)
     if today:
         return today, False
+    self_running = await SelfRunning.load(conn, now)
+    cur = await conn.execute(
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND early_ok"
+        " AND due_on > %s AND due_on <= %s ORDER BY id", (day, day + timedelta(days=AHEAD_DAYS)))
     done = await _recently_completed(conn, now)
     ahead = []
-    for t in rows:
-        if t["due_on"] == day or not t["early_ok"] or not ok(t):
+    for t in await cur.fetchall():
+        if is_pinned(t) or _subject(t) in excluded:
             continue
         last = done.get(base_name(t["name"]))
         if t["gap_days"] and last and now - last < timedelta(days=t["gap_days"]):
             continue
-        ahead += pickable(t)
+        ahead += _pickable(t, day, self_running)
     return ahead, bool(ahead)
 
 

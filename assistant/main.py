@@ -16,7 +16,8 @@ from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .notify import Notifier, SendError
-from .web import plugin, server
+from .questions import Questions
+from .web import app as web_app, plugin, server
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ class Service:
         self.on_failed = None
         self.workflows = None
         self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
+        self.questions = None   # what the app asks
         self.bandit = None   # the learned nudges (shadow mode by default)
 
     async def sync_once(self, now: datetime | None = None) -> str:
@@ -110,9 +112,12 @@ class Service:
         return True
 
     async def scheduler_once(self, now: datetime | None = None) -> int:
+        now = now or datetime.now(timezone.utc)
         async with self.pool.connection() as conn:
-            return await scheduler.tick(conn, self.handlers, now or datetime.now(timezone.utc), self.tz,
-                                        self.on_failed, self.reporter)
+            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter)
+            if self.questions is not None:
+                await self.questions.settle(conn, now)
+            return fired
 
 
 def make_asana(config: Config, transport=None) -> AsanaClient | None:
@@ -178,7 +183,9 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.handlers[shadow.EVENT] = service.bandit.reward_handler()
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana, bandit=service.bandit)
-    api = server.build_api(pool, reporter, plugin.routes(asana, service), hosts=config.api_hosts)
+    service.questions = Questions(config.tz, engine, service.bandit)
+    api = server.build_api(pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions)],
+                           hosts=config.api_hosts)
     return Assembly(app, service, engine, asana, reporter, notifier, api)
 
 

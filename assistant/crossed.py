@@ -7,11 +7,11 @@ when a sync finds Asana's copy different from the last one (`changes`).
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 
 from psycopg.types.json import Jsonb
 
-from .asana.parse import subtask_name
+from .asana.parse import base_name, subtask_name
 
 # What sync compares the new copy with. The lock makes a completion from Telegram wait
 # until the sync has written its rows, rather than be overwritten unseen.
@@ -140,7 +140,31 @@ async def forget(conn, crossed_off_id: int) -> None:
     await conn.execute("DELETE FROM crossed_off WHERE id = %s", (crossed_off_id,))
 
 
-async def record_step(conn, workflow_id: int, name: str, now: datetime) -> None:
+async def minutes_worked(conn, tasks: list[dict], tz) -> dict[str, int]:
+    """Minutes done so far on each of these tasks, by gid: its subtasks, pomodoros and blocks, from this
+    record and never from ticked boxes, which a repeating task can copy along. Tasks filed under it
+    (`Category: research`, for Research) count too, from the first day it was due."""
+    own = [{"gid": t["external_id"], "name": base_name(t["name"]), "since": datetime.combine(
+        t["first_due_on"] or t["due_on"], time(), tzinfo=tz).isoformat() if t["due_on"] else None} for t in tasks]
+    cur = await conn.execute(
+        "WITH own AS (SELECT * FROM jsonb_to_recordset(%s) AS x(gid text, name text, since timestamptz))"
+        " SELECT own.gid,"
+        "  COALESCE((SELECT sum(c.minutes) FROM crossed_off c WHERE c.source = 'asana' AND c.external_id = own.gid"
+        "            AND c.kind <> 'task'), 0)"
+        # A filed task counts by its subtasks, or by its own estimate once it's completed, if that's more.
+        "  + COALESCE((SELECT sum(filed.minutes) FROM ("
+        "        SELECT GREATEST(sum(c.minutes) FILTER (WHERE c.kind <> 'task'),"
+        "                        max(c.minutes) FILTER (WHERE c.kind = 'task')) AS minutes"
+        "        FROM crossed_off c JOIN tasks f ON f.source = c.source AND f.external_id = c.external_id"
+        "        WHERE f.category = own.name AND f.external_id <> own.gid AND c.crossed_at >= own.since"
+        # With two Researches there's no telling which one it was for.
+        "          AND (SELECT count(*) FROM own o WHERE o.name = own.name) = 1"
+        "        GROUP BY f.id) filed), 0) AS minutes"
+        " FROM own", (Jsonb(own),))
+    return {r["gid"]: int(r["minutes"]) for r in await cur.fetchall()}
+
+
+async def record_step(conn, workflow_id: int | str, name: str, now: datetime) -> None:
     """A workflow started or moved along. The chore isn't done, but you're working on it."""
     await conn.execute(
         "INSERT INTO crossed_off (kind, source, external_id, name, crossed_at, noticed_at)"
