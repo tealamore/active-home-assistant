@@ -2,8 +2,10 @@ name: Test
 
 on:
   pull_request:
+    paths-ignore: ["**.md"]
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: read
@@ -19,7 +21,8 @@ jobs:
           POSTGRES_DB: test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready --health-interval 5s --health-retries 10
+          --health-cmd pg_isready --health-interval 2s --health-retries 20
+          --tmpfs /var/lib/postgresql/data
     env:
       TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
     steps:
@@ -40,23 +43,39 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      # Coverage is measured on the assistant and its updater. Until that exists
-      # there is nothing to measure and coverage counts as 0%.
       - name: Tests with coverage
         run: |
-          coverage run --branch --source=assistant,updater -m pytest -q
-          if coverage json -q -o "$RUNNER_TEMP/head.json"; then coverage report; else echo "No app code measured yet: 0%."; fi
+          scripts/test.sh
+          coverage json -q -o coverage.json
+          coverage report
+          echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+      # Main's own run keeps its coverage, so a PR doesn't have to test main again.
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: coverage.json
+          key: coverage-${{ github.sha }}
       # Gate: a PR may not lower coverage compared with its base branch.
       # The checked-out code is GitHub's merge of the PR into the base, so the
       # merge commit's first parent is exactly the base it was built on. Using
       # it (not the base branch's tip, which may have moved since) means a PR is
       # never failed by something merged to the base while its CI was running.
+      - if: github.event_name == 'pull_request'
+        run: mv coverage.json "$RUNNER_TEMP/head.json"
+      - if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: coverage.json
+          key: coverage-${{ env.base }}
       - name: Coverage must not decrease
         if: github.event_name == 'pull_request'
         run: |
-          git worktree add -q "$RUNNER_TEMP/base" HEAD^1
-          (cd "$RUNNER_TEMP/base" \
-            && coverage run --branch --source=assistant,updater -m pytest -q -p no:cacheprovider \
-            && coverage json -q -o "$RUNNER_TEMP/base.json") \
-            || echo "Base branch has no measured code or no passing tests; treating its coverage as 0%."
-          python scripts/coverage_gate.py "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json"
+          if [ ! -f coverage.json ]; then
+            echo "Main's own run has no coverage yet, so its tests run here."
+            git worktree add -q "$RUNNER_TEMP/base" HEAD^1
+            (cd "$RUNNER_TEMP/base" \
+              && coverage run --branch --source=assistant,updater -m pytest -q -p no:cacheprovider \
+              && coverage json -q -o "$OLDPWD/coverage.json") \
+              || echo "The base branch has no passing tests; treating its coverage as 0%."
+          fi
+          python scripts/coverage_gate.py coverage.json "$RUNNER_TEMP/head.json"

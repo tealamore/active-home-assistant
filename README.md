@@ -197,7 +197,8 @@ are replaced, by the stubs in `tests/stubs.py`. Those tests follow the spec's
 acceptance demo and also try to break it.
 
 Tests that need Postgres are skipped when `TEST_DATABASE_URL` is unset. CI
-runs everything against a Postgres 16 service container.
+runs everything against a Postgres 16 service container, with `scripts/test.sh`,
+which is faster than plain `pytest`.
 
 Schema changes go in a new numbered file in `assistant/migrations/`; they are
 applied in order at startup.

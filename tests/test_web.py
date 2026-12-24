@@ -537,6 +537,16 @@ async def test_an_empty_database(conn, monkeypatch, new):
             await main.run()
 
 
+async def test_replies_go_out_at_once(monkeypatch):
+    async def serve(self, sockets):
+        assert sockets[0].getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        served.append(True)
+    served = []
+    monkeypatch.setattr("uvicorn.Server.serve", serve)
+    await server.serve(None, "127.0.0.1", 0)
+    assert served
+
+
 async def test_the_assembled_app_answers_on_its_port(conn, monkeypatch):
     """Wired as in production: a taken port is reported, and it starts once the port is free."""
     await conn.commit()
