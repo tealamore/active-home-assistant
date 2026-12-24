@@ -8,7 +8,13 @@ from assistant.asana import parse
     ("Research (t 120)", 120, True),
     ("Research (T120)", 120, True),
     ("Call dentist", None, False),
-    ("Read ch. (3) notes (15)", 15, False),   # last estimate wins
+    ("Read ch. (3) notes (15)", 3, False),    # the first one counts, as in the plugin
+    ("Read (15) (t 60)", 60, True),           # but a trackable one always does
+    ("Spaces ( 20 )", None, False),
+    ("Spaces (t 20 )", None, False),
+    ("Trackable (t 0) (5)", None, False),
+    ("Other digits (²) (٣)", None, False),
+    ("Huge (" + "9" * 5000 + ")", 999_999, False),
     ("Broken (0)", None, False),
     ("Weird (abc)", None, False),
 ])
@@ -18,14 +24,19 @@ def test_estimate(name, minutes, trackable):
 
 @pytest.mark.parametrize("text,minutes,repeats,name", [
     ("study (30x2)", 30, 2, "study"),
-    ("Study ( 30 X 2 )", 30, 2, "study"),
+    ("Study (30X2)", 30, 2, "study"),
+    ("study (30 x 2)", None, 1, "study (30 x 2)"),
+    ("study (t 60)", None, 1, "study"),
+    ("study (2) (10)", 2, 1, "study (10)"),
+    ("study (30x2) (5)", 30, 2, "study (5)"),
+    ("study (30) (5)", 30, 1, "study (5)"),
     ("study (30)", 30, 1, "study"),
     ("study (30x1)", 30, 1, "study"),
     ("study (30x0)", 30, 1, "study"),      # the plugin counts it once too
     ("study (0x3)", None, 3, "study"),
     ("study", None, 1, "study"),
     ("write 3x5 cards (10)", 10, 1, "write 3x5 cards"),   # only in parentheses
-    ("study (30x99999)", None, 1, "study (30x99999)"),    # absurd counts aren't a repeat
+    ("study (30x99999)", 30, 999, "study"),
 ])
 def test_subtask_estimate(text, minutes, repeats, name):
     assert parse.parse_subtask_estimate(text) == (minutes, repeats)
@@ -83,6 +94,18 @@ def test_full_description():
     assert d.early_ok is False
     assert d.gap_days == 3
     assert not parse.is_blocked(d)
+
+
+@pytest.mark.parametrize("notes,expected", [
+    ("subtasks: \n* [X] a (5)\n- [ ] b", ["a (5)", "b"]),
+    ("Subtasks:\n- [ ] a (5)\n\n- [ ] b (5)", ["a (5)"]),                       # a blank line ends the list
+    ("Subtasks:\n\n- [ ] a (5)", []),
+    ("Subtasks:\n- [ ] a (5)\nNotes\nSubtasks:\n- [ ] b (5)", ["a (5)"]),       # only the first list counts
+    ("Subtasks:\n-[ ] a (5)", []), ("Subtasks:\n- [] a (5)", []), ("Subtasks: today\n- [ ] a (5)", []),
+    ("Subtasks:\r\n- [ ] a (5)\r\n- [x] b (5)\r", ["a (5)", "b (5)"]),
+])
+def test_the_list_of_subtasks_is_the_plugins(notes, expected):
+    assert [s.text for s in parse.parse_description(notes).subtasks] == expected
 
 
 def test_empty_description_defaults():

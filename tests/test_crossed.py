@@ -44,12 +44,47 @@ def subs(*lines):
     (["- [ ] study (30x2)"], ["- [ ] study (30x3)"], []),                              # more to do
     (["- [ ] study (30x2)"], ["- [ ] study (60)"], []),                                # same work, one sitting
     (["- [ ] dry (20) (blocked)"], ["- [ ] dry (20)"], []),
+    (["- [ ] study (30x2) (5)"], ["- [ ] study (30) (5)"], [("pomodoro", "study (30x2) (5)", 30)]),
     # Two with the same name are matched in order.
     (["- [ ] read (30)", "- [ ] read (15)"], ["- [ ] read (30)", "- [x] read (15)"], [("subtask", "read (15)", 15)]),
 ])
 def test_subtask_changes(before, after, expected):
-    got = [(c["kind"], c["name"], c["minutes"]) for c in crossed.subtask_changes(subs(*before), subs(*after))]
+    got = [(c["kind"], c["name"], c["minutes"]) for c in crossed.subtask_changes(subs(*before), subs(*after))[0]]
     assert got == expected
+
+
+@pytest.mark.parametrize("before,after,minutes", [
+    (["- [x] switch (5)"], ["- [ ] switch (5)"], [5]),
+    (["- [ ] study (30)"], ["- [ ] study (30x3)"], [30, 30]),
+    (["- [x] study (30)"], ["- [ ] study (30x2)"], [30, 30]),
+    (["- [x] study (30x2)"], ["- [x] study (30x3)"], []),
+    (["- [ ] study (30)"], ["- [ ] study (60x2)"], []),
+    (["- [x] study (30)"], ["- [ ] study (60)"], []),
+])
+def test_subtasks_put_back(before, after, minutes):
+    done, put_back = crossed.subtask_changes(subs(*before), subs(*after))
+    assert done == [] and [p["minutes"] for p in put_back] == minutes
+
+
+async def test_putting_a_subtask_back_takes_its_minutes_back(conn, asana):
+    """Otherwise finishing it again counts its minutes twice."""
+    start = datetime(2026, 12, 12, 15, 0, tzinfo=timezone.utc)
+
+    async def copy(step, *lines):
+        asana.add("1", "Research (120)", "Subtasks:\n" + "\n".join(lines))
+        await sync(conn, asana.client, start + timedelta(minutes=10 * step))
+        cur = await conn.execute("SELECT name, minutes FROM crossed_off ORDER BY id")
+        return [tuple(r.values()) for r in await cur.fetchall()]
+
+    first, last = ("study (30x2)", 30), ("study (30)", 30)
+    await copy(0, "- [ ] study (30x2)", "- [ ] read (30)")
+    assert await copy(1, "- [ ] study (30)", "- [ ] read (30)") == [first]
+    assert await copy(2, "- [ ] study (30x2)", "- [ ] read (30)") == []
+    assert await copy(3, "- [ ] study (30)", "- [ ] read (30)") == [first]
+    assert await copy(4, "- [x] study (30)", "- [x] read (30)") == [first, last, ("read (30)", 30)]
+    assert await copy(5, "- [ ] study (30)", "- [x] read (30)") == [first, ("read (30)", 30)]   # only the newest
+    # Put back further than anything we saw finished: there's nothing more to take away.
+    assert await copy(6, "- [ ] study (30x9)", "- [x] read (30)") == [("read (30)", 30)]
 
 
 async def log(conn):
@@ -167,6 +202,27 @@ async def test_completing_during_a_sync_waits_and_is_not_lost(conn, asana):
         tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW + timedelta(minutes=1)))
         await asyncio.sleep(0.2)
         assert not tap.done()
+        await conn.commit()
+        assert await tap == "Completed in Asana: Dishes (15)"
+        await other.commit()
+    finally:
+        await other.close()
+    assert [name for _, name, _, _ in await log(conn)] == ["Dishes (15)"]
+
+
+async def test_a_tap_and_a_sync_that_sees_it_do_not_block_each_other(conn, asana):
+    """Asana has the completion already, so the sync records it too, while the tap is saving it."""
+    asana.add("1", "Dishes (15)")
+    await sync(conn, asana.client, NOW)
+    await conn.commit()
+    task = await (await conn.execute("SELECT * FROM tasks")).fetchone()
+    await conn.commit()
+    other = await psycopg.AsyncConnection.connect(os.environ["TEST_DATABASE_URL"], row_factory=dict_row)
+    try:
+        await crossed.notice(conn, [], NOW)
+        tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW))
+        await asyncio.sleep(0.2)
+        await crossed.record_task(conn, task["id"], NOW)   # what the sync writes next
         await conn.commit()
         assert await tap == "Completed in Asana: Dishes (15)"
         await other.commit()

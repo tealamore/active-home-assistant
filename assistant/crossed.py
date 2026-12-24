@@ -35,29 +35,30 @@ DELETE FROM crossed_off WHERE kind = 'task' AND source = 'asana' AND external_id
 """
 
 
-def subtask_changes(before: list[dict], after: list[dict]) -> list[dict]:
-    """What was crossed off between two copies of one task's subtasks, as {kind, name, minutes}.
+def subtask_changes(before: list[dict], after: list[dict]) -> tuple[list[dict], list[dict]]:
+    """What was crossed off between two copies of one task's subtasks, as {kind, name, minutes},
+    and what was put back (unticked, or given a repeat back), once for each time.
 
     Subtasks are matched by name without the estimate; several with the same name are paired
     in order. One that was removed, renamed or given another estimate wasn't crossed off."""
     left: dict[str, list[dict]] = {}
     for s in before:
         left.setdefault(subtask_name(s["text"]), []).append(s)
-    out = []
+    crossed, put_back = [], []
     for new in after:
         same_name = left.get(subtask_name(new["text"]))
         if not same_name:
             continue
         old = same_name.pop(0)
-        if old["done"]:
-            continue
-        # Ticking "study (30x2)" finishes both; going from (30x2) to (30) finishes one.
-        finished = old["repeats"] if new["done"] else old["repeats"] - new["repeats"]
-        if not new["done"] and new["minutes"] != old["minutes"]:
+        if new["minutes"] != old["minutes"] and not new["done"]:
             continue  # the estimate was edited, e.g. (30x2) to (60)
+        left_before, left_now = (0 if s["done"] else s["repeats"] for s in (old, new))
         kind = "pomodoro" if old["repeats"] > 1 else "subtask"
-        out += [{"kind": kind, "name": old["text"], "minutes": old["minutes"]}] * finished
-    return out
+        item = {"kind": kind, "name": old["text"], "minutes": old["minutes"]}
+        # Ticking "study (30x2)" finishes both; going from (30x2) to (30) finishes one.
+        crossed += [item] * (left_before - left_now)
+        put_back += [item] * (left_now - left_before)
+    return crossed, put_back
 
 
 def _between(moment: str | None, low: datetime, high: datetime) -> datetime:
@@ -67,9 +68,10 @@ def _between(moment: str | None, low: datetime, high: datetime) -> datetime:
     return min(max(datetime.fromisoformat(moment), low), high)
 
 
-def changes(before: dict[str, dict], rows: list[dict], now: datetime) -> tuple[list[dict], list[str]]:
-    """Compare the last copy with the new one. Returns (newly crossed off, ids of reopened tasks)."""
-    crossed, reopened = [], []
+def changes(before: dict[str, dict], rows: list[dict], now: datetime) -> tuple[list[dict], list[str], list[dict]]:
+    """Compare the last copy with the new one. Returns (newly crossed off, ids of reopened tasks,
+    subtasks put back)."""
+    crossed, reopened, put_back = [], [], []
     for r in rows:
         old = before.get(r["gid"])
         was_done = old is not None and old["completed_at"] is not None
@@ -80,18 +82,34 @@ def changes(before: dict[str, dict], rows: list[dict], now: datetime) -> tuple[l
             reopened.append(r["gid"])
         if old is not None:  # with no earlier copy there's no telling when a subtask was ticked
             when = _between(r["modified_at"], old["synced_at"], now).isoformat()
-            crossed += [{**c, "gid": r["gid"], "crossed_at": when}
-                        for c in subtask_changes(old["subtasks"], r["subtasks"])]
-    return crossed, reopened
+            done, undone = subtask_changes(old["subtasks"], r["subtasks"])
+            crossed += [{**c, "gid": r["gid"], "crossed_at": when} for c in done]
+            put_back += [{**c, "gid": r["gid"]} for c in undone]
+    return crossed, reopened, put_back
 
 
 async def notice(conn, rows: list[dict], now: datetime) -> None:
     """Record what changed since the last sync. Runs in sync's transaction, before it writes the
     new copy, so each change is seen exactly once."""
     cur = await conn.execute(BEFORE)
-    crossed, reopened = changes({r["external_id"]: r for r in await cur.fetchall()}, rows, now)
+    crossed, reopened, put_back = changes({r["external_id"]: r for r in await cur.fetchall()}, rows, now)
     await conn.execute(REOPENED, {"gids": reopened})
+    if put_back:
+        await _forget_put_back(conn, put_back)
     await conn.execute(ADD, {"rows": Jsonb(crossed), "now": now})
+
+
+async def _forget_put_back(conn, put_back: list[dict]) -> None:
+    """A subtask you put back wasn't done after all: take its newest row away, or finishing it again
+    would count its minutes twice."""
+    cur = await conn.execute(
+        "SELECT id, external_id, name, minutes FROM crossed_off WHERE source = 'asana' AND external_id = ANY(%s)"
+        " AND kind IN ('subtask', 'pomodoro') ORDER BY crossed_at DESC, id DESC", ([p["gid"] for p in put_back],))
+    rows, ids = await cur.fetchall(), set()
+    for p in put_back:
+        ids.add(next((r["id"] for r in rows if r["id"] not in ids and r["minutes"] == p["minutes"]
+                      and r["external_id"] == p["gid"] and subtask_name(r["name"]) == subtask_name(p["name"])), None))
+    await conn.execute("DELETE FROM crossed_off WHERE id = ANY(%s)", (list(ids - {None}),))
 
 
 async def record_task(conn, task_id: int, now: datetime) -> None:

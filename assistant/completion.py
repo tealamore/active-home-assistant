@@ -18,8 +18,9 @@ KIND = "asana_complete"
 
 
 async def _mark_done(conn, task_id: int, now: datetime) -> None:
-    await crossed.record_task(conn, task_id, now)
+    # The task first, then the record: the order a sync locks them in, or the two can block each other.
     await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (now, task_id))
+    await crossed.record_task(conn, task_id, now)
 
 
 async def _already_queued(conn, task_id: int) -> bool:

@@ -26,7 +26,7 @@ FROM tasks WHERE completed_at IS NOT NULL;
 -- "study (30x2)" is a 30-minute subtask to do twice.
 ALTER TABLE subtasks ADD COLUMN repeats integer NOT NULL DEFAULT 1 CHECK (repeats >= 1);
 UPDATE subtasks s SET minutes = NULLIF(r.m[1]::int, 0), repeats = GREATEST(r.m[2]::int, 1)
-FROM (SELECT task_id, position, regexp_match(text, '\(\s*(\d{1,4})\s*x\s*(\d{1,3})\s*\)', 'i') AS m
+FROM (SELECT task_id, position, regexp_match(text, '\((\d{1,6})x(\d{1,3})\)', 'i') AS m
       FROM subtasks) r
 WHERE r.task_id = s.task_id AND r.position = s.position AND r.m IS NOT NULL;
 
