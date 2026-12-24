@@ -17,10 +17,12 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
-from . import completion, crossed, pick, settings, tasks, views
+from . import completion, crossed, morning, pick, settings, tasks, views
 from .timeutil import is_quiet, quiet_end
 from .workflows import WORKFLOWS
 
+# One of these shows at a time: a new one takes the place of the last.
+NUDGES = ["nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress"]
 LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
 LABELS = {
     "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this"},
@@ -28,6 +30,7 @@ LABELS = {
                    "not_today": "Not today", "out": "I'm out"},
     "after_blocker": {"now": "Now", "60": "In 1 hour", "120": "In 2 hours"},
     "tiny_task": {"doing": "Doing it", "no": "No thanks"},
+    "morning": {"move": "Move to tomorrow", "bump": "Move them to today", "undo": "Undo", "keep": "Keep the plan"},
     "in_progress": {"completed": "Completed", "stop": "Stop for now", "running": "It's running", "done": "Done"},
 }
 
@@ -53,6 +56,8 @@ class Answer:
     gid: str | None = None
     subtask: str | None = None
     text: str | None = None
+    gids: tuple[str, ...] = ()          # for a morning question: the tasks to move
+    change_ids: tuple[UUID, ...] = ()   # and what to undo
 
 
 class BadAnswer(Exception):
@@ -64,6 +69,7 @@ class NoQuestion(Exception):
 
 
 def options(q: dict) -> list[str]:
+    """What can be answered. A morning question's depend on the day, so `view` narrows them down."""
     ids = list(LABELS[q["kind"]])
     if q["kind"] == "nudge" and not q["snoozes_left"]:
         ids.remove("snooze")
@@ -85,6 +91,7 @@ def _chore(q: dict, prefix: str = "") -> Chore | None:
 class Questions:
     def __init__(self, tz, workflows=None, bandit=None):
         self.tz, self.workflows, self.bandit = tz, workflows, bandit
+        self.morning = None   # does what you answer to the morning question
 
     @asynccontextmanager
     async def _alone(self, conn):
@@ -95,16 +102,16 @@ class Questions:
 
     # ---------- asking ----------
 
-    async def ask(self, conn, kind: str, chore: Chore, text: str, now: datetime, *, alert: str = "normal",
+    async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
                   snoozes_left: int = 0, asked_already: bool = False, reminder: bool = False,
-                  suggestion_id: int | None = None, reasons: tuple[str, ...] = ()) -> UUID:
-        """Open a question. One that shows now takes the place of whatever was showing."""
+                  suggestion_id: int | None = None, reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = ()) -> UUID:
+        """Open a question. One that shows now takes the place of the one of its kind that was showing."""
         id, show_at = uuid4(), show_at or now
         if show_at <= now:
-            await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
-                               " AND session_id IS NULL AND show_at <= %s", (now,))
-        after = then or Chore(None, None)
+            await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id IS NULL"
+                               " AND kind = ANY(%s) AND show_at <= %s", (NUDGES if kind in NUDGES else [kind], now))
+        chore, after = chore or Chore(None, ""), then or Chore(None, None)
         await conn.execute(
             "INSERT INTO questions (id, kind, alert, text, created_at, show_at, expires_at, snoozes_left, asked_already,"
             " reminder, suggestion_id, gid, name, subtask, block_minutes, then_gid, then_name, then_subtask, then_block)"
@@ -114,6 +121,8 @@ class Questions:
              after.gid, after.name, after.subtask, after.block_minutes))
         for i, reason in enumerate(reasons):
             await conn.execute("INSERT INTO question_reasons VALUES (%s, %s, %s)", (id, i, reason))
+        for i, gid in enumerate(task_gids):
+            await conn.execute("INSERT INTO question_tasks VALUES (%s, %s, %s)", (id, i, gid))
         return id
 
     async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
@@ -140,9 +149,10 @@ class Questions:
 
     # ---------- reading ----------
 
-    async def _due(self, conn, now: datetime) -> dict | None:
+    async def _due(self, conn, now: datetime, untold: bool = False) -> dict | None:
         """What to show now: the loudest question that's due, then the newest."""
-        cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s", (now,))
+        cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"
+                                 " AND (told_at IS NULL OR NOT %s)", (now, untold))
         return min(await cur.fetchall(), key=lambda q: (LOUDNESS[q["alert"]], -q["show_at"].timestamp()), default=None)
 
     async def current(self, conn, now: datetime) -> dict | None:
@@ -150,9 +160,8 @@ class Questions:
         return q and await self.view(conn, q, now)
 
     async def untold(self, conn, now: datetime) -> dict | None:
-        """The current question, if the app doesn't know about it yet."""
-        q = await self._due(conn, now)
-        return q if q is not None and q["told_at"] is None else None
+        """The next question to push: one that's due and that the app doesn't know about yet."""
+        return await self._due(conn, now, untold=True)
 
     async def told(self, conn, id: UUID, now: datetime) -> None:
         await conn.execute("UPDATE questions SET told_at = %s WHERE id = %s AND told_at IS NULL", (now, id))
@@ -169,21 +178,42 @@ class Questions:
         await self.told(conn, q["id"], now)
         cur = await conn.execute("SELECT text FROM question_reasons WHERE question_id = %s ORDER BY position", (q["id"],))
         reasons = [r["text"] for r in await cur.fetchall()]
-        chore, shown = _chore(q), []
-        if q["kind"] == "blocked_by":   # the ones that could have to come first
+        chore, shown, changed, offered = _chore(q), [], [], options(q)
+        if q["kind"] == "morning":
+            day = q["created_at"].astimezone(self.tz).date()
+            shown, changed = await self._asked_about(conn, q["id"], now), await morning.changes(conn, day)
+            offered = morning.offered(offered, shown, changed, day)
+        elif q["kind"] == "blocked_by":   # the ones that could have to come first
             shown = [t for t in await views.choices(conn, now, self.tz)
                      if (t["gid"], t["pick"]["subtask"]) != (chore.gid, chore.subtask)]
         elif q["kind"] != "after_blocker" and chore.gid is not None:
             shown = await views.one(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes)
         return {"id": str(q["id"]), "kind": q["kind"], "status": q["status"], "session_id": None,
                 "alert": q["alert"], "text": q["text"],
-                "options": [{"id": o, "label": LABELS[q["kind"]][o]} for o in options(q)],
-                "tasks": shown, "changes": [], "allow_text": q["kind"] == "blocked_by", "reasons": reasons,
+                "options": [{"id": o, "label": LABELS[q["kind"]][o]} for o in offered],
+                "tasks": shown, "changes": changed, "allow_text": q["kind"] == "blocked_by", "reasons": reasons,
                 "created_at": views.utc(q["created_at"]), "expires_at": views.utc(q["expires_at"])}
+
+    async def _asked_about(self, conn, id: UUID, now: datetime) -> list[dict]:
+        cur = await conn.execute("SELECT gid FROM question_tasks WHERE question_id = %s ORDER BY position", (id,))
+        return [t for r in await cur.fetchall() for t in await views.one(conn, r["gid"], now, self.tz, None, None)]
 
     # ---------- answering ----------
 
-    async def answer(self, conn, id: UUID, a: Answer, now: datetime) -> dict:
+    async def answer_morning(self, conn, id: UUID, a: Answer, now: datetime) -> str | None:
+        """Do what you answered to a morning question, before `answer` records it: Asana can take a
+        while, and nothing else should wait for that. Safe to do again if it fails halfway."""
+        cur = await conn.execute(
+            "SELECT 1 FROM questions WHERE id = %s AND kind = 'morning' AND status = 'open'"
+            " AND NOT EXISTS (SELECT 1 FROM answers WHERE id = %s)", (id, a.id))
+        if await cur.fetchone() is None:
+            return None
+        if (a.option == "move" and not a.gids) or (a.option == "undo" and not a.change_ids):
+            raise BadAnswer("move needs task_gids, and undo needs change_ids.")
+        await conn.commit()   # let go of everything first
+        return await self.morning.act(a.option, a.gids, a.change_ids, now)
+
+    async def answer(self, conn, id: UUID, a: Answer, now: datetime, told: str | None = None) -> dict:
         """Handle an answer and return the reply. The same answer again gets the same reply, and an
         answer to an old question is ignored, except that something you completed still counts."""
         async with self._alone(conn):
@@ -204,7 +234,10 @@ class Questions:
                     raise BadAnswer("That option isn't offered on this question.")
                 named = await self._named(conn, a) if (q["kind"], a.option) == ("blocked_by", "other") else None
                 await conn.execute("UPDATE questions SET status = 'answered' WHERE id = %s", (id,))
-                next_id = await getattr(self, f"_on_{q['kind']}")(conn, q, a, at, now, named)
+                if q["kind"] == "morning":
+                    next_id = None if a.option == "keep" else await self.morning.after(conn, now, told)
+                else:
+                    next_id = await getattr(self, f"_on_{q['kind']}")(conn, q, a, at, now, named)
                 accepted = True
             else:
                 named = next_id = None
@@ -380,7 +413,7 @@ class Questions:
             later = await self._not_before(conn, now) if due else None
             for q in due:
                 came_back = q["show_at"] > q["created_at"]
-                if q["kind"] != "blocked_by" and not await self._still_open(conn, _chore(q)):
+                if q["kind"] not in ("blocked_by", "morning") and not await self._still_open(conn, _chore(q)):
                     # You crossed it off somewhere else.
                     await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
                     if q["kind"] == "in_progress":
@@ -390,8 +423,8 @@ class Questions:
                                        " WHERE id = %s", (later, later, q["id"]))
                 elif came_back and q["kind"] == "nudge":   # it replaces what was showing, as a new one does
                     await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
-                                       " AND session_id IS NULL AND kind <> 'in_progress' AND show_at < %s",
-                                       (q["show_at"],))
+                                       " AND session_id IS NULL AND kind = ANY(%s) AND kind <> 'in_progress'"
+                                       " AND show_at < %s", (NUDGES, q["show_at"]))
 
     async def _not_before(self, conn, now: datetime) -> datetime | None:
         """When quiet hours or rest end, if it's either now."""

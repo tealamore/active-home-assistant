@@ -5,6 +5,7 @@ from starlette.requests import Request
 from starlette.routing import Route
 
 from .. import completion, push, views
+from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, Questions
 from . import fields
 from .server import ApiError, bad_field, read_json, route
@@ -41,11 +42,16 @@ class App:
                         answered_at=fields.moment(data.get("answered_at"), "answered_at"),
                         gid=fields.gid(data.get("task_gid"), "task_gid"),
                         subtask=fields.exact(data.get("subtask"), "subtask"),
-                        text=fields.typed(data.get("text"), "text"))
+                        text=fields.typed(data.get("text"), "text"),
+                        gids=tuple(fields.several(data.get("task_gids"), "task_gids", fields.gid)),
+                        change_ids=tuple(fields.several(data.get("change_ids"), "change_ids", fields.uuid)))
         async with request.app.state.pool.connection() as conn:
             await self.questions.settle(conn, now)
             try:
-                return await self.questions.answer(conn, id, answer, now)
+                told = await self.questions.answer_morning(conn, id, answer, now)
+                return await self.questions.answer(conn, id, answer, now, told)
+            except AsanaDown:
+                raise ApiError(503, "asana_down", "Asana isn't answering. Send this again later.") from None
             except NoQuestion:
                 raise NOT_FOUND from None
             except BadAnswer as e:

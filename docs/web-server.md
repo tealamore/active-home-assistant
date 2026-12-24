@@ -121,6 +121,9 @@ device needs a GitHub key.
 - A pushed question is one the app hasn't seen: a reply that carries a question,
   or reading it, takes the place of the push. Each push holds only
   `{"type": "question", "id"}`.
+- A `morning` question stays open after `move`, `bump` or `undo`: the reply holds
+  its new version under a new id. A 503 `asana_down` means part of it may be done
+  already. Send the same answer again, and it carries on.
 - `subtask` is matched exactly as written. After finishing one of
   `study (30x2)`, the next is `study (30)`, so read `/v1/tasks` again.
 

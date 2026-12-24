@@ -16,6 +16,7 @@ from .bandit.shadow import Bandit
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
+from .morning import Morning
 from .new_day import NewDay
 from .notify import Notifier, SendError
 from .nudge import Nudger
@@ -63,6 +64,7 @@ class Service:
         self.new_day = None     # finishes and moves tasks at 12:01 AM, once it's turned on
         self.questions = None   # what the app asks
         self.pusher = None      # wakes the phone for them
+        self.morning = None     # adds up the day at 11 AM
         self.nudger = None      # and decides when nothing's getting crossed off
         self.bandit = None   # the learned nudges (shadow mode by default)
 
@@ -142,6 +144,8 @@ class Service:
         if self.questions is not None:
             async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
                 await self.questions.settle(conn, now)
+        if self.morning is not None:
+            await self.morning.run(now)
         if self.nudger is not None:
             await self.nudger.run(now)
         if self.pusher is not None:
@@ -231,6 +235,8 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
         firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
     service.pusher = push.Pusher(firebase, pool, service.questions, notifier)
     service.new_day = NewDay(pool, asana, config.tz, service.refresh, service.sync_lock)
+    service.morning = service.questions.morning = Morning(
+        pool, config.tz, service.questions, service.pusher, service.new_day, asana, service.sync_once, service.sync_lock)
     service.nudger = Nudger(pool, config.tz, service.questions, service.pusher, service.bandit, service.sync_once)
     api = server.build_api(
         pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *watch.routes(),

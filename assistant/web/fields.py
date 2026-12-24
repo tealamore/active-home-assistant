@@ -65,3 +65,12 @@ def exact(value, name: str, longest: int = 1000) -> str | None:
     if not isinstance(value, str) or not value or len(value) > longest:
         raise bad_field(f"{name} must be text of 1 to {longest} characters.")
     return value
+
+
+def several(value, name: str, each, most: int = 200) -> list:
+    """A list of ids, each read by `each`. Missing or null counts as empty."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > most or None in value:
+        raise bad_field(f"{name} must be a list of at most {most} ids.")
+    return [each(item, name) for item in value]
