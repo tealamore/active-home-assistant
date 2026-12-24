@@ -1,4 +1,7 @@
 """scripts/dev_server.py: what the app, watcher and plugin are tried against."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import httpx
 import pytest
 
@@ -13,6 +16,8 @@ async def test_a_completion_and_a_nudge_through_the_dev_server(conn):
     await conn.commit()
     pool = await db.open_pool(TEST_DB)
     dev = dev_server.Dev(Config.from_env(ENV), pool)
+    now = datetime.now(ZoneInfo(ENV["TZ"]))
+    dev.ahead = now.replace(hour=12) - now   # nothing is pushed in quiet hours
     async with pool.connection() as c:
         key, app_key = await keys.new(c, "plugin"), await keys.new(c, "app")
     try:

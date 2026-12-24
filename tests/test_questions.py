@@ -449,7 +449,7 @@ async def test_a_task_deleted_while_you_were_doing_it(world):
     del world.asana.tasks["1"]
     await world.sync()
     assert await world.phone.current() is None
-    await world.phone.answer(doing, "completed")
+    await world.phone.answer(doing, "completed", status="ignored")   # it isn't saved, so the app mustn't say so
     await world.tick(minutes=1)
     assert world.asana.writes == []
 
@@ -467,6 +467,36 @@ async def test_a_snoozed_nudge_waits_for_the_end_of_quiet_hours(world):
     assert await world.phone.current() is None
     await world.tick(minutes=1)   # 08:30
     assert (await world.phone.current())["kind"] == "nudge"
+
+
+@pytest.mark.parametrize("why,hours", [("tired", 3), ("not_today", 1.5), ("out", 2)])
+async def test_a_snoozed_nudge_waits_until_you_are_ready(world, why, hours):
+    """The gym was put off to 15 minutes from now, and then you say you're tired about something else."""
+    await world.phone.answer(await nudge(world, "Gym"), "snooze")
+    await world.phone.answer(await blocked(world), why)
+    async with world.pool.connection() as c:   # not the tiny task it offers
+        await c.execute("UPDATE questions SET status = 'answered' WHERE kind = 'tiny_task'")
+    await world.tick(minutes=15)
+    assert await world.phone.current() is None
+    await world.tick(hours=hours, minutes=-16)
+    assert await world.phone.current() is None
+    await world.tick(minutes=1)
+    assert (await world.phone.current())["text"] == "Gym?"
+
+
+async def test_several_put_off_in_the_evening_come_back_as_one(world):
+    world.clock.now = datetime(2026, 12, 13, 4, 15, tzinfo=timezone.utc)   # 22:15 in Chicago, quiet from 22:30
+    for name in ("Laundry", "Gym", "Water plants"):
+        await world.phone.answer(await nudge(world, name), "snooze")
+        await world.tick(minutes=1)
+    await world.tick(minutes=15)
+    assert await world.phone.current() is None
+    world.clock.now = datetime(2026, 12, 13, 14, 30, tzinfo=timezone.utc)
+    await world.tick(seconds=0)
+    back = await world.phone.current()
+    assert back["text"] == "Water plants?"   # the last one you put off
+    await world.phone.answer(back, "snooze")
+    assert await world.phone.current() is None
 
 
 async def test_a_snoozed_nudge_waits_out_a_rest(world):
@@ -636,3 +666,37 @@ async def test_a_question_about_a_task_that_left_asana(world):
         await c.execute("DELETE FROM tasks WHERE external_id = %s", (question["tasks"][0]["gid"],))
         q = await world.parts.service.questions.get(c, UUID(question["id"]), world.clock.now)
     assert q["tasks"] == [] and q["text"] == question["text"]
+
+
+async def test_naming_a_task_that_lost_its_due_date(world):
+    """With a list to pick from, which depends on the day."""
+    world.asana.add("8", "Errand (10)", "Pick one:\n- Bank\n- Post office")
+    await world.sync()
+    q = await world.phone.answer(await blocked(world), "other", task_gid="8")
+    assert q["kind"] == "in_progress" and q["tasks"][0]["gid"] == "8"
+
+
+async def test_completed_on_two_phones_counts_a_block_once(world):
+    world.asana.add("8", "Write (t 90)", due_on=DAY)
+    await world.sync()
+    doing = await world.phone.answer(await nudge(world, "Write"), "doing")
+    for _ in range(2):
+        await world.phone.answer(doing, "completed")
+    assert await rows(world, "SELECT name, minutes FROM crossed_off") == [("Write (t 90)", 30)]
+
+
+async def test_completed_undone_and_completed_again(world):
+    doing, id = await world.phone.answer(await nudge(world, "read"), "doing"), str(uuid4())
+    await world.phone.answer(doing, "completed", answer_id=id)
+    assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
+    assert await rows(world, "SELECT * FROM crossed_off") == []
+    await world.phone.answer(doing, "completed")
+    assert await rows(world, "SELECT name FROM crossed_off") == [("read (30)",)]
+
+
+async def test_a_subtask_renamed_while_you_were_doing_it(world):
+    doing = await world.phone.answer(await nudge(world, "read"), "doing")
+    world.asana.tasks["3"]["notes"] = "Subtasks:\n- [ ] study (30x2)\n- [ ] read chapter 2 (30)"
+    await world.sync()
+    await world.phone.answer(doing, "completed", status="ignored")
+    assert await rows(world, "SELECT * FROM crossed_off") == []
