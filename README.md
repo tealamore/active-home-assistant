@@ -92,11 +92,11 @@ do twice, so it also comes up twice as often. A task that others are filed
 under (Research, when something has `Category: research`) isn't suggested
 itself either.
 
-Chores that run by themselves come first: laundry, wash, dishes and dishwasher.
+Chores that run by themselves come first: laundry (or washing clothes, sheets,
+bedding, blankets or towels), dishes and dishwasher.
 Tap **It's running** once you've started one, and it isn't suggested again while
 it runs: the laundry gets its usual reminders, and the dishwasher is left alone for
-two hours (`running_minutes`). Any task with one of those words in its name counts,
-so rename a "Wash car", or remove the word from the `self_running` table.
+two hours (`running_minutes`). The words are in the `self_running` table.
 
 The steps after that are only suggested when it's time for them: "Switch laundry"
 once the washer is done, "Fold laundry" once it's dry, and "Unload dishwasher" once
