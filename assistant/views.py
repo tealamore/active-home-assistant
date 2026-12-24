@@ -1,0 +1,76 @@
+"""Tasks as the app gets them (the shapes in docs/web-server.md)."""
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta, timezone
+
+from . import crossed, pick, tasks
+from .asana.parse import display_name, open_subtasks
+from .pick import Unit
+
+NAMED_FOR = timedelta(days=7)   # a chore you named under Other stays near the top this long
+
+
+def utc(moment: datetime | None) -> str | None:
+    return moment and moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def phrase(unit: Unit) -> str:
+    """The suggestion itself: "Start laundry?", "Switch laundry?" or "Study for 30 minutes?"."""
+    if unit.later_step:
+        return f"{unit.name[:1].upper()}{unit.name[1:]}?"
+    if unit.self_running:
+        return f"Start {unit.name[:1].lower()}{unit.name[1:]}?"
+    return f"{unit.name[:1].upper()}{unit.name[1:]} for {unit.minutes} minutes?"
+
+
+def _task(unit: Unit, worked: dict[str, int]) -> dict:
+    t = unit.task
+    return {"gid": t["external_id"], "name": display_name(t["name"]), "minutes": t["minutes"],
+            "minutes_done": worked.get(t["external_id"], 0),
+            "due_on": t["due_on"] and t["due_on"].isoformat(),
+            "first_due_on": (t["first_due_on"] or t["due_on"]) and (t["first_due_on"] or t["due_on"]).isoformat(),
+            "self_running": unit.self_running, "subtasks": [s["text"] for s in open_subtasks(t["subtasks"])],
+            "pick": {"label": unit.name, "minutes": unit.minutes, "subtask": unit.subtask,
+                     "block_minutes": unit.block_minutes}}
+
+
+async def _worked(conn, units: list[Unit], tz) -> dict[str, int]:
+    by_gid = {u.task["external_id"]: u.task for u in units}
+    return await crossed.minutes_worked(conn, list(by_gid.values()), tz)
+
+
+async def choices(conn, now: datetime, tz) -> list[dict]:
+    """What's due today and can be picked, one entry for each part you can pick: chores that run by
+    themselves, then ones you put off today because of another, then ones you named as being in
+    the way this week, then the shortest."""
+    units = await pick.due_today(conn, now, tz)
+    day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
+    cur = await conn.execute(
+        "SELECT q.gid, q.subtask FROM answers a JOIN questions q ON q.id = a.question_id"
+        " WHERE a.accepted AND q.kind = 'blocked_by' AND a.option IN ('shower', 'other') AND a.received_at >= %s",
+        (day_start,))
+    put_off = {(r["gid"], r["subtask"]) for r in await cur.fetchall()}
+    cur = await conn.execute(
+        "SELECT lower(name) AS name FROM answers WHERE accepted AND option = 'other' AND received_at >= %s",
+        (now - NAMED_FOR,))
+    named = {r["name"] for r in await cur.fetchall()}   # by name: a repeating task gets a new id each time
+
+    def order(u: Unit):
+        return (not u.self_running, (u.task["external_id"], u.subtask) not in put_off, u.name.lower() not in named,
+                u.minutes, u.name)
+
+    worked = await _worked(conn, units, tz)
+    return [_task(u, worked) for u in sorted(units, key=order)]
+
+
+async def one(conn, gid: str, now: datetime, tz, subtask: str | None, block_minutes: int | None) -> list[dict]:
+    """The task a question is about, with the part it suggests. Empty if the task has left Asana."""
+    task = await tasks.by_gid(conn, gid)
+    if task is None:
+        return []
+    unit = next((u for u in pick.units(task, now.astimezone(tz).date())
+                 if (u.subtask, u.block_minutes) == (subtask, block_minutes)), None)
+    if unit is None:   # finished since, or never had an estimate
+        unit = Unit(task, "", 0.0, block_minutes, pick.name_of(task, subtask), subtask, block_minutes)
+    (await pick.Machines.load(conn, now)).place(unit)   # marks it if it runs by itself
+    return [_task(unit, await _worked(conn, [unit], tz))]

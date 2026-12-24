@@ -93,6 +93,26 @@ device needs a GitHub key.
   Never retry any other 4xx.
 - Call it by `127.0.0.1`, `localhost`, or a name listed in `API_HOSTS`.
 
+## The app's calls
+
+[`assistant/web/app.py`](../assistant/web/app.py) answers them, and
+[`assistant/questions.py`](../assistant/questions.py) decides what each answer does.
+
+| Call | What happens |
+| --- | --- |
+| `GET /v1/current` | `{"session": null, "question": question or null}`: the loudest question that's due, then the newest |
+| `GET /v1/questions/{id}` | One question, whatever became of it |
+| `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
+
+- The same `answer_id` always gets the same reply, so send an answer again until
+  a reply comes. An answer to an old question gets `ignored`, and only
+  `completed` still counts then.
+- `answered_at` is when you tapped. Snoozes and waits count from it, so answers
+  sent late still come out right. A time in the future counts as now.
+- A chore that comes back (after a snooze, eating or a shower) is a new `nudge`
+  question. It waits for quiet hours and rest to end.
+- A 400 means the answer can't be given to that question. Drop it.
+
 ## The Obsidian plugin's calls
 
 What the plugin already sends to Asana (its `docs/API.md`), under `/asana`.

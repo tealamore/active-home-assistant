@@ -23,6 +23,11 @@ async def get(conn, task_id: int) -> dict | None:
     return await cur.fetchone()
 
 
+async def by_gid(conn, gid: str) -> dict | None:
+    cur = await conn.execute("SELECT * FROM task_list WHERE source = 'asana' AND external_id = %s", (gid,))
+    return await cur.fetchone()
+
+
 def category(task: dict) -> str | None:
     """The task's own Category:, or else the guess saved when it was first synced."""
     return task["category"] or task["guessed_category"]
