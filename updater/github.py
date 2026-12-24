@@ -6,6 +6,7 @@ came onto main since the version before did so through a pull request that you m
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -17,6 +18,7 @@ from urllib.parse import urlencode, urlsplit
 OWNER = "tealamore"
 API = "https://api.github.com"
 LONGEST_LINE = 300                  # merges to look through since the last version
+BROKEN = (OSError, http.client.HTTPException)   # what a bad connection ends in
 LARGEST_ANSWER = 10 * 1024 * 1024
 
 
@@ -64,14 +66,14 @@ class GitHub:
         except urllib.error.HTTPError as e:
             busy = e.code == 429 or e.code >= 500 or (e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0")
             raise (Unreachable if busy else Refused)(f"GitHub answered {e.code} for {path.partition('?')[0]}") from None
-        except OSError as e:
+        except BROKEN as e:
             raise Unreachable(f"GitHub can't be reached ({type(e).__name__})") from None
 
     def get(self, path: str, **query):
         try:
             with self._open(path + (f"?{urlencode(query)}" if query else ""), "application/vnd.github+json") as r:
                 return json.loads(r.read(LARGEST_ANSWER))
-        except (OSError, ValueError) as e:
+        except (*BROKEN, ValueError) as e:
             raise Unreachable(f"GitHub's answer didn't arrive whole ({type(e).__name__})") from None
 
     def download(self, path: str, file: Path, most: int) -> str:
@@ -87,7 +89,7 @@ class GitHub:
                     f.write(piece)
                 if size != int(r.headers.get("Content-Length") or size):
                     raise Unreachable("a download didn't arrive whole")
-        except OSError as e:
+        except BROKEN as e:
             raise Unreachable(f"a download broke off ({type(e).__name__})") from None
         return found.hexdigest()
 
@@ -106,6 +108,9 @@ class GitHub:
                     and run["conclusion"] == "success" and run["path"] == path
                     and run["head_repository"]["full_name"] == f"{OWNER}/{repo}"):
                 yield Run(repo, run["run_number"], run["id"], run["head_sha"])
+
+    def is_newer(self, repo: str, commit: str, than: str) -> bool:
+        return self.get(f"/repos/{OWNER}/{repo}/compare/{than}...{commit}")["status"] == "ahead"
 
     def check_yours(self, repo: str, commit: str, trusted: str) -> None:
         """Raises NotYours unless you merged everything on main from `trusted` up to this commit."""

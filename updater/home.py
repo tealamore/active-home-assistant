@@ -15,8 +15,11 @@ import time
 from pathlib import Path
 
 
+WINDOWS = os.name == "nt"
+
+
 def folder() -> Path:
-    if os.name == "nt":
+    if WINDOWS:
         return Path(os.environ["LOCALAPPDATA"]) / "assistant-updater"
     return Path.home() / ".local/share/assistant-updater"
 
@@ -64,14 +67,13 @@ class Home:
 
 def rename(old: Path, new: Path) -> None:
     """A virus scanner can hold on to new files for a moment."""
-    for attempt in range(10):
+    for _ in range(9):
         try:
             old.replace(new)
             return
         except PermissionError:
-            if attempt == 9:
-                raise
             time.sleep(0.5)
+    old.replace(new)
 
 
 class OnlyOne:
@@ -83,7 +85,7 @@ class OnlyOne:
     def __enter__(self) -> bool:
         self._open = self._file.open("a+")
         try:
-            if os.name == "nt":
+            if WINDOWS:
                 import msvcrt
                 msvcrt.locking(self._open.fileno(), msvcrt.LK_NBLCK, 1)
             else:

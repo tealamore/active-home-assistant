@@ -64,7 +64,7 @@ def watcher(github: GitHub, run: Run, file: Path) -> int | None:
     fetch_code(github, run, code)
     needs = json.loads((code / "build.json").read_text("utf-8"))["needs_contract"]
     about = {"version": run.version, "commit": run.commit, "needs_contract": needs}
-    names = sorted(p.relative_to(code).as_posix() for p in (code / "pc_watcher").rglob("*") if p.is_file())
+    names = sorted(p.relative_to(code).as_posix() for p in (code / "pc_watcher").rglob("*.py"))
     with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as package:
         # A fixed date, so that the same code always gives the same file.
         for name, data in (("build.json", json.dumps(about).encode()), *((n, (code / n).read_bytes()) for n in names)):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -15,8 +16,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import builds
-from .github import GitHub, Refused, Run
+from . import builds, starter
+from .github import BROKEN, GitHub, Refused, Run
 from .home import Home, rename
 
 log = logging.getLogger("updater")
@@ -52,11 +53,12 @@ class Assistant:
     def compose(self, version: int, *args: str, **more) -> subprocess.CompletedProcess:
         """docker compose for that version. 0 is the one you built by hand, in your own folder."""
         settings = Path(self.home.state()["settings"])
-        files = []
-        if version:
-            folder = self.home.versions / str(version)
-            files = ["-f", str(folder / "docker-compose.yml"), "-f", str(folder / "image.json")]
-        return self._run("compose", "--project-directory", str(settings), *files, *args, **more)
+        if not version:
+            return self._run("compose", *args, cwd=settings, **more)
+        folder, own = self.home.versions / str(version), settings / "docker-compose.override.yml"
+        files = [folder / "docker-compose.yml", *([own] if own.is_file() else []), folder / "image.json"]
+        return self._run("compose", "--project-directory", str(settings), *(x for f in files for x in ("-f", str(f))),
+                         *args, **more)
 
     def config(self, version: int) -> dict:
         r = self.compose(version, "config", "--format", "json")
@@ -84,7 +86,7 @@ class Assistant:
         """What the running assistant says it is, or None if it doesn't answer."""
         try:
             return int(self._call("/v1/health")["version"])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (*BROKEN, ValueError, KeyError, TypeError):
             return None
 
     def quiet(self) -> None:
@@ -93,7 +95,7 @@ class Assistant:
             reply = self._call("/v1/restart-ok")
         except urllib.error.HTTPError as e:
             raise NotNow(f"the assistant answered {e.code}. Run setup again if its key was cancelled") from None
-        except (OSError, ValueError) as e:
+        except (*BROKEN, ValueError) as e:
             raise NotNow(f"the assistant doesn't answer ({type(e).__name__})") from None
         if reply.get("ok") is not True:
             raise NotNow("something is due" if reply.get("after") else "updates are paused")
@@ -101,10 +103,13 @@ class Assistant:
     def tell(self, part: str, version: int, status: str) -> None:
         try:
             self._call("/v1/updates/result", {"part": part, "version": version, "status": status})
-        except (OSError, ValueError) as e:
+        except (*BROKEN, ValueError) as e:
             log.warning("couldn't tell the assistant how it went (%s)", type(e).__name__)
 
     # ---------- updating ----------
+
+    def room(self) -> bool:
+        return shutil.disk_usage(self.home.path).free > FREE
 
     def prepare(self, github: GitHub, run: Run) -> None:
         """Get the code and build the image, while the old version keeps running."""
@@ -119,8 +124,10 @@ class Assistant:
             image = {"image": f"active-home-assistant:{run.version}", "build": {"context": str(folder)}}
             (new / "image.json").write_text(json.dumps({"services": {name: image for name in OURS}}), "utf-8")
             rename(new, folder)
-        if self.compose(run.version, "build", "assistant", minutes=30).returncode:
-            raise Refused("the new version can't be built")
+        built = self.compose(run.version, "build", "assistant", minutes=30)
+        if built.returncode:
+            (self.home.path / "build.log").write_bytes(built.stdout + built.stderr)
+            raise Refused("the new version can't be built. What Docker said is in build.log")
 
     def back_up(self, version: int) -> Path:
         """Save the database, and check that it can be read back and has your tasks in it."""
@@ -162,17 +169,19 @@ class Assistant:
             return self._done(version, old)
         return self._go_back(version, old)
 
-    def finish(self) -> None:
-        """The PC went off in the middle of a swap."""
+    def finish(self) -> bool:
+        """The PC went off in the middle of a swap. True if the new version is in now."""
         version = self.home.state()["swapping"]
         if version is None:
-            return
+            return False
         if self._run("version").returncode:
             raise NotNow("Docker isn't running yet")
         log.info("finishing the swap to version %s", version)
-        self.swap(version)
+        return self.swap(version)
 
     def _done(self, version: int, old: int) -> bool:
+        start = starter.Starter(self.home.path)
+        start.use([version, *(v for v in start.versions() if v != version)][:2])   # the updater in it takes over
         self.home.remember(current=version, before=old, swapping=None)
         log.info("version %s is in", version)
         self.tell("assistant", version, "updated")
@@ -191,7 +200,7 @@ class Assistant:
     def _tidy(self) -> None:
         state = self.home.state()
         for folder in self.home.versions.iterdir():
-            if folder.name not in (str(state["current"]), str(state["before"]), "0"):
+            if folder.name not in map(str, (state["current"], state["before"], *starter.Starter(self.home.path).versions())):
                 builds.clear(folder)
                 if folder.name.isdigit():
                     self._run("image", "rm", f"active-home-assistant:{folder.name}")
