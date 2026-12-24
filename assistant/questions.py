@@ -330,8 +330,9 @@ class Questions:
 
     async def _complete(self, conn, q: dict, a: Answer, at: datetime, now: datetime) -> bool:
         """Whether it's completed now. The answer's id becomes the completion's, so the app can undo it."""
-        cur = await conn.execute("SELECT 1 FROM answers WHERE question_id = %s AND option = 'completed' AND accepted"
-                                 " LIMIT 1", (q["id"],))
+        cur = await conn.execute(
+            "SELECT 1 FROM answers a WHERE question_id = %s AND option = 'completed' AND accepted"
+            " AND NOT EXISTS (SELECT 1 FROM completions c WHERE c.id = a.id AND c.state = 'undone') LIMIT 1", (q["id"],))
         if await cur.fetchone() is not None:
             return True   # tapped on two phones: a block would count twice
         try:
