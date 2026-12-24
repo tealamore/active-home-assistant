@@ -15,6 +15,7 @@ Conventions (from the plugin's README):
     - office
 - Getting-ahead markers added for this bot:
     Early: no     never suggest before the due date
+    Bump: no      never move it to the next day by itself
     Gap: 3d       don't suggest if a same-named task was completed in the last 3 days
 
 Everything here is pure functions so it can be tested without Asana.
@@ -141,6 +142,7 @@ class Description:
     early_ok: bool = True
     gap_days: int | None = None
     blocked: bool = False
+    bump_ok: bool = True
 
 
 def _without_blocked(text: str) -> tuple[str, bool]:
@@ -185,6 +187,8 @@ def parse_description(notes: str | None) -> Description:
             section = "pick"
         elif key == "early":
             d.early_ok = value.casefold() not in ("no", "false", "never")
+        elif key == "bump":
+            d.bump_ok = value.casefold() not in ("no", "false", "never")
         elif key == "gap":
             g = _GAP.match(value)
             if g and int(g.group(1)) > 0:

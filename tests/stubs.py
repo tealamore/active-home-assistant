@@ -10,7 +10,9 @@ import asyncio
 import base64
 import itertools
 import json
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
@@ -115,6 +117,7 @@ class StubAsana:
         self.status = 200        # set to 503 or 429 to simulate an outage
         self.lost_answers: set[int] = set()   # which writes (0 for the first) are saved without us hearing so
         self.requests: list[httpx.Request] = []
+        self.tz = ZoneInfo("America/Chicago")      # Asana works out a date in your account's time zone
 
     def add(self, gid: str, name: str, notes: str = "", **fields) -> None:
         self.tasks[gid] = {"gid": gid, "name": name, "notes": notes, "completed": False, "completed_at": None, "modified_at": None,
@@ -149,8 +152,18 @@ class StubAsana:
         if request.method == "PUT" and "/tasks/" in path:
             gid = path.rsplit("/", 1)[-1]
             change = json.loads(request.content)["data"]
+            was = dict(self.tasks[gid])
             self.tasks[gid].update(change)
             self.writes.append((gid, change))
+            if "due_on" in change:
+                self.tasks[gid]["due_at"] = None   # a date alone drops the time
+            if "due_at" in change:
+                local = datetime.fromisoformat(change["due_at"]).astimezone(self.tz)
+                self.tasks[gid]["due_on"] = local.date().isoformat()
+            if change.get("completed") and not was["completed"] and was.get("repeats_daily"):
+                # The next copy of a repeating task has everything the last one had, ticks included.
+                next_day = date.fromisoformat(was["due_on"]) + timedelta(days=1)
+                self.add(f"{gid}0", **{k: v for k, v in was.items() if k != "gid"} | {"due_on": next_day.isoformat()})
             if change.get("completed"):
                 self.completed.append(gid)
             if len(self.writes) - 1 in self.lost_answers:

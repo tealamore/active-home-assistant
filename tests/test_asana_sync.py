@@ -215,3 +215,17 @@ async def test_uncategorized_task_gets_a_saved_guess_on_first_sync(conn):
                              task("2", "WATER PLANTS (5)", notes="Category: Garden"),
                              task("3", "Call mom (15)")]), NOW)
     assert ("2", "garden", None) in await guesses(conn)
+
+
+@pytest.mark.parametrize("lost,page,match,transient", [
+    (True, None, "network error: ConnectError", True),
+    (False, {"data": [], "next_page": {"offset": "more"}}, "too many pages", False),   # and more, and more
+])
+async def test_a_list_that_never_comes_or_never_ends(lost, page, match, transient):
+    def handler(request):
+        if lost:
+            raise httpx.ConnectError("secret")
+        return httpx.Response(200, json=page)
+    with pytest.raises(AsanaError, match=match) as e:
+        await AsanaClient("tok", workspace_gid="1", transport=httpx.MockTransport(handler)).fetch_tasks(NOW)
+    assert e.value.transient is transient
