@@ -113,6 +113,7 @@ def github():
 def pc(tmp_path, github, monkeypatch):
     p = PC(tmp_path, github)
     monkeypatch.chdir(p.settings)
+    monkeypatch.setattr(assistant, "ANSWERS_WITHIN", 6)   # each look at a stand-in takes a moment
     said = program.setup(p.home, lambda key: GitHub(key, github.url), lambda _: KEY + "\n", p.command)
     assert said.startswith("Ready.")
     yield p
@@ -432,7 +433,8 @@ def test_the_assistant_reads_the_version_it_was_given(pc, github):
     assert updates.own_version(pc.home.versions / "42/assistant") == 42
 
 
-def test_it_goes_back_if_the_new_one_does_not_answer(pc, github):
+def test_it_goes_back_if_the_new_one_does_not_answer(pc, github, monkeypatch):
+    monkeypatch.setattr(assistant, "ANSWERS_WITHIN", 120)
     release(github, 42)
     pc.look()
     release(github, 43)
