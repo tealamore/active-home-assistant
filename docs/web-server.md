@@ -22,7 +22,7 @@ phone ring.
 | A program's key leaks | Each key opens only its own program's calls. Every device has its own, so `revoke watcher laptop` stops a lost laptop's watcher at once and nothing else. Revoke each program on that device. |
 | Someone guesses a key | Keys are 256 random bits. After 20 wrong ones in a minute, wrong keys get a 429. The right key keeps working, so guessing can't lock you out. |
 | Someone copies the database or a backup | It holds only SHA-256 hashes of the keys. The backup still has your tasks and habits, so keep it private. |
-| Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each key. 50 connections at once, and one that makes no call for 10 seconds is closed. |
+| Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each key. 50 connections at once, and one that makes no call for 10 seconds is closed. A download may take longer, as long as it moves. |
 | Odd input | Bodies with text or numbers that can't be stored are refused. Handlers check each field. Database values are always passed as parameters. |
 | Errors or logs give something away | Errors sent back never include details, and Telegram gets only the error's type. Keys, bodies and full paths are never logged. The traceback of an unexpected error does go to the container's log, and it can quote data. |
 | A hole in the server itself | The container has no root user, no Linux capabilities, a read-only filesystem and no way to gain rights. |
@@ -57,6 +57,30 @@ change them with:
 docker compose exec assistant python -m assistant.watcher
 docker compose exec assistant python -m assistant.watcher add game_programs emulator.exe
 ```
+
+## Updates
+
+The updater, a program on this PC, puts each new build in the `updates` folder, and
+the assistant hands them out. The repositories stay private, because no other
+device needs a GitHub key.
+
+| Call | Key | What it does |
+| --- | --- | --- |
+| `GET /v1/updates/{part}?have=41` | that part's | `{"version": 42, "sha256", "size"}`, or `{"version": null}` when there's nothing newer. The part is `app` or `watcher`. |
+| `GET /v1/updates/{part}/{version}/file` | that part's | The build itself |
+| `GET /updates/addon.json` | none | Mozilla's update list for the Firefox add-on |
+| `GET /updates/addon/{version}.xpi` | none | The signed add-on |
+| `GET /v1/restart-ok` | the updater's | `{"ok": true}`, or `{"ok": false, "after": time}` while something is due in the next 15 minutes. `after` is null while updates are paused. |
+| `POST /v1/updates/result` | the updater's | `{"part", "version", "status"}`. `rolled_back` and `failed` send you a message, once. |
+
+- `GET /v1/health` has the assistant's own `version`, or 0 if you built it by hand.
+- Versions are whole numbers that only go up. Each build has a `build.json` with
+  its `version`, `commit` and `needs_contract`. One that needs a newer assistant than
+  this isn't offered.
+- Check the SHA-256 before installing.
+- The add-on's two calls need no key because Firefox can't send one. They show
+  nothing of yours, and only what's on this PC or your Tailscale network can reach
+  them.
 
 ## Rules for the programs that call it
 

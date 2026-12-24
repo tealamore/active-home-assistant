@@ -1,4 +1,5 @@
-"""Keys for the programs that call the web server: the app, the watcher and the Obsidian plugin.
+"""Keys for the programs that call the web server: the app, the watcher, the Obsidian plugin and
+the updater.
 
     docker compose exec assistant python -m assistant.keys new watcher laptop
     docker compose exec assistant python -m assistant.keys revoke watcher laptop
@@ -21,9 +22,9 @@ import sys
 import psycopg
 from psycopg.rows import dict_row
 
-PARTS = ("app", "watcher", "plugin")
+PARTS = ("app", "watcher", "plugin", "updater")
 _DEVICE = re.compile(r"[a-z0-9][a-z0-9-]{0,29}\Z")   # like "laptop" or "pc-2"
-USAGE = __doc__.strip() + "\n\nPrograms: app, watcher, plugin. A device's name has a to z, 0 to 9 and hyphens, at most 30, and starts\nwith a letter or number."
+USAGE = __doc__.strip() + "\n\nPrograms: app, watcher, plugin, updater. A device's name has a to z, 0 to 9 and hyphens, at most 30, and starts\nwith a letter or number."
 
 
 def _hash(key: str) -> bytes:

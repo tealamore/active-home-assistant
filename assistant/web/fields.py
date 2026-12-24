@@ -30,6 +30,11 @@ def moment(value, name: str) -> datetime:
         raise bad_field(f"{name} must be a UTC time like 2026-12-24T01:11:00Z.") from None
 
 
+def utc(moment: datetime) -> str:
+    """A time the way every reply has it."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def typed(value, name: str, longest: int = 200) -> str | None:
     """Text on one line, without stray spaces. Only spaces counts as nothing."""
     if value is None or value == "":

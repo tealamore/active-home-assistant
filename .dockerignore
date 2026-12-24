@@ -5,3 +5,5 @@ backups
 venv
 .venv
 **/__pycache__
+
+updates

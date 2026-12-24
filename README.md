@@ -33,6 +33,7 @@ docker compose exec assistant python -m assistant.keys new app phone
 docker compose exec assistant python -m assistant.keys new watcher pc
 docker compose exec assistant python -m assistant.keys new watcher laptop
 docker compose exec assistant python -m assistant.keys new plugin laptop
+docker compose exec assistant python -m assistant.keys new updater pc
 ```
 
 The device can be any short name. The key is shown once and only a hash of it is

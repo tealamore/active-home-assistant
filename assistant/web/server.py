@@ -186,16 +186,17 @@ def now_utc() -> datetime:
 
 
 async def health(request: Request) -> dict:
-    return {"ok": True}
+    return {"ok": True, "version": request.app.state.version}
 
 
-def build_api(pool, reporter, routes: list[Route] = (), hosts: tuple[str, ...] = ()) -> Starlette:
+def build_api(pool, reporter, routes: list[Route] = (), hosts: tuple[str, ...] = (), version: int = 0) -> Starlette:
     """`hosts` are names the assistant is reached by, besides this machine's own."""
     api = Starlette(routes=[route("GET", "/v1/health", None, health), *routes],
                     middleware=[Middleware(LocalOnly, hosts=hosts)],
                     exception_handlers={HTTPException: _http_error})
     api.router.redirect_slashes = False   # /v1/health/ is a 404, not a redirect built from the Host header
     api.state.pool, api.state.reporter, api.state.now = pool, reporter, now_utc
+    api.state.version = version
     api.state.calls, api.state.wrong_keys = Limiter(CALLS_PER_MINUTE), Limiter(WRONG_KEYS_PER_MINUTE)
     return api
 
@@ -216,6 +217,8 @@ class Connection(H11Protocol):
         if self.cycle is not self._call:
             self._call, self._since = self.cycle, now   # it made a call since the last look
         answering = self.cycle is not None and not self.cycle.response_complete
+        if answering:   # a download says when its last piece went out
+            self._since = max(self._since, self.cycle.scope.get("moved_at", 0))
         if now - self._since < (CALL_SECONDS if answering else QUIET_SECONDS):
             self.loop.call_later(QUIET_SECONDS / 4, self._look)
         else:
