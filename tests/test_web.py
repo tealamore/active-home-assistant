@@ -306,7 +306,7 @@ async def test_the_key_command(conn):
 
 async def test_wrong_key_commands_change_nothing(conn):
     for wrong in ([], ["new"], ["new", "toaster"], ["revoke", "toaster"], ["new", "app", "my pc"], ["new", "app", ""],
-                  ["new", "app", "x" * 31], ["new", "app", "pc\n"], ["new", "app", "pc", "x"], ["list", "app"], ["old", "app"]):
+                  ["new", "app", "x" * 31], ["new", "app", "--help"], ["new", "app", "-h"], ["--help"], ["revoke", "app", "--help"], ["new", "app", "pc\n"], ["new", "app", "pc", "x"], ["list", "app"], ["old", "app"]):
         assert "python -m assistant.keys new watcher laptop" in await keys.run(conn, wrong)
     for part, device in (("toaster", "pc"), ("app", "my pc")):
         with pytest.raises(ValueError):

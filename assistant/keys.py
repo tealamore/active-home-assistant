@@ -22,8 +22,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 PARTS = ("app", "watcher", "plugin")
-_DEVICE = re.compile(r"[a-z0-9-]{1,30}\Z")   # like "laptop" or "pc-2"
-USAGE = __doc__.strip() + "\n\nPrograms: app, watcher, plugin. A device's name can have a to z, 0 to 9 and hyphens, up to 30."
+_DEVICE = re.compile(r"[a-z0-9][a-z0-9-]{0,29}\Z")   # like "laptop" or "pc-2"
+USAGE = __doc__.strip() + "\n\nPrograms: app, watcher, plugin. A device's name has a to z, 0 to 9 and hyphens, at most 30, and starts\nwith a letter or number."
 
 
 def _hash(key: str) -> bytes:
