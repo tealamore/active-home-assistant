@@ -148,6 +148,18 @@ class Assembly:
     api: object   # the web server's Starlette app
 
 
+EMPTY = """
+The database is empty, so I stopped before starting over without your data.
+
+- If you've used the assistant before, your data is still there, under another Docker project name.
+  1. docker compose down
+  2. docker compose ls --all   (shows the other name)
+  3. Add COMPOSE_PROJECT_NAME=that-name to .env
+  4. docker compose up -d --build
+- If this is a new install, add NEW_DATABASE=true to .env, and run `docker compose up -d`.
+"""
+
+
 def make_weather(config: Config, transport=None) -> weather.WeatherClient | None:
     """Weather is off unless a location is configured."""
     if not config.has_location:
@@ -206,6 +218,9 @@ async def run() -> None:
     config = Config.from_env()
     pool = await db.open_pool(config.database_url)
     async with pool.connection() as conn:
+        if not config.new_database and await db.is_new(conn):
+            await pool.close()
+            raise SystemExit(EMPTY)
         await db.migrate(conn)
     parts = assemble(config, pool)
     app, service, asana, reporter = parts.app, parts.service, parts.asana, parts.reporter

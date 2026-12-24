@@ -42,7 +42,8 @@ class Updates:
     def offer(self, part: str):
         async def newest(request: Request):
             have = request.query_params.get("have")
-            if have is not None and (have := _version(have)) is None:
+            # 0 is one that you installed by hand.
+            if have is not None and (have := 0 if have == "0" else _version(have)) is None:
                 raise bad_field("have must be a version number.")
             async with request.app.state.pool.connection() as conn:
                 if have is not None:

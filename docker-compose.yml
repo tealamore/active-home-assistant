@@ -1,5 +1,5 @@
 # Without a name here, Docker takes the folder's, and a copy in another folder would start with
-# an empty database.
+# an empty database. COMPOSE_PROJECT_NAME in .env goes before this.
 name: active-home-assistant
 
 services:
