@@ -9,6 +9,7 @@ No update changes it, so it's small and needs nothing else:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -31,7 +32,10 @@ class Starter:
 
     def use(self, versions: list[int]) -> None:
         new = self._home / "starter.json.new"
-        new.write_text(json.dumps({"versions": versions}), encoding="utf-8")
+        with new.open("w", encoding="utf-8") as f:
+            json.dump({"versions": versions}, f)
+            f.flush()
+            os.fsync(f.fileno())   # or a power cut can leave it empty
         new.replace(self._home / "starter.json")
 
     def command(self, version: int, *arguments: str) -> int:
