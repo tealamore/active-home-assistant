@@ -120,11 +120,11 @@ async def record_task(conn, task_id: int, now: datetime) -> None:
         " ON CONFLICT (source, external_id) WHERE kind = 'task' DO NOTHING", (now, now, task_id))
 
 
-async def record_step(conn, workflow_id: int, name: str, now: datetime) -> None:
-    """A workflow started or moved along. The chore isn't done, but you're working on it."""
+async def record_step(conn, source: int | str, name: str, now: datetime) -> None:
+    """A workflow (by its id) or a machine started or moved along. The chore isn't done, but you're working on it."""
     await conn.execute(
         "INSERT INTO crossed_off (kind, source, external_id, name, crossed_at, noticed_at)"
-        " VALUES ('step', 'workflow', %s, %s, %s, %s)", (str(workflow_id), name, now, now))
+        " VALUES ('step', 'workflow', %s, %s, %s, %s)", (str(source), name, now, now))
 
 
 async def last(conn) -> dict | None:

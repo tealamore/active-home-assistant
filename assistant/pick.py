@@ -7,7 +7,9 @@ picked itself, only its subtasks that have an estimate; a repeated one like
 with its chunks' weights added, and is offered as one 30-minute chunk.
 
 Chores that run by themselves, like laundry, come before all that: starting one
-takes a few minutes, and it keeps going while you do something else.
+takes a few minutes, and it keeps going while you do something else. One isn't
+offered while its machine is running, and a later step, like switching the
+laundry, only once the load has got that far.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ class Unit:
     subtask: str | None = None   # the subtask as written, if it is one
     block_minutes: int | None = None   # set for one chunk of a trackable task
     self_running: bool = False
+    later_step: bool = False     # it comes after starting a machine: "Switch laundry"
 
     @property
     def subject_key(self) -> str:
@@ -64,32 +67,46 @@ def _nests_others(task: dict, others: list[dict]) -> bool:
     return filed and sum(base_name(t["name"]) == name for t in others) == 1
 
 
-class SelfRunning:
-    """Which chores run by themselves, and which of those are running now."""
+class Machines:
+    """Chores that run by themselves, what comes after starting one, and what's running now."""
 
-    def __init__(self, rows: list[dict], open_workflows: set[str], running: set[str]):
-        self.rows, self.open_workflows, self.running = rows, open_workflows, running
+    def __init__(self, chores: list[dict], steps: list[dict], states: dict[str, str]):
+        self.chores, self.steps = chores, steps
+        self.states = states   # of the ones that are running: a workflow's state, or 'running'
 
     @classmethod
-    async def load(cls, conn, now: datetime) -> SelfRunning:
-        cur = await conn.execute("SELECT * FROM self_running")
-        rows = await cur.fetchall()
-        cur = await conn.execute("SELECT kind FROM workflows WHERE closed_at IS NULL")
-        workflows = {r["kind"] for r in await cur.fetchall()}
-        cur = await conn.execute("SELECT name FROM running_chores WHERE until > %s", (now,))
-        return cls(rows, workflows, {r["name"] for r in await cur.fetchall()})
+    async def load(cls, conn, now: datetime) -> Machines:
+        # In this order, "Wash dishes" is about the dishwasher and not the washer.
+        cur = await conn.execute("SELECT * FROM self_running ORDER BY machine, name")
+        chores = await cur.fetchall()
+        cur = await conn.execute("SELECT * FROM machine_steps")
+        steps = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT machine, 'running' AS state FROM running_machines WHERE until > %s"
+            " UNION ALL SELECT kind, state FROM workflows WHERE closed_at IS NULL", (now,))
+        return cls(chores, steps, {r["machine"]: r["state"] for r in await cur.fetchall()})
 
-    def _matches(self, unit: Unit) -> list[dict]:
-        names = {base_name(unit.task["name"]), subtask_name(unit.subtask or "")}
-        words = {w for name in names for w in re.findall(r"\w+", name)}
-        return [r for r in self.rows if r["name"] in (names if r["whole"] else words)]
+    def of(self, unit: Unit) -> str | None:
+        """The machine this runs on: `Do the dishes (30)` -> `dishwasher`. A subtask's own name comes first."""
+        for name in (subtask_name(unit.subtask or ""), base_name(unit.task["name"])):
+            words = re.findall(r"\w+", name)
+            for r in self.chores:
+                if r["name"] == name if r["whole"] else r["name"] in words:
+                    return r["machine"]
+        return None
 
-    def has(self, unit: Unit) -> bool:
-        return bool(self._matches(unit))
-
-    def is_running(self, unit: Unit) -> bool:
-        return (base_name(unit.task["name"]) in self.running or subtask_name(unit.subtask or "") in self.running
-                or any(r["workflow"] in self.open_workflows for r in self._matches(unit)))
+    def place(self, unit: Unit) -> bool:
+        """Whether this can be done now. Marks it if it runs by itself once started."""
+        machine = self.of(unit)
+        if machine is None:
+            return True
+        state = self.states.get(machine, "idle")
+        # "Switch laundry", or just "switch" under Laundry.
+        words = set(re.findall(r"\w+", subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])))
+        steps = [r for r in self.steps if r["machine"] == machine and r["word"] in words]
+        unit.later_step = bool(steps)
+        unit.self_running = any(r["starts"] for r in steps) if steps else True
+        return state in {r["state"] for r in steps} if steps else state == "idle"
 
 
 async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> set[str]:
@@ -118,7 +135,7 @@ async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded = await _excluded_subjects(conn, now, day_start)
-    self_running = await SelfRunning.load(conn, now)
+    machines = await Machines.load(conn, now)
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on BETWEEN %s AND %s",
         (day, day + timedelta(days=AHEAD_DAYS)))
@@ -128,10 +145,7 @@ async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
         return f"{t['source']}:{t['external_id']}:{t['due_on']}" not in excluded
 
     def pickable(t) -> list[Unit]:
-        found = [u for u in units(t, day) if not self_running.is_running(u)]
-        for u in found:
-            u.self_running = self_running.has(u)
-        return found
+        return [u for u in units(t, day) if machines.place(u)]
 
     due = [t for t in rows if t["due_on"] == day]
     today = [u for t in due if ok(t) and (open_subtasks(t["subtasks"]) or not _nests_others(t, due)) for u in pickable(t)]

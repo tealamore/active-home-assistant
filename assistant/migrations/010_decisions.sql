@@ -1,16 +1,33 @@
 -- Chores that run by themselves once started, so they come before ones that need you.
 CREATE TABLE self_running (
-    name      text PRIMARY KEY,           -- lower case, without an estimate
-    whole     boolean NOT NULL,           -- true: this exact name (one you marked). false: any name with this word in it
-    workflow  text                        -- the workflow that is open while it runs, if there is one
+    name     text PRIMARY KEY,        -- lower case, without an estimate
+    whole    boolean NOT NULL,        -- true: this exact name (one you marked). false: any name with this word in it
+    machine  text NOT NULL            -- what it runs on. If a workflow has this name, that follows it.
 );
-INSERT INTO self_running (name, whole, workflow) VALUES
+INSERT INTO self_running VALUES
     ('laundry', false, 'laundry'), ('wash', false, 'laundry'),
-    ('dishes', false, NULL), ('dishwasher', false, NULL);
+    ('dishes', false, 'dishwasher'), ('dishwasher', false, 'dishwasher');
 
--- One you started that has no workflow of its own: not suggested again until it's done.
-CREATE TABLE running_chores (
-    name        text PRIMARY KEY,
+-- Chores that come after starting it: "Switch laundry" makes sense only once the washer is done.
+-- One is offered only while its machine is in one of these states: a workflow's, or 'idle'.
+CREATE TABLE machine_steps (
+    machine  text NOT NULL,
+    word     text NOT NULL,
+    state    text NOT NULL,
+    starts   boolean NOT NULL,        -- it sets something else going, like the dryer
+    PRIMARY KEY (machine, word, state)
+);
+INSERT INTO machine_steps
+SELECT 'laundry', word, 'wash_done', true FROM unnest(ARRAY['switch', 'move', 'transfer', 'dryer', 'dry']) word
+UNION ALL SELECT 'laundry', 'hang', 'wash_done', false
+UNION ALL SELECT 'laundry', 'sort', 'idle', false
+UNION ALL SELECT 'laundry', word, state, false FROM unnest(ARRAY['fold', 'away', 'iron']) word,
+                                             unnest(ARRAY['dry_done', 'put_away', 'put_away_due']) state
+UNION ALL SELECT 'dishwasher', word, 'idle', false FROM unnest(ARRAY['unload', 'empty', 'away', 'dry']) word;
+
+-- A machine without a workflow that you said is running, and until when we take that to be so.
+CREATE TABLE running_machines (
+    machine     text PRIMARY KEY,
     started_at  timestamptz NOT NULL,
     until       timestamptz NOT NULL
 );

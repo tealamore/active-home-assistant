@@ -11,6 +11,7 @@ from .timeutil import parse_clock
 # Every number that can be changed without touching code: a row in the settings table with
 # the same key replaces the default here.
 NUMBERS = {
+    "running_minutes": 120,              # how long a machine you started is left alone, like the dishwasher
     "explore_percent": 10,               # how often the rules do something else on purpose
 }
 

@@ -3,6 +3,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from assistant import pick
 from tests.helpers import add_task, sub
 
@@ -22,14 +24,14 @@ async def test_pickable_rules_match_plugin(conn):
     await add_task(conn, "Pinned (5)", projects=["static day"])
     await add_task(conn, "No estimate")
     await add_task(conn, "Blocked (5)", blocked=True)
-    await add_task(conn, "Laundry (60)", subtasks=[sub("switch (5)", 5), sub("fold (10)", 10, blocked=True),
+    await add_task(conn, "Tidying (60)", subtasks=[sub("switch (5)", 5), sub("fold (10)", 10, blocked=True),
                                                    sub("wash (5)", 5, done=True)])
     await add_task(conn, "Research (t 100)")
     await add_task(conn, "Clean (15)", pick_options=["kitchen"])
     units, ahead = await pick.candidates(conn, NOW, CHI)
     assert not ahead
     assert labels(units) == sorted([
-        "Quick (5)", "Long (60)", "Laundry (60) › switch (5)", "Research (t 100): one 30-minute chunk",
+        "Quick (5)", "Long (60)", "Tidying (60) › switch (5)", "Research (t 100): one 30-minute chunk",
         "Clean (15) → kitchen",
     ])
     w = {u.label: u.weight for u in units}
@@ -39,13 +41,13 @@ async def test_pickable_rules_match_plugin(conn):
 
 async def test_open_subtasks_replace_their_task(conn):
     """The plugin's own examples (its tests/pick.test.ts), so both pick from the same list."""
-    await add_task(conn, "Laundry (60)", subtasks=[sub("put away (10)", 10), sub("switch (5)", 5), sub("find socks")])
+    await add_task(conn, "Tidying (60)", subtasks=[sub("put away (10)", 10), sub("switch (5)", 5), sub("find socks")])
     await add_task(conn, "Garage (60)", subtasks=[sub("find boxes")])              # nothing in it can be picked
     await add_task(conn, "Packed (20)", subtasks=[sub("tape (5)", 5, done=True)])  # all ticked: the task itself
     await add_task(conn, "Research (120)", subtasks=[sub("study (30x2)", 30, repeats=2), sub("read (30)", 30)])
     units, _ = await pick.candidates(conn, NOW, CHI)
     assert {u.label: (u.weight, u.minutes) for u in units} == {
-        "Laundry (60) › put away (10)": (6, 10), "Laundry (60) › switch (5)": (12, 5),
+        "Tidying (60) › put away (10)": (6, 10), "Tidying (60) › switch (5)": (12, 5),
         "Packed (20)": (3, 20),
         "Research (120) › study (30x2)": (4, 30),   # twice the chance of read (30), as it's there twice
         "Research (120) › read (30)": (2, 30),
@@ -128,7 +130,7 @@ async def test_a_running_chore_makes_way_for_something_that_needs_you(conn):
     await add_task(conn, "Dishwasher (5)")
     await add_task(conn, "Gym (60)")
     await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
-    await conn.execute("INSERT INTO running_chores VALUES ('dishwasher', %s, %s)", (NOW, NOW + timedelta(hours=1)))
+    await conn.execute("INSERT INTO running_machines VALUES ('dishwasher', %s, %s)", (NOW, NOW + timedelta(hours=1)))
     units, _ = await pick.candidates(conn, NOW, CHI)
     assert labels(units) == ["Gym (60)"]
     await conn.execute("UPDATE workflows SET closed_at = now()")
@@ -136,8 +138,58 @@ async def test_a_running_chore_makes_way_for_something_that_needs_you(conn):
     assert labels(units) == ["Dishwasher (5)", "Gym (60)", "Laundry (60)"]
 
 
+STEPS = ["Laundry (60)", "Switch laundry (5)", "Hang the laundry (10)", "Fold laundry (20)", "Put away laundry (10)"]
+
+
+@pytest.mark.parametrize("state,offered", [
+    (None, {"Laundry (60)"}),   # no load started: nothing to switch or fold
+    ("washing", set()), ("drying", set()),
+    ("wash_done", {"Switch laundry (5)", "Hang the laundry (10)"}),
+    ("dry_done", {"Fold laundry (20)", "Put away laundry (10)"}),
+    ("put_away_due", {"Fold laundry (20)", "Put away laundry (10)"}),
+])
+async def test_a_laundry_step_waits_for_its_load(conn, state, offered):
+    for name in STEPS:
+        await add_task(conn, name)
+    await add_task(conn, "Gym (60)")
+    await add_task(conn, "Clothes (40)", subtasks=[sub("laundry: switch (5)", 5), sub("laundry: fold (15)", 15)])
+    if state:
+        await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', %s)", (state,))
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    clothes = {"wash_done": {"Clothes (40) › laundry: switch (5)"}, "dry_done": {"Clothes (40) › laundry: fold (15)"},
+               "put_away_due": {"Clothes (40) › laundry: fold (15)"}}.get(state, set())
+    assert set(labels(units)) == offered | clothes | {"Gym (60)"}
+    # Starting a machine comes first. Folding is a chore like any other.
+    first = {u.label for u in pick.first_choice(units) if u.self_running}
+    assert first == ({"Laundry (60)"} if state is None else
+                     {"Switch laundry (5)", "Clothes (40) › laundry: switch (5)"} if state == "wash_done" else set())
+
+
+async def test_subtasks_of_one_laundry_task(conn):
+    await add_task(conn, "Laundry (35)", subtasks=[sub("wash (10)", 10), sub("switch (5)", 5), sub("fold (20)", 20)])
+    async def offered():
+        return [u.name for u in (await pick.candidates(conn, NOW, CHI))[0]]
+    assert await offered() == ["wash"]
+    await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'wash_done')")
+    assert await offered() == ["switch"]
+    await conn.execute("UPDATE workflows SET state = 'dry_done'")
+    assert await offered() == ["fold"]
+
+
+async def test_the_dishwasher(conn):
+    for name in ("Wash dishes (15)", "Load the dishwasher (5)", "Unload dishwasher (5)", "Gym (60)"):
+        await add_task(conn, name)
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert {u.label for u in units if u.self_running} == {"Wash dishes (15)", "Load the dishwasher (5)"} and len(units) == 4
+    # A load of laundry has nothing to do with the dishes.
+    await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
+    assert len((await pick.candidates(conn, NOW, CHI))[0]) == 4
+    await conn.execute("INSERT INTO running_machines VALUES ('dishwasher', %s, %s)", (NOW, NOW + timedelta(hours=2)))
+    assert labels((await pick.candidates(conn, NOW, CHI))[0]) == ["Gym (60)"]
+
+
 async def test_a_chore_you_marked_counts_by_its_exact_name(conn):
-    await conn.execute("INSERT INTO self_running VALUES ('charge the vacuum', true, NULL)")
+    await conn.execute("INSERT INTO self_running VALUES ('charge the vacuum', true, 'vacuum')")
     await add_task(conn, "Charge the  Vacuum (5)")
     await add_task(conn, "Charge the vacuum bag supplier (5)")
     await add_task(conn, "House (60)", subtasks=[sub("charge the vacuum (10)", 10), sub("mop (10)", 10)])
