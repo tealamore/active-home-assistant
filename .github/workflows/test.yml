@@ -40,11 +40,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      # Coverage is measured on the app package (assistant/). Until that exists
+      # Coverage is measured on the assistant and its updater. Until that exists
       # there is nothing to measure and coverage counts as 0%.
       - name: Tests with coverage
         run: |
-          coverage run --branch --source=assistant -m pytest -q
+          coverage run --branch --source=assistant,updater -m pytest -q
           if coverage json -q -o "$RUNNER_TEMP/head.json"; then coverage report; else echo "No app code measured yet: 0%."; fi
       # Gate: a PR may not lower coverage compared with its base branch.
       # The checked-out code is GitHub's merge of the PR into the base, so the
@@ -56,7 +56,7 @@ jobs:
         run: |
           git worktree add -q "$RUNNER_TEMP/base" HEAD^1
           (cd "$RUNNER_TEMP/base" \
-            && coverage run --branch --source=assistant -m pytest -q -p no:cacheprovider \
+            && coverage run --branch --source=assistant,updater -m pytest -q -p no:cacheprovider \
             && coverage json -q -o "$RUNNER_TEMP/base.json") \
             || echo "Base branch has no measured code or no passing tests; treating its coverage as 0%."
           python scripts/coverage_gate.py "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json"
