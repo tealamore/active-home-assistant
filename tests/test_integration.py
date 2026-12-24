@@ -458,3 +458,25 @@ async def test_shadow_mode_logs_and_learns_from_a_suggestion(world):
         assert (await cur.fetchone())["n_updates"] == 1
     assert len(world.telegram.sent) == sent
     assert not any("Unexpected error" in t for t in world.replies())   # nothing went to the error reporter
+
+
+# The record of what gets crossed off, as /status shows it.
+
+async def test_a_pomodoro_finished_in_obsidian_shows_as_crossed_off(world):
+    world.asana.add("81", "Research (120)", "Subtasks:\n- [ ] study (30x2)", due_on="2026-12-12")
+    await world.sync()
+    await world.say("/status")
+    assert "Last crossed off: nothing yet" in world.replies()[-1]
+
+    finished = world.clock.advance(minutes=5)   # the plugin rewrites the description when you finish one
+    world.asana.tasks["81"].update(notes="Subtasks:\n- [ ] study (30)", modified_at=finished.isoformat())
+    world.clock.advance(minutes=5)
+    await world.sync()
+    await world.restart()
+    world.clock.advance(minutes=20)
+    await world.say("/status")
+    assert "Last crossed off: study (30x2), 25m ago" in world.replies()[-1]
+
+    await world.say("/laundry")
+    await world.say("/status")
+    assert "Last crossed off: laundry: started, 0m ago" in world.replies()[-1]

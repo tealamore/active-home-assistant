@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
-from . import scheduler
+from . import crossed, scheduler
 from .asana.client import AsanaError
 
 log = logging.getLogger(__name__)
@@ -18,6 +18,7 @@ KIND = "asana_complete"
 
 
 async def _mark_done(conn, task_id: int, now: datetime) -> None:
+    await crossed.record_task(conn, task_id, now)
     await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (now, task_id))
 
 

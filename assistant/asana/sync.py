@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 import psycopg
 from psycopg.types.json import Jsonb
 
+from .. import crossed
 from . import parse
 from .client import AsanaClient
 
 # The whole batch goes to Postgres as one JSON parameter and is written with
-# set-based statements, so a sync is a fixed 9 statements whatever the task count.
+# set-based statements, so a sync is a fixed 12 statements whatever the task count.
 # `EXCLUDED` is Postgres's name for the row that hit the conflict, i.e. the new values.
 UPSERT_TASKS = """
 WITH incoming AS (
@@ -50,10 +51,11 @@ ON CONFLICT (source, external_id) DO UPDATE SET name = EXCLUDED.name
 REPLACE_CHILDREN = [
     "DELETE FROM subtasks s USING tasks t WHERE t.id = s.task_id AND t.source = 'asana'",
     """
-    INSERT INTO subtasks (task_id, position, text, minutes, done, blocked)
-    SELECT t.id, x.position, x.text, x.minutes, x.done, x.blocked
+    INSERT INTO subtasks (task_id, position, text, minutes, done, blocked, repeats)
+    SELECT t.id, x.position, x.text, x.minutes, x.done, x.blocked, x.repeats
     FROM jsonb_to_recordset(%(subtasks)s)
-         AS x(task_gid text, position int, text text, minutes int, done boolean, blocked boolean)
+         AS x(task_gid text, position int, text text, minutes int, done boolean, blocked boolean,
+              repeats int)
     JOIN tasks t ON t.source = 'asana' AND t.external_id = x.task_gid
     """,
     "DELETE FROM task_pick_options o USING tasks t WHERE t.id = o.task_id AND t.source = 'asana'",
@@ -108,6 +110,7 @@ def to_row(task: dict, now: datetime) -> dict:
         "due_on": task.get("due_on"),
         "due_at": task.get("due_at"),
         "completed_at": completed_at if task.get("completed") else None,
+        "modified_at": task.get("modified_at"),
         "url": task.get("permalink_url"),
         "minutes": est.minutes,
         "trackable": est.trackable,
@@ -130,10 +133,11 @@ async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime
     subtasks = [{"task_gid": r["gid"], "position": i, **s} for r in rows for i, s in enumerate(r["subtasks"])]
     options = [{"task_gid": r["gid"], "position": i, "option": o}
                for r in rows for i, o in enumerate(r["pick_options"])]
-    children = ("projects", "subtasks", "pick_options")
+    not_columns = ("projects", "subtasks", "pick_options", "modified_at")
     async with conn.transaction():
+        await crossed.notice(conn, rows, now)  # first: it compares with the copy about to be replaced
         await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
-        await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in children}
+        await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in not_columns}
                                                           for r in rows]), "now": now})
         await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
         await conn.execute(REPLACE_LINKS[0])

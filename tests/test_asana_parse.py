@@ -16,6 +16,26 @@ def test_estimate(name, minutes, trackable):
     assert parse.parse_estimate(name) == parse.Estimate(minutes, trackable)
 
 
+@pytest.mark.parametrize("text,minutes,repeats,name", [
+    ("study (30x2)", 30, 2, "study"),
+    ("Study ( 30 X 2 )", 30, 2, "study"),
+    ("study (30)", 30, 1, "study"),
+    ("study (30x1)", 30, 1, "study"),
+    ("study (30x0)", 30, 1, "study"),      # the plugin counts it once too
+    ("study (0x3)", None, 3, "study"),
+    ("study", None, 1, "study"),
+    ("write 3x5 cards (10)", 10, 1, "write 3x5 cards"),   # only in parentheses
+    ("study (30x99999)", None, 1, "study (30x99999)"),    # absurd counts aren't a repeat
+])
+def test_subtask_estimate(text, minutes, repeats, name):
+    assert parse.parse_subtask_estimate(text) == (minutes, repeats)
+    assert parse.subtask_name(text) == name
+
+
+def test_only_subtasks_repeat():
+    assert parse.parse_estimate("Study (30x2)") == parse.Estimate(None)   # as in the plugin
+
+
 def test_weights_match_plugin_examples():
     assert parse.weight(20) == 3
     assert parse.weight(5) == 12
@@ -54,10 +74,10 @@ def test_full_description():
     d = parse.parse_description(FULL)
     assert d.category == "home"
     assert [s.as_dict() for s in d.subtasks] == [
-        {"text": "switch (5)", "minutes": 5, "done": False, "blocked": False},
-        {"text": "wash (10)", "minutes": 10, "done": True, "blocked": False},
-        {"text": "fold (15)", "minutes": 15, "done": False, "blocked": True},
-        {"text": "no estimate", "minutes": None, "done": False, "blocked": False},
+        {"text": "switch (5)", "minutes": 5, "done": False, "blocked": False, "repeats": 1},
+        {"text": "wash (10)", "minutes": 10, "done": True, "blocked": False, "repeats": 1},
+        {"text": "fold (15)", "minutes": 15, "done": False, "blocked": True, "repeats": 1},
+        {"text": "no estimate", "minutes": None, "done": False, "blocked": False, "repeats": 1},
     ]
     assert d.pick_options == ["kitchen", "office", "garage"]
     assert d.early_ok is False

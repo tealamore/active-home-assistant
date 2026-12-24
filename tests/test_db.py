@@ -67,8 +67,8 @@ async def test_subtasks_and_pick_options_have_their_own_tables(conn):
     cur = await conn.execute("SELECT subtasks, pick_options FROM task_list WHERE id = %s", (tid,))
     row = await cur.fetchone()
     assert row["subtasks"] == [
-        {"text": "switch (5)", "minutes": 5, "done": True, "blocked": False},
-        {"text": "fold (10)", "minutes": 10, "done": False, "blocked": True},
+        {"text": "switch (5)", "minutes": 5, "done": True, "blocked": False, "repeats": 1},
+        {"text": "fold (10)", "minutes": 10, "done": False, "blocked": True, "repeats": 1},
     ]
     assert row["pick_options"] == ["kitchen", "office"]
     await conn.execute("DELETE FROM tasks WHERE id = %s", (tid,))

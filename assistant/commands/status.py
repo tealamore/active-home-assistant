@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .. import scheduler, settings, weather
+from .. import crossed, scheduler, settings, weather
 from ..bandit import shadow
 from ..bot import command, now_utc, reply
 from ..timeutil import fmt_duration, is_quiet
@@ -22,6 +22,7 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
         f"Quiet hours: {start:%H:%M}–{end:%H:%M}" + (" (quiet now)" if is_quiet(now, start, end, tz) else ""),
         f"Nudges today: {sent} (cap {cap})",
     ]
+    lines.append(await _crossed_line(conn, now, tz))
     lines += workflow_lines
     upcoming = await scheduler.pending(conn, limit=5)
     if upcoming:
@@ -41,6 +42,13 @@ async def status(conn, now: datetime, tz, last_sync: datetime | None, sync_failu
     lines.append(await _weather_line(conn, now) if weather_on else "Weather: off (no location set)")
     lines.append(await _engine_line(conn))
     return "\n".join(lines)
+
+
+async def _crossed_line(conn, now: datetime, tz) -> str:
+    last = await crossed.last(conn)
+    if last is None:
+        return "Last crossed off: nothing yet"
+    return f"Last crossed off: {last['name'][:100]}, {fmt_duration(now - last['crossed_at'])} ago"
 
 
 async def _engine_line(conn) -> str:

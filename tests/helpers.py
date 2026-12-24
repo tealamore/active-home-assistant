@@ -28,12 +28,12 @@ async def add_task(conn, name, due="2026-12-12", gid=None, **kw):
             " ON CONFLICT (source, external_id) DO UPDATE SET name = EXCLUDED.name RETURNING id", (p.lower(), p))
         await conn.execute("INSERT INTO task_projects VALUES (%s, %s)", (tid, (await cur.fetchone())["id"]))
     for i, sub_ in enumerate(subtasks):
-        await conn.execute("INSERT INTO subtasks VALUES (%s, %s, %s, %s, %s, %s)",
-                           (tid, i, sub_["text"], sub_["minutes"], sub_["done"], sub_["blocked"]))
+        await conn.execute("INSERT INTO subtasks VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                           (tid, i, sub_["text"], sub_["minutes"], sub_["done"], sub_["blocked"], sub_["repeats"]))
     for i, option in enumerate(pick_options):
         await conn.execute("INSERT INTO task_pick_options VALUES (%s, %s, %s)", (tid, i, option))
     return tid
 
 
-def sub(text, minutes=None, done=False, blocked=False):
-    return {"text": text, "minutes": minutes, "done": done, "blocked": blocked}
+def sub(text, minutes=None, done=False, blocked=False, repeats=1):
+    return {"text": text, "minutes": minutes, "done": done, "blocked": blocked, "repeats": repeats}
