@@ -180,6 +180,12 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
         return Saved("completed", undo_until)
 
 
+async def is_waiting(conn, gid: str) -> bool:
+    """Whether completing this whole task is still to be sent to Asana."""
+    cur = await conn.execute("SELECT 1 FROM completions WHERE task_gid = %s AND state = 'waiting' AND subtask IS NULL", (gid,))
+    return await cur.fetchone() is not None
+
+
 async def _tick(conn, task: dict, subtask: str) -> dict | None:
     """Finish an open subtask once in our copy. Returns it as it was, or None if it isn't open."""
     cur = await conn.execute(

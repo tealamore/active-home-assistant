@@ -159,6 +159,30 @@ async def _write(conn: psycopg.AsyncConnection, rows: list[dict], now: datetime)
     await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
 
 
+async def store_notes(conn: psycopg.AsyncConnection, gid: str, notes: str, now: datetime) -> None:
+    """A description that was just saved in Asana through us: keep our copy the same, and record
+    what it crossed off, as the next sync would have."""
+    async with conn.transaction():
+        before = await crossed.last_copy(conn, gid)
+        if gid not in before:
+            return   # not a task we copy
+        (task,) = completion.apply_unsent([{"gid": gid, "notes": notes}], await completion.unsent(conn, now))
+        row = to_row(task, now)
+        await crossed.record_subtasks(conn, gid, *crossed.subtask_changes(before[gid]["subtasks"], row["subtasks"]), now)
+        cur = await conn.execute(
+            "UPDATE tasks SET category = %(category)s, blocked = %(blocked)s, early_ok = %(early_ok)s,"
+            " gap_days = %(gap_days)s, guessed_category = CASE WHEN %(category)s::text IS NULL THEN guessed_category END"
+            " WHERE source = 'asana' AND external_id = %(gid)s RETURNING id",
+            {k: row[k] for k in ("gid", "category", "blocked", "early_ok", "gap_days")})
+        task_id = (await cur.fetchone())["id"]
+        await conn.execute("DELETE FROM subtasks WHERE task_id = %s", (task_id,))
+        await conn.execute("DELETE FROM task_pick_options WHERE task_id = %s", (task_id,))
+        await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(
+            [{"task_gid": gid, "position": i, **s} for i, s in enumerate(row["subtasks"])])})
+        await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(
+            [{"task_gid": gid, "position": i, "option": o} for i, o in enumerate(row["pick_options"])])})
+
+
 class SyncMonitor:
     """One warning after 3 failures in a row, and one message when it recovers."""
 

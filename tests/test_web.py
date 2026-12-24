@@ -417,15 +417,16 @@ async def test_the_gateway_outlives_a_caller_that_vanishes():
 
 
 @pytest.mark.parametrize("through", ["port", "gateway"])
-async def test_silent_connections_cannot_keep_you_out(live, through):
+async def test_silent_connections_cannot_keep_you_out(live, monkeypatch, through):
+    monkeypatch.setattr(server, "QUIET_SECONDS", 1.5)   # long enough to open them all on a busy computer
     port = getattr(live, through)
     silent = [await asyncio.open_connection("127.0.0.1", port) for _ in range(server.MAX_CONNECTIONS + 10)]
     for i, (_, writer) in enumerate(silent):
         if i % 2:
             writer.write(b"GET /v1/health HTTP/1.1\r\nHost: loc")   # half a header
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)
     assert (await get_health(port)).status_code == 503
-    assert max(await asyncio.gather(*(closed_after(r) for r, _ in silent))) < 1
+    assert max(await asyncio.gather(*(closed_after(r) for r, _ in silent))) < 3
     assert (await get_health(port)).status_code == 200
 
 

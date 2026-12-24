@@ -6,6 +6,7 @@ lock, the scheduler, rules, sync and Postgres.
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 from urllib.parse import parse_qs
@@ -106,6 +107,8 @@ class StubAsana:
         self.tasks: dict[str, dict] = {}
         self.completed: list[str] = []
         self.writes: list[tuple[str, dict]] = []   # every PUT, in order
+        self.workspaces = [{"gid": "1", "name": "Home"}]
+        self.delay = 0.0         # seconds before each answer
         self.status = 200        # set to 503 or 429 to simulate an outage
         self.lost_answers: set[int] = set()   # which writes (0 for the first) are saved without us hearing so
         self.requests: list[httpx.Request] = []
@@ -118,13 +121,24 @@ class StubAsana:
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
 
-    def _handle(self, request: httpx.Request) -> httpx.Response:
+    def _page(self, params) -> dict:
+        """completed_since=now leaves completed tasks out, as Asana does. Offsets are positions here."""
+        found = [t for t in self.tasks.values() if params.get("completed_since") != "now" or not t["completed"]]
+        start, limit = int(params.get("offset", 0)), int(params.get("limit", 100))
+        after = {"offset": str(start + limit)} if start + limit < len(found) else None
+        return {"data": found[start:start + limit], "next_page": after}
+
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.status != 200:
             return httpx.Response(self.status, json={"errors": [{"message": "stub outage"}]})
         path = request.url.path
+        if request.method == "GET" and path.endswith("/users/me"):
+            return httpx.Response(200, json={"data": {"gid": "7", "workspaces": self.workspaces}})
         if request.method == "GET" and path.endswith("/tasks"):
-            return httpx.Response(200, json={"data": list(self.tasks.values()), "next_page": None})
+            return httpx.Response(200, json=self._page(request.url.params))
         if "/tasks/" in path and path.rsplit("/", 1)[-1] not in self.tasks:
             return httpx.Response(404, json={"errors": [{"message": "Not Found"}]})
         if request.method == "GET" and "/tasks/" in path:
