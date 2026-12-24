@@ -107,7 +107,7 @@ class StubAsana:
         self.requests: list[httpx.Request] = []
 
     def add(self, gid: str, name: str, notes: str = "", **fields) -> None:
-        self.tasks[gid] = {"gid": gid, "name": name, "notes": notes, "completed": False, "completed_at": None,
+        self.tasks[gid] = {"gid": gid, "name": name, "notes": notes, "completed": False, "completed_at": None, "modified_at": None,
                            "due_on": None, "due_at": None, "memberships": [],
                            "permalink_url": f"https://app.asana.com/0/0/{gid}", **fields}
 

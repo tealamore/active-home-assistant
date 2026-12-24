@@ -30,7 +30,7 @@ Timers · Status**) and in the command menu next to the text box.
 | `/timer 20m water the plants`, `/timers` | Persistent timers |
 | `/rest 2h`, `/rest tonight`, `/back` | Only urgent deadlines get through while resting |
 | `/quiet 23:00-08:00` | Quiet hours: no nudges, but your own timers still go off |
-| `/status` | Rest, quiet hours, nudges today, what's next, last Asana sync, weather, nudge engine |
+| `/status` | Rest, quiet hours, nudges today, what you last crossed off, what's next, last Asana sync, weather, nudge engine |
 | `/nudges rules`, `/nudges shadow`, `/nudges learned` | How suggestions are picked: fixed rules, rules while the models learn (default), or the learned models ([docs/bandit.md](docs/bandit.md)) |
 | `/sync` | Sync Asana now (it also syncs every 10 minutes) |
 
@@ -38,7 +38,7 @@ Nudge buttons: **Done** only records it here and never changes Asana.
 **Snooze 1h** brings it back in an hour, **Dismiss** stops it for that due date.
 
 The bot reads Asana task names and descriptions the same way as the Obsidian
-plugin (`(20)`, `(t 120)`, `Category:`, `Subtasks:`, `(blocked)`,
+plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
 `Pick one:`, the Static Day project), plus two markers for getting ahead:
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
 if a same-named task was done in the last 3 days). Its only write to Asana is
@@ -51,9 +51,19 @@ truth. If Asana can't be reached it shows the last sync and says so. Setting
 created, nothing calls Asana, and `/today` shows local tasks without Complete
 buttons.
 
+A task with open subtasks is never suggested itself, only its subtasks that
+have an estimate, as in the plugin. `study (30x2)` is a 30-minute subtask to
+do twice, so it also comes up twice as often.
+
 A task with no `Category:` gets the category last seen on a task with the same
 name (ignoring case and the estimate) and is marked "(category guessed)" in
 `/today`. The guess is only used for grouping here and is never written to Asana.
+
+Everything you cross off is recorded in the `crossed_off` table: completed
+tasks, ticked subtasks, each pomodoro taken off a repeated subtask
+(`study (30x2)` becoming `study (30)`), and laundry steps. What you cross off
+in Asana or Obsidian is noticed by comparing each sync with the one before it.
+Nothing uses the record yet except `/status`.
 
 With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), the bot
 fetches an hourly rain forecast from Open-Meteo once an hour, for the learned

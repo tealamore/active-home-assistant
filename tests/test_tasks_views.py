@@ -94,7 +94,8 @@ async def test_status(conn):
     await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES ('r4', 'x', %s)", (NOW,))
     text = await status.status(conn, NOW, CHI, NOW - timedelta(minutes=3), 0, ["Laundry: Washing."])
     assert text.splitlines() == [
-        "Rest: off", "Quiet hours: 22:30–08:30", "Nudges today: 1 (cap 6)", "Laundry: Washing.",
+        "Rest: off", "Quiet hours: 22:30–08:30", "Nudges today: 1 (cap 6)",
+        "Last crossed off: nothing yet", "Laundry: Washing.",
         "Next up:", "  - Sat 12:05  tea", "Last Asana sync: 3m ago", "Weather: off (no location set)",
         "Nudge engine: rules, learning in the background, 0 outcomes learned",
     ]
