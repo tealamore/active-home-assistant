@@ -217,6 +217,24 @@ async def test_the_phone_is_gone_and_nothing_is_lost(world):
     await world.tap_label("Moved to dryer")
 
 
+async def test_google_refuses_the_pushes_and_nothing_is_lost(world):
+    await start(world)
+    world.firebase.status = 403
+    await world.tick(minutes=2)
+    (told,) = world.replies()
+    assert told.startswith("Google refuses to wake your phone") and told.endswith("\nWasher's done.")
+    await world.tick(minutes=30)   # the next one comes with its buttons, and nowhere else
+    assert world.replies()[1:] == ["Reminder: Washer's done."] and world.sent == []
+    await world.tap_label("Moved to dryer")
+    world.firebase.status = 200
+    await world.tick(minutes=2)   # still within the hour
+    assert world.replies()[-1] == "Dryer's done."
+    await world.tick(minutes=61)
+    assert world.sent == []
+    await world.tick(minutes=31)   # and then in the app again
+    assert len(world.sent) == 1 and texts(await listed(world)) == ["Reminder: Dryer's done."]
+
+
 async def test_several_reminders_at_once_are_all_pushed(world):
     await start(world)
     await world.rules()   # the report is due in under 3 hours
@@ -256,6 +274,31 @@ async def test_completing_it_with_undo(world):
     await world.phone.answer(q, "completed", status="accepted")   # late, and it still counts
     await world.tick(seconds=31)
     assert world.asana.writes == [("1", {"completed": True})]
+
+
+async def test_undoing_it_brings_the_next_reminder(world):
+    q, id = await deadline(world), str(uuid4())
+    await world.phone.answer(q, "completed", answer_id=id)
+    assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
+    await world.tick(minutes=91)   # an hour before
+    await world.rules()
+    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"]
+
+
+async def test_a_dismissed_one_stays_away_after_another_is_undone(world):
+    world.asana.add("3", "Bills (10)", due_on="2026-12-12", due_at="2026-12-12T20:30:00+00:00")
+    await world.sync()
+    for _ in range(2):   # one at a time
+        await world.rules()
+        await world.tick(minutes=1)
+    report, bills = sorted(await listed(world), key=lambda q: q["tasks"][0]["gid"])
+    id = str(uuid4())
+    await world.phone.answer(bills, "completed", answer_id=id)
+    await world.phone.answer(report, "dismiss")
+    await world.phone.http.delete(f"/v1/completions/{id}")
+    await world.tick(minutes=91)
+    await world.rules()
+    assert texts(await listed(world)) == ["Due at Sat 14:30: Bills"]
 
 
 async def test_snoozing_it_for_an_hour(world):

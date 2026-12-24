@@ -235,6 +235,9 @@ async def undo(conn, id: UUID, now: datetime) -> None:
         elif c["block_minutes"] is None:
             await conn.execute("UPDATE tasks SET completed_at = NULL WHERE source = 'asana' AND external_id = %s",
                                (c["task_gid"],))
+        # If it came from a deadline's reminder, the later ones for that task are wanted again.
+        await conn.execute("UPDATE suggestions s SET response = 'none', responded_at = NULL FROM answers a JOIN questions q"
+                           " ON q.id = a.question_id WHERE a.id = %s AND s.id = q.suggestion_id AND s.response = 'done'", (id,))
 
 
 async def _done_again_since(conn, c: dict) -> bool:

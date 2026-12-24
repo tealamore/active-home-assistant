@@ -11,6 +11,7 @@ import pytest
 
 from assistant import pick, push, settings
 from assistant.config import Config, ConfigError
+from assistant.notify import SendError
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_integration import ENV
@@ -270,15 +271,42 @@ async def test_an_address_that_no_longer_works(world, status):
     assert [p["token"] for p in world.google.pushes] == ["phone-2"]
 
 
-async def test_wrong_firebase_settings_are_reported_once_a_question(world, caplog):
+REFUSED = ("Google refuses to wake your phone, so reminders come here until that's fixed. Check the three Firebase"
+           " settings in .env, then restart the assistant.")
+
+
+@pytest.mark.parametrize("wrong", ["status", "sign_in_status"])
+async def test_wrong_firebase_settings(world, caplog, wrong):
+    """You hear it once, where it does arrive, and it tries again every hour."""
     await connect(world)
     await ask(world)
-    world.google.status = 403
-    with pytest.raises(push.PushError) as e:   # the loop reports it, by its type only
-        await world.tick(seconds=30)
-    assert "secret" not in str(e.value) and "phone-1" not in str(e.value)
-    await world.tick(seconds=30)
+    setattr(world.google, wrong, 403)
+    for minutes in (0.5, 0.5, 60, 60):
+        await world.tick(minutes=minutes)
+    assert world.replies() == [REFUSED] and world.google.pushes == []
     assert "phone-1" not in caplog.text and "secret detail" not in caplog.text
+    setattr(world.google, wrong, 200)
+    await ask(world)
+    await world.tick(minutes=59)
+    assert world.google.pushes == []
+    await world.tick(minutes=2)
+    assert len(world.google.pushes) == 1
+    setattr(world.google, wrong, 403)   # and once more if it breaks again
+    world.google.good = "taken back"
+    await ask(world)
+    await world.tick(minutes=1)
+    assert world.replies() == [REFUSED, REFUSED]
+
+
+async def test_telegram_is_down_too(world):
+    """Then you hear it as soon as Telegram is back."""
+    await connect(world)
+    await ask(world)
+    world.google.status, world.telegram.fail_sends = 403, 1
+    with pytest.raises(SendError):
+        await world.tick(seconds=30)
+    await world.tick(seconds=30)
+    assert world.replies() == [REFUSED]
 
 
 async def test_one_sign_in_lasts_an_hour(world, monkeypatch):
