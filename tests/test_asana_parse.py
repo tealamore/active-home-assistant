@@ -5,6 +5,10 @@ from assistant.asana import parse
 
 @pytest.mark.parametrize("name,minutes,trackable", [
     ("Mow back (20)", 20, False),
+    ("Mow back (0000000000020)", 20, False),
+    ("Mow back (1000000)", 999_999, False),
+    ("Research (t " + "9" * 5000 + ")", 999_999, True),
+    ("Research (t 000)", None, False),
     ("Research (t 120)", 120, True),
     ("Research (T120)", 120, True),
     ("Call dentist", None, False),

@@ -27,14 +27,24 @@ from dataclasses import dataclass, field
 CHUNK = 30
 MAX_MINUTES = 999_999
 MAX_REPEATS = 999
-# Exactly the plugin's (its breakdown.ts), so that both read every name the same way.
+# Each finds one thing in a name or a line of the description. The first three are exactly the
+# plugin's (its breakdown.ts), so that both read every name the same way.
+#
+# "Dishes (15)" -> "15": 15 minutes
 _ESTIMATE = re.compile(r"\(([0-9]+)\)")
+# "Research (t 120)" -> "120": 120 minutes, offered in 30-minute chunks
 _TRACKABLE = re.compile(r"\(t\s*([0-9]+)\)", re.IGNORECASE)
+# "study (30x2)" -> "30" and "2": 30 minutes, to do twice
 _REPEAT = re.compile(r"\(([0-9]+)x([0-9]+)\)", re.IGNORECASE)
+# "Category: home" -> "Category" and "home"
 _KEY_LINE = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?)\s*:\s*(.*?)\s*$")
+# "- [x] wash (10)" -> "x" and "wash (10)", and "- [ ] switch (5)" -> " " and "switch (5)"
 _CHECK = re.compile(r"^\s*[-*] \[( |x|X)\] (.+?)\s*$")
+# "- kitchen" -> "kitchen"
 _BULLET = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
+# "fold (15) (blocked)": finds the " (blocked)" at the end
 _BLOCKED_SUFFIX = re.compile(r"\s*\(blocked\)\s*$", re.IGNORECASE)
+# "3d", "3 d" or "3" -> "3": 3 days
 _GAP = re.compile(r"^(\d{1,3})\s*d?$", re.IGNORECASE)
 
 
@@ -45,40 +55,44 @@ class Estimate:
 
 
 def _number(digits: str, most: int) -> int:
-    """Longer numbers are typos, and wouldn't fit in the database."""
-    return min(int(digits[:9]), most)
+    """`120` -> 120, but never more than `most`: a longer number is a typo, and might not fit in
+    the database. Its length is checked first, since Python won't read one with thousands of digits."""
+    digits = digits.lstrip("0") or "0"
+    return most if len(digits) > len(str(most)) else min(int(digits), most)
 
 
 def parse_estimate(name: str) -> Estimate:
-    """A task's `(t N)`, or else its first `(N)`. Zero counts as no estimate."""
-    m = _TRACKABLE.search(name)
-    if m:
-        return Estimate(_number(m[1], MAX_MINUTES) or None, trackable=int(m[1][:9]) > 0)
-    m = _ESTIMATE.search(name)
-    return Estimate(m and _number(m[1], MAX_MINUTES) or None)
+    """`Research (t 120)` -> 120 minutes and trackable, `Dishes (15)` -> 15 minutes. If a name has
+    both, `(t N)` counts. Zero counts as no estimate."""
+    trackable = _TRACKABLE.search(name)
+    found = trackable or _ESTIMATE.search(name)
+    minutes = _number(found[1], MAX_MINUTES) if found else 0
+    return Estimate(minutes or None, trackable=trackable is not None and minutes > 0)
 
 
 def parse_subtask_estimate(text: str) -> tuple[int | None, int]:
-    """(minutes, repeats) for a subtask: `study (30x2)` -> (30, 2). Only subtasks repeat, and
-    only tasks can be trackable."""
-    m = _REPEAT.search(text)
-    if m:
-        return _number(m[1], MAX_MINUTES) or None, max(_number(m[2], MAX_REPEATS), 1)
-    m = _ESTIMATE.search(text)
-    return m and _number(m[1], MAX_MINUTES) or None, 1
+    """(minutes, repeats) for a subtask: `study (30x2)` -> (30, 2), `wash (10)` -> (10, 1), and
+    `wash` -> (None, 1). Only subtasks repeat, and only tasks can be trackable."""
+    repeated = _REPEAT.search(text)
+    if repeated:
+        return _number(repeated[1], MAX_MINUTES) or None, max(_number(repeated[2], MAX_REPEATS), 1)
+    once = _ESTIMATE.search(text)
+    return (_number(once[1], MAX_MINUTES) or None) if once else None, 1
 
 
 def subtask_name(text: str) -> str:
-    """A subtask's name without its estimate, to recognize it in a later copy."""
+    """`Study (30x2)` -> `study`: a subtask's name without its estimate, to recognize it in a later copy."""
     return _key(_REPEAT.sub("", text, count=1)) if _REPEAT.search(text) else base_name(text)
 
 
 def base_name(name: str) -> str:
-    """The name without its estimate, for matching repeats (Gap:) and top-level categories."""
+    """`Mow back (20)` -> `mow back`: the name without its estimate, for matching repeats (Gap:) and
+    top-level categories."""
     return _key(_ESTIMATE.sub("", _TRACKABLE.sub("", name, count=1), count=1))
 
 
 def _key(name: str) -> str:
+    """`Mow  Back ` -> `mow back`: one space between words, and capitals don't matter."""
     return " ".join(name.split()).casefold()
 
 
