@@ -500,10 +500,12 @@ async def test_a_restart_changes_nothing(world):
     async with world.pool.connection() as c:
         await fresh.settle(c, world.clock.now)
         assert await rows(world, "SELECT id, status, show_at FROM questions ORDER BY id") == before
-        # Off for a day and a half: one question comes back, not a queue of them.
-        later = world.clock.advance(hours=18)
-        await fresh.settle(c, later)
-        assert (await fresh.current(c, later))["text"] == "Laundry?"
+        # Off for 50 minutes, and the chore still comes back. After most of a day it's old news.
+        for off, text in ((timedelta(minutes=50), "Laundry?"), (timedelta(hours=18), None)):
+            async with c.transaction(force_rollback=True):
+                await fresh.settle(c, world.clock.now + off)
+                q = await fresh.current(c, world.clock.now + off)
+                assert (q and q["text"]) == text
 
 
 async def test_the_loudest_then_the_newest(world):

@@ -13,6 +13,13 @@ from .timeutil import parse_clock
 NUMBERS = {
     "undo_seconds": 30,                  # to take back a completion before Asana hears of it
     "explore_percent": 10,               # how often the rules do something else on purpose
+    # Nothing crossed off (nudge.py), in minutes.
+    "first_look_minutes": 45,            # the first decision; the rules wait
+    "nudge_minutes": 90,                 # the rules nudge from here on
+    "look_again_minutes": 60,            # and then decide again this often
+    "nudge_gap_minutes": 45,             # at least this long between two
+    "nudges_a_day": 6,
+    "nudge_lasts_minutes": 60,           # unanswered, it goes away
     # What the app's questions do, in minutes unless they say otherwise.
     "snooze_minutes": 15,
     "second_snooze_minutes": 5,

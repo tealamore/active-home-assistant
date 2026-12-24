@@ -266,10 +266,11 @@ async def _r4(conn, now, tz, rng, bandit) -> list[Candidate]:
 
 
 async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = None, rng=None,
-                   bandit=None) -> Candidate | None:
+                   bandit=None, suggest: bool = True) -> Candidate | None:
+    """`suggest` is whether R4 may: "Got a few minutes?"."""
     cands = (await r1_deadlines(conn, now, tz) + await r2_digest(conn, now, tz)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz)
-             + await _r4(conn, now, tz, rng, bandit))
+             + (await _r4(conn, now, tz, rng, bandit) if suggest else []))
     chosen = best(await filter_candidates(conn, cands, now, tz))
     if chosen is not None and chosen.family == "r4" and chosen.extra.get("live"):
         # It passed every hard limit; now the timing model decides whether this moment is worth it.

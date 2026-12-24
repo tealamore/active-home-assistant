@@ -116,16 +116,17 @@ class Questions:
         return id
 
     async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
-                    reasons: tuple[str, ...] = ()) -> UUID:
+                    reasons: tuple[str, ...] = (), lasts: timedelta | None = None) -> UUID:
         async with self._alone(conn):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2,
-                                  suggestion_id=suggestion_id, reasons=reasons)
+                                  suggestion_id=suggestion_id, reasons=reasons, lasts=lasts)
 
     async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
         """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way."""
         asked = q["asked_already"] or q["kind"] != "nudge"
         return await self.ask(conn, "nudge", chore, f"{chore.name}?", now, show_at=max(at, now),
-                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"])
+                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"],
+                              lasts=await self._time(conn, "nudge_lasts_minutes"))
 
     async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
         """You're doing it: a quiet note until you say how it went."""
@@ -384,7 +385,8 @@ class Questions:
                     if q["kind"] == "in_progress":
                         await self._then(conn, q, now)
                 elif came_back and later is not None:   # not in quiet hours or rest
-                    await conn.execute("UPDATE questions SET show_at = %s WHERE id = %s", (later, q["id"]))
+                    await conn.execute("UPDATE questions SET show_at = %s, expires_at = expires_at + (%s - show_at)"
+                                       " WHERE id = %s", (later, later, q["id"]))
                 elif came_back and q["kind"] == "nudge":   # it replaces what was showing, as a new one does
                     await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
                                        " AND session_id IS NULL AND kind <> 'in_progress' AND show_at < %s",
