@@ -1,6 +1,8 @@
 import asyncio
+import functools
 import os
 
+import httpx
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -9,6 +11,9 @@ from psycopg.rows import dict_row
 from assistant import db
 
 TEST_DB = os.environ.get("TEST_DATABASE_URL")
+
+# Every HTTP client reads all the root certificates again, and a test makes about ten. None calls a real service.
+httpx._transports.default.create_ssl_context = functools.cache(httpx._transports.default.create_ssl_context)
 
 
 @pytest.fixture(scope="session")
