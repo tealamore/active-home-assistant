@@ -106,8 +106,22 @@ async def test_reminders_replace_each_other_and_stop_after_three(world):
         await world.tick(minutes=30)
     assert texts(await listed(world)) == ["Reminder: Washer's done."]
     assert (await world.phone.get(first["id"]))["status"] == "replaced" and len(world.sent) == 4
-    await world.phone.answer(first, "dryer", status="ignored")   # an old notification
-    assert (await activity(world))[0]["text"] == "Washer's done."
+
+
+async def test_a_tap_that_arrives_after_the_next_reminder(world):
+    """Your phone was offline. The dryer still counts from the tap, and it moves on only once."""
+    await start(world)
+    await world.tick(minutes=2)
+    first, tapped = (await listed(world))[0], world.clock.now
+    await world.tick(minutes=30)
+    (second,) = await listed(world)
+    await world.phone.answer(first, "dryer", at=tapped)
+    assert (await world.phone.get(second["id"]))["status"] == "answered"
+    assert (await activity(world))[0]["due_at"] == (tapped + timedelta(minutes=2)).strftime(UTC)
+    await world.phone.answer(first, "dryer", status="ignored")
+    await world.phone.answer(second, "dryer", status="ignored")
+    await world.tick(minutes=1)
+    assert [text.removeprefix("(late, server was down) ") for text in texts(await listed(world))] == ["Dryer's done."]
 
 
 async def test_snoozing_a_step(world):
@@ -307,6 +321,16 @@ async def test_snoozing_it_for_an_hour(world):
     assert await listed(world) == []
     await world.tick(minutes=1)
     assert texts(await listed(world)) == ["Due at Sat 14:30: Report"] and world.replies() == []
+
+
+async def test_a_snooze_counts_from_when_you_tapped(world):
+    q, tapped = await deadline(world), world.clock.now
+    world.clock.advance(minutes=20)
+    await world.phone.answer(q, "snooze", at=tapped)
+    await world.tick(minutes=39)
+    assert await listed(world) == []
+    await world.tick(minutes=1)
+    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"]
 
 
 async def test_dismissing_it(world):

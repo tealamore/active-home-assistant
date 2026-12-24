@@ -125,8 +125,8 @@ device needs a GitHub key.
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
-  a reply comes. An answer to an old question gets `ignored`, and only
-  `completed` still counts then.
+  a reply comes. An answer to an old question gets `ignored`. `completed` still counts
+  then, and so does a step of the laundry until it moves on.
 - `answered_at` is when you tapped. Snoozes and waits count from it, so answers
   sent late still come out right. A time in the future counts as now.
 - A chore that comes back (after a snooze, eating or a shower) is a new `nudge`

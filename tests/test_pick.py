@@ -118,7 +118,8 @@ async def test_self_running_chores_come_before_the_gym(conn):
     assert odds(units, 0.1) == {"Gym (5)": 0.1, "Laundry (60)": 0.3, "Do the DISHES (30)": 0.6}
 
 
-@pytest.mark.parametrize("name", ["Wash (30)", "Wash the bed sheets (10)", "wash CLOTHES (10)", "Do laundry (5)"])
+@pytest.mark.parametrize("name", ["Wash (30)", "Wash the bed sheets (10)", "wash CLOTHES (10)", "Do laundry (5)", "Do the wash (10)",
+                                  "Wash whites (10)"])
 async def test_what_counts_as_laundry(conn, name):
     await add_task(conn, name)
     units, _ = await pick.candidates(conn, NOW, CHI)
@@ -128,10 +129,11 @@ async def test_what_counts_as_laundry(conn, name):
 
 
 async def test_only_whole_words_count(conn):
-    for name in ("Dishwashers research (5)", "Washington trip (5)", "Relaundrying (5)", "Wash car (30)", "Donate clothes (15)"):
+    for name in ("Dishwashers research (5)", "Washington trip (5)", "Relaundrying (5)", "Wash car (30)",
+                 "Do the car wash (30)", "Donate clothes (15)"):
         await add_task(conn, name)
     units, _ = await pick.candidates(conn, NOW, CHI)
-    assert len(units) == 5 and not any(u.self_running for u in units)
+    assert len(units) == 6 and not any(u.self_running for u in units)
 
 
 async def test_a_running_chore_makes_way_for_something_that_needs_you(conn):
