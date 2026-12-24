@@ -33,6 +33,7 @@ _TRACKABLE = re.compile(r"\(t\s*([0-9]+)\)", re.IGNORECASE)
 _REPEAT = re.compile(r"\(([0-9]+)x([0-9]+)\)", re.IGNORECASE)
 _KEY_LINE = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?)\s*:\s*(.*?)\s*$")
 _CHECK = re.compile(r"^\s*[-*] \[( |x|X)\] (.+?)\s*$")
+_SUBTASKS = re.compile(r"^\s*subtasks:\s*$", re.IGNORECASE)
 _BULLET = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
 _BLOCKED_SUFFIX = re.compile(r"\s*\(blocked\)\s*$", re.IGNORECASE)
 _GAP = re.compile(r"^(\d{1,3})\s*d?$", re.IGNORECASE)
@@ -164,6 +165,34 @@ def parse_description(notes: str | None) -> Description:
         elif key == "blocked":
             d.blocked = value.casefold() in ("", "yes", "true")
     return d
+
+
+def tick_subtask(notes: str | None, text: str) -> str | None:
+    """The description with this subtask finished once: ticked, or with one repeat fewer
+    (`study (30x2)` becomes `study (30)`). `text` is the subtask exactly as written, without
+    `(blocked)`. Everything else is kept as it was. None if it isn't there, or already done."""
+    lines = (notes or "").split("\n")
+    header = next((i for i, line in enumerate(lines) if _SUBTASKS.match(line)), len(lines))
+    for i in range(header + 1, len(lines)):
+        item = _CHECK.match(lines[i])
+        if not item:
+            break
+        if item.group(1) == " " and _BLOCKED_SUFFIX.sub("", item.group(2)) == text:
+            if parse_subtask_estimate(text)[1] == 1:
+                mark = item.start(1)
+                lines[i] = lines[i][:mark] + "x" + lines[i][mark + 1:]
+            else:
+                lines[i] = lines[i].replace(text, one_fewer(text), 1)
+            return "\n".join(lines)
+    return None
+
+
+def one_fewer(text: str) -> str:
+    """`study (30x3)` -> `study (30x2)` -> `study (30)`."""
+    def fewer(m: re.Match) -> str:
+        left = int(m[2][-9:]) - 1
+        return f"({m[1]}x{left})" if left > 1 else f"({m[1]})"
+    return _REPEAT.sub(fewer, text, count=1)
 
 
 def open_subtasks(subtasks: list[Subtask] | list[dict]) -> list[dict]:

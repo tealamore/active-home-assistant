@@ -88,11 +88,16 @@ def changes(before: dict[str, dict], rows: list[dict], now: datetime) -> tuple[l
     return crossed, reopened, put_back
 
 
-async def notice(conn, rows: list[dict], now: datetime) -> None:
+async def last_copy(conn) -> dict[str, dict]:
+    """Asana's tasks as the last sync left them, locked until this one is done."""
+    cur = await conn.execute(BEFORE)
+    return {r["external_id"]: r for r in await cur.fetchall()}
+
+
+async def notice(conn, before: dict[str, dict], rows: list[dict], now: datetime) -> None:
     """Record what changed since the last sync. Runs in sync's transaction, before it writes the
     new copy, so each change is seen exactly once."""
-    cur = await conn.execute(BEFORE)
-    crossed, reopened, put_back = changes({r["external_id"]: r for r in await cur.fetchall()}, rows, now)
+    crossed, reopened, put_back = changes(before, rows, now)
     await conn.execute(REOPENED, {"gids": reopened})
     if put_back:
         await _forget_put_back(conn, put_back)
@@ -112,12 +117,19 @@ async def _forget_put_back(conn, put_back: list[dict]) -> None:
     await conn.execute("DELETE FROM crossed_off WHERE id = ANY(%s)", (list(ids - {None}),))
 
 
-async def record_task(conn, task_id: int, now: datetime) -> None:
-    """A task completed here, just now."""
-    await conn.execute(
+async def record(conn, kind: str, task: dict, name: str, minutes: int | None, crossed_at: datetime,
+                 now: datetime) -> int:
+    """Something completed here. Returns the row's id, for undoing it."""
+    cur = await conn.execute(
         "INSERT INTO crossed_off (kind, source, external_id, name, minutes, crossed_at, noticed_at)"
-        " SELECT 'task', source, external_id, name, minutes, %s, %s FROM tasks WHERE id = %s"
-        " ON CONFLICT (source, external_id) WHERE kind = 'task' DO NOTHING", (now, now, task_id))
+        " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+        " ON CONFLICT (source, external_id) WHERE kind = 'task' DO UPDATE SET crossed_at = EXCLUDED.crossed_at"
+        " RETURNING id", (kind, task["source"], task["external_id"], name, minutes, crossed_at, now))
+    return (await cur.fetchone())["id"]
+
+
+async def forget(conn, crossed_off_id: int) -> None:
+    await conn.execute("DELETE FROM crossed_off WHERE id = %s", (crossed_off_id,))
 
 
 async def record_step(conn, workflow_id: int, name: str, now: datetime) -> None:

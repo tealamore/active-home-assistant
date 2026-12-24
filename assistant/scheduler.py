@@ -28,6 +28,7 @@ DEFAULT_BACKOFF = [1, 2, 5, 10]  # 5 attempts over ~18 minutes
 BACKOFF: dict[str, list[int]] = {
     # Asana writes back off exponentially for about a day before giving up.
     "asana_complete": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
+    "completion": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
 }
 # 5 minutes or more past due means the server was down: the loop ticks every 30s.
 LATE_AFTER = timedelta(minutes=5)
@@ -74,7 +75,7 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
     async with conn.transaction():
         cur = await conn.execute(
             "SELECT * FROM scheduled_events WHERE status = 'pending' AND due_at <= %s"
-            " ORDER BY due_at LIMIT 20 FOR UPDATE SKIP LOCKED",
+            " ORDER BY due_at, id LIMIT 20 FOR UPDATE SKIP LOCKED",
             (now,),
         )
         events = await cur.fetchall()

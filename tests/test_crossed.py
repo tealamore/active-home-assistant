@@ -198,7 +198,7 @@ async def test_completing_during_a_sync_waits_and_is_not_lost(conn, asana):
     await conn.commit()
     other = await psycopg.AsyncConnection.connect(os.environ["TEST_DATABASE_URL"], row_factory=dict_row)
     try:
-        await crossed.notice(conn, [], NOW)   # the sync has begun and holds its rows
+        await crossed.last_copy(conn)   # the sync has begun and holds its rows
         tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW + timedelta(minutes=1)))
         await asyncio.sleep(0.2)
         assert not tap.done()
@@ -219,10 +219,10 @@ async def test_a_tap_and_a_sync_that_sees_it_do_not_block_each_other(conn, asana
     await conn.commit()
     other = await psycopg.AsyncConnection.connect(os.environ["TEST_DATABASE_URL"], row_factory=dict_row)
     try:
-        await crossed.notice(conn, [], NOW)
+        await crossed.notice(conn, await crossed.last_copy(conn), [], NOW)
         tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW))
         await asyncio.sleep(0.2)
-        await crossed.record_task(conn, task["id"], NOW)   # what the sync writes next
+        await crossed.record(conn, "task", task, task["name"], 15, NOW, NOW)   # what the sync writes next
         await conn.commit()
         assert await tap == "Completed in Asana: Dishes (15)"
         await other.commit()
