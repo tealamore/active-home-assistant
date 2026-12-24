@@ -9,9 +9,7 @@ from uuid import UUID
 
 from .server import bad_field
 
-_GID = re.compile(r"[0-9]{1,32}")
-# Characters that can't be seen, and can move or hide the ones around them: \x1b[31m, \u202e
-UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_GID = re.compile(r"[0-9]{1,32}")   # 1209876543210987
 
 
 def uuid(value, name: str) -> UUID:
@@ -36,10 +34,10 @@ def moment(value, name: str) -> datetime:
 
 
 def typed(value, name: str, longest: int = 200) -> str | None:
-    """Text on one line, without stray spaces or control characters. Only spaces counts as nothing."""
+    """Text on one line, without stray spaces. Only spaces counts as nothing."""
     if value is None or value == "":
         return None
-    return " ".join(UNSEEN.sub(" ", exact(value, name, longest)).split()) or None
+    return " ".join(exact(value, name, longest).split()) or None
 
 
 def whole(value, name: str, low: int, high: int) -> int | None:
