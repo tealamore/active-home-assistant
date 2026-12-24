@@ -106,9 +106,11 @@ async def test_complete_then_undo_then_complete_for_good(world):
     assert world.asana.completed == ["2"]
     r = await world.plugin.put("2", {"completed": False})
     assert (r.status_code, r.json()["error"]["code"]) == (409, "too_late")
-    assert (await world.plugin.put("2", {"completed": True})).status_code == 200   # again: nothing happens
     await world.tick(minutes=5)
     assert world.asana.completed == ["2"] and await record(world) == [("task", "Dishes (15)")]
+    assert (await world.plugin.put("2", {"completed": True})).status_code == 200   # again: it stays done, once
+    await world.tick(minutes=5)
+    assert await world.plugin.names() == ["Research (120)"] and await record(world) == [("task", "Dishes (15)")]
     assert (await world.plugin.put("1", {"completed": False})).status_code == 200   # was open all along
 
 
@@ -181,11 +183,48 @@ async def test_an_edit_during_a_sync_is_not_put_back_or_counted_twice(world):
     assert await record(world) == [("pomodoro", "study (30x2)")]
 
 
-async def test_a_task_newer_than_our_copy(world):
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_task_newer_than_our_copy(world, listed):
+    """The plugin lists it before we've copied it. It still gets its 30 seconds, and counts."""
     world.asana.add("3", "New (5)", due_on="2026-12-12")
+    if listed:
+        assert "New (5)" in await world.plugin.names()
     assert (await world.plugin.put("3", {"completed": True})).status_code == 200
+    await world.tick(seconds=29)
+    assert world.asana.completed == []
     await world.tick(minutes=1)
     assert world.asana.completed == ["3"] and await record(world) == [("task", "New (5)")]
+
+
+async def test_a_pomodoro_in_a_task_newer_than_our_copy_counts(world):
+    world.asana.add("3", "Study (60)", "Subtasks:\n- [ ] read (30x2)", due_on="2026-12-12")
+    await world.plugin.names()
+    await world.plugin.put("3", {"notes": "Subtasks:\n- [ ] read (30)"})
+    await world.sync()
+    assert await record(world) == [("pomodoro", "read (30x2)")]
+
+
+@pytest.mark.parametrize("minutes", [1, 7])   # before and after a copy could still be older than what we sent
+async def test_reopened_in_asana_and_completed_again(world, minutes):
+    """Before our next copy, so we still think it's done. Asana has to hear of it."""
+    await world.plugin.put("2", {"completed": True})
+    await world.tick(minutes=1)
+    world.clock.advance(minutes=minutes)
+    world.asana.tasks["2"].update(completed=False, completed_at=None)
+    assert (await world.plugin.put("2", {"completed": True})).status_code == 200
+    await world.tick(minutes=1)
+    assert world.asana.tasks["2"]["completed"] and await record(world) == [("task", "Dishes (15)")]
+    await world.sync()
+    assert await world.plugin.names() == ["Research (120)"]
+
+
+async def test_reopened_in_asana_and_asana_is_down(world):
+    await world.plugin.put("2", {"completed": True})
+    await world.tick(minutes=1)
+    world.asana.tasks["2"].update(completed=False, completed_at=None)
+    world.asana.status = 503
+    r = await world.plugin.put("2", {"completed": True})   # we can't tell, so we don't say it's done
+    assert (r.status_code, r.json()["error"]["code"]) == (502, "asana_unavailable")
 
 
 async def test_when_asana_fails_the_plugin_hears_what_and_nothing_changes(world):
@@ -307,6 +346,8 @@ async def test_projects_mode_only_reaches_listed_tasks(conn, monkeypatch):
             await http.get("/tasks?assignee=me&workspace=1&completed_since=now")
             assert (await http.put("/tasks/4", json={"data": {"notes": "x"}})).status_code == 200
             assert (await http.put("/tasks/4", json={"data": {"completed": True}})).status_code == 200
+            # Asana has it already, and we have nothing to undo.
+            assert (await http.put("/tasks/4", json={"data": {"completed": False}})).status_code == 409
         assert w.asana.writes == [("4", {"notes": "x"}), ("4", {"completed": True})]
     finally:
         await w.stop()

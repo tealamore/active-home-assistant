@@ -222,17 +222,8 @@ async def test_more_than_ten_waits_for_you(world):
     await midnight(world)
     assert world.asana.writes == []
     assert await rows(world, "SELECT too_many FROM new_days WHERE day = %s", SUN) == [(True,)]
-    service = world.parts.service.new_day
-    world.asana.status = 503
-    for _ in range(2):
-        with pytest.raises(AsanaError):
-            await service.bump_anyway(world.clock.now)
-    assert world.asana.writes == []
-    world.asana.status = 200
     await world.tick(minutes=11)
-    assert len(world.asana.writes) == 12
-    await service.bump_anyway(world.clock.now)   # saying it twice
-    assert len(world.asana.writes) == 12
+    assert world.asana.writes == []   # and it doesn't try again by itself
 
 
 @pytest.mark.parametrize("theirs,moved", [("2", ["3", "1"]), ("1", ["2", "3"])])
@@ -295,6 +286,38 @@ async def test_asana_goes_down_halfway(world, monkeypatch):
     await midnight(world)
     assert len(world.asana.writes) == 1
     await world.tick(minutes=10)
+    assert sorted(gid for gid, _ in world.asana.writes) == ["1", "2", "3"]
+
+
+async def test_tasks_that_turn_up_during_an_outage_do_not_move_along(world, monkeypatch):
+    """It went down after the first of two. By the time it's back, 30 more late tasks are there."""
+    put_task = world.parts.asana._put
+
+    async def goes_down(gid, data):
+        await put_task(gid, data)
+        world.asana.status = 503
+    monkeypatch.setattr(world.parts.asana, "_put", goes_down)
+    await midnight(world)
+    monkeypatch.setattr(world.parts.asana, "_put", put_task)
+    first = len(world.asana.writes)
+    for n in range(30):
+        world.asana.add(f"9{n}", f"Turned up {n}", due_on=SAT)
+    world.asana.status = 200
+    await world.tick(minutes=10)
+    assert first == 1 and sorted(gid for gid, _ in world.asana.writes) == ["1", "2", "3"]
+
+
+async def test_what_it_just_finished_is_not_moved_too(world, monkeypatch):
+    """Asana's list still shows it as open right after."""
+    await pomodoros(world, "part a (30x2)", "part a (30)", "part b (30x2)")
+    page = world.asana._page
+
+    def old_page(params):
+        found = page({k: v for k, v in params.items() if k != "completed_since"})
+        return {**found, "data": [{**t, "completed": False, "completed_at": None} for t in found["data"]]}
+    monkeypatch.setattr(world.asana, "_page", old_page)
+    await midnight(world)
+    assert [w for w in world.asana.writes if w[0] == "1"] == [("1", {"completed": True})]
     assert sorted(gid for gid, _ in world.asana.writes) == ["1", "2", "3"]
 
 

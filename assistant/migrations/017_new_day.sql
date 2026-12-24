@@ -4,8 +4,7 @@ CREATE TABLE new_days (
     day          date PRIMARY KEY,
     finished_at  timestamptz,           -- when it was done finishing tasks
     bumped_at    timestamptz,           -- when it was done moving tasks, or left it to you
-    too_many     boolean NOT NULL DEFAULT false,  -- more would move than `bump_without_asking`, so it asks first
-    allowed      boolean NOT NULL DEFAULT false   -- and you said yes
+    too_many     boolean NOT NULL DEFAULT false   -- more would move than `bump_without_asking`, so it asks first
 );
 
 -- What it changed in Asana, each with an Undo. Saved before Asana is told.

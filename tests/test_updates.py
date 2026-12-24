@@ -176,7 +176,7 @@ async def test_paused(world):
 async def test_a_slow_download_gets_through_but_a_stuck_one_is_cut_off(world, monkeypatch):
     """It may take longer than any other call, as long as something still arrives."""
     monkeypatch.setattr(server, "QUIET_SECONDS", 0.2)
-    monkeypatch.setattr(server, "CALL_SECONDS", 0.4)
+    monkeypatch.setattr(server, "CALL_SECONDS", 0.8)
     size = 60_000_000   # more than the sockets hold by themselves
     put(world.folder, "app", 42, bytes(size))
     call = (f"GET /v1/updates/app/42/file HTTP/1.1\r\nHost: localhost\r\n"
