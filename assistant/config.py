@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
+
+
+_HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 
 
 class ConfigError(Exception):
@@ -40,6 +44,12 @@ class Config:
     # Personal data: kept out of repr and logs, and sent only to Open-Meteo.
     latitude: float | None = field(default=None, repr=False)
     longitude: float | None = field(default=None, repr=False)
+    # Where the web server listens. Only this machine by default; Docker Compose widens it
+    # to the container and publishes the port on the host's 127.0.0.1 only.
+    api_host: str = "127.0.0.1"
+    api_port: int = 8420
+    # Other names it's reached by, such as the PC's Tailscale name. Calls to any other are refused.
+    api_hosts: tuple[str, ...] = ()
 
     @property
     def has_location(self) -> bool:
@@ -72,6 +82,9 @@ class Config:
             wash_minutes=_opt_int(env, "WASH_MINUTES"),
             dry_minutes=_opt_int(env, "DRY_MINUTES"),
             **_location(env),
+            api_host=env.get("API_HOST", "").strip() or "127.0.0.1",
+            api_port=_port(env, "API_PORT", 8420),
+            api_hosts=_hosts(env),
         )
 
 
@@ -103,6 +116,22 @@ def _flag(env: dict[str, str], name: str, default: bool) -> bool:
     if raw in ("false", "0", "no", "off"):
         return False
     raise ConfigError(f"{name} must be true or false")
+
+
+def _hosts(env: dict[str, str]) -> tuple[str, ...]:
+    hosts = tuple(h.strip().casefold() for h in env.get("API_HOSTS", "").split(",") if h.strip())
+    if any(not _HOST.fullmatch(h) for h in hosts):
+        raise ConfigError("API_HOSTS must be plain names such as my-pc.example.ts.net, without https:// or a port")
+    return hosts
+
+
+def _port(env: dict[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw[:6]) <= 65535:
+        raise ConfigError(f"{name} must be a port number between 1 and 65535")
+    return int(raw)
 
 
 def _opt_int(env: dict[str, str], name: str) -> int | None:

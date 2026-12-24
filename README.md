@@ -13,9 +13,31 @@ docker compose up -d --build
 docker compose logs -f assistant
 ```
 
-The stack is two containers: `assistant` (Python 3.12) and `db` (Postgres 16,
-named volume `pgdata`). The database port is not published, and the bot uses
-Telegram long polling, so nothing listens on the host.
+The stack is three containers: `assistant` (Python 3.12), `db` (Postgres 16,
+named volume `pgdata`) and `web`, which only passes port 8420 through to the
+assistant, on this PC only (`127.0.0.1`). The database port is not published.
+
+**If port 8420 is taken** by another program, `docker compose up` says "address
+already in use" and only `web` stays off: the assistant still runs Telegram and
+your timers, but the app, the watcher and Obsidian can't reach it. Docker
+doesn't try again by itself. Close the other program, or set another `API_PORT`
+in `.env` (and in each program that calls it), then run `docker compose up -d`.
+
+## Connect the app, the watcher and Obsidian
+
+Each program that calls the web server needs its own key. Make one with:
+
+```sh
+docker compose exec assistant python -m assistant.keys new app   # or watcher, or plugin
+```
+
+The key is shown once and only a hash of it is stored. Making a new one, or
+`revoke app`, stops the old one at once. `list` shows which exist. So far the
+only call is `GET /v1/health`, which needs no key. [docs/web-server.md](docs/web-server.md)
+says what the server protects against.
+
+To reach it by another name, such as this PC's Tailscale name, add that name to
+`API_HOSTS` in `.env`.
 
 ## Use it
 
@@ -101,6 +123,9 @@ applied in order at startup.
 - `.env` holds every secret and is git- and docker-ignored. Config objects
   never print secrets in `repr()`, and httpx request logging is turned down
   because Telegram URLs contain the bot token.
-- The app container runs as a non-root user with a read-only filesystem, no
-  Linux capabilities and `no-new-privileges`.
+- The web server is published on `127.0.0.1` only. Every call except
+  `/v1/health` needs a key, and a key only opens its own program's calls.
+- The app's containers run as a non-root user with a read-only filesystem, no
+  Linux capabilities and `no-new-privileges`. The one with the open port gets
+  none of the settings in `.env`.
 - CI runs with a read-only token and does not persist git credentials.
