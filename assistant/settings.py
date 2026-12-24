@@ -39,6 +39,16 @@ NUMBERS = {
     "out_minutes": 120,
     "tiny_minutes": 5,                   # the longest tiny task
     "in_progress_minutes": 60,           # Done never pressed: the note goes away
+    # Games (sessions.py), in minutes unless they say otherwise.
+    "game_seconds": 20,                  # in a game before asking
+    "how_long_lasts_minutes": 5,         # "How long?" ignored this long counts as No plan
+    "pick_chore_lasts_minutes": 5,       # the first on the list is used if you don't pick
+    "check_in_minutes": 90,              # without a plan, or after Not today
+    "heads_up_minutes": 10,
+    "ring_minutes": 5,                   # ringing unanswered this long counts as a snooze
+    "ring_again_minutes": 15,            # once the snoozes are used up
+    "closed_seconds": 20,                # another program in front this long: the game is closed
+    "session_gap_minutes": 10,           # a break shorter than this is still the same session
 }
 
 

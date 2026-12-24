@@ -112,6 +112,9 @@ in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in t
 `settings` table with the same key changes it. For example, `nudges_a_day` set
 to 0 turns these nudges off.
 
+When the PC watcher sees a game, the app asks how long you'll play instead. When
+that time is up it rings, and asks you to pause for one chore and come back.
+
 Nudge buttons: **Done** only records it here and never changes Asana.
 **Snooze 1h** brings it back in an hour, **Dismiss** stops it for that due date.
 

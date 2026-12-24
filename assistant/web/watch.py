@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from starlette.background import BackgroundTask
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .. import watcher
@@ -27,20 +29,32 @@ def _report(data: dict) -> watcher.Report:
                    since=fields.moment(front.get("since"), "front.since"))
 
 
-async def state(request: Request):
-    """`playing` and `idle_seconds` are for videos, which come later."""
-    report, now = _report(await read_json(request)), request.app.state.now()
-    async with request.app.state.pool.connection() as conn:
-        # The key says which computer it is.
-        await watcher.save(conn, request.state.device, report, now)
-        return {"ok": True, "settings_version": (await watcher.wanted(conn))["version"]}
+class Watch:
+    def __init__(self, service):
+        self.service = service
+
+    async def state(self, request: Request):
+        """`playing` and `idle_seconds` are for videos, which come later."""
+        report, now = _report(await read_json(request)), request.app.state.now()
+        async with request.app.state.pool.connection() as conn:
+            # The key says which computer it is.
+            await self.service.questions.reported(conn, request.state.device, report, now)
+            version = (await watcher.wanted(conn))["version"]
+        # Straight away, because the PC may be about to go off. After the reply, because Google can be slow.
+        return JSONResponse({"ok": True, "settings_version": version}, background=BackgroundTask(self._push, now))
+
+    async def _push(self, now) -> None:
+        try:
+            await self.service.pusher.run(now)
+        except Exception as e:
+            await self.service.reporter.report("a push", e)
+
+    async def settings(self, request: Request):
+        async with request.app.state.pool.connection() as conn:
+            return await watcher.wanted(conn)
 
 
-async def settings(request: Request):
-    async with request.app.state.pool.connection() as conn:
-        return await watcher.wanted(conn)
-
-
-def routes() -> list[Route]:
-    return [route("POST", "/v1/state", "watcher", state),
-            route("GET", "/v1/watcher/settings", "watcher", settings)]
+def routes(service) -> list[Route]:
+    watch = Watch(service)
+    return [route("POST", "/v1/state", "watcher", watch.state),
+            route("GET", "/v1/watcher/settings", "watcher", watch.settings)]

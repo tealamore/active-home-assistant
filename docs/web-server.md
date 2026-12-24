@@ -52,6 +52,11 @@ Only the newest report is kept, and only a game's name. Anything else is just
 `browser`, `other`, `blocked` or `none`, and a name sent with those is dropped.
 `playing` and `idle_seconds` are ignored for now.
 
+A game in front for 20 seconds starts a session, on whichever computer
+([`assistant/sessions.py`](../assistant/sessions.py)). The app then asks how long you'll
+play, and rings when the time is up. A break of up to 10 minutes is still the same
+session. A watcher that sends nothing for 90 seconds counts as gone.
+
 The lists of games, programs and sites are the same for every computer. See and
 change them with:
 
@@ -72,7 +77,7 @@ device needs a GitHub key.
 | `GET /v1/updates/{part}/{version}/file` | that part's | The build itself |
 | `GET /updates/addon.json` | none | Mozilla's update list for the Firefox add-on |
 | `GET /updates/addon/{version}.xpi` | none | The signed add-on |
-| `GET /v1/restart-ok` | the updater's | `{"ok": true}`, or `{"ok": false, "after": time}` while something is due in the next 15 minutes. `after` is null while updates are paused. |
+| `GET /v1/restart-ok` | the updater's | `{"ok": true}`, or `{"ok": false, "after": time}` while something is due in the next 15 minutes, a game's ring included. `after` is null while updates are paused. |
 | `POST /v1/updates/result` | the updater's | `{"part", "version", "status"}`. `rolled_back` and `failed` send you a message, once. |
 
 - `GET /v1/health` has the assistant's own `version`, or 0 if you built it by hand.
@@ -101,7 +106,7 @@ device needs a GitHub key.
 
 | Call | What happens |
 | --- | --- |
-| `GET /v1/current` | `{"session": null, "question": question or null}`: the loudest question that's due, then the newest |
+| `GET /v1/current` | `{"session": session or null, "question": question or null}`: the game you're in, and the loudest question that's due, then the newest |
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 
