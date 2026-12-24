@@ -15,6 +15,7 @@ import math
 import socket
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
 import uvicorn
@@ -179,6 +180,10 @@ async def _http_error(request: Request, exc: HTTPException) -> Response:
     return error_response(exc.status_code, code, str(exc.detail))
 
 
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 async def health(request: Request) -> dict:
     return {"ok": True}
 
@@ -189,7 +194,7 @@ def build_api(pool, reporter, routes: list[Route] = (), hosts: tuple[str, ...] =
                     middleware=[Middleware(LocalOnly, hosts=hosts)],
                     exception_handlers={HTTPException: _http_error})
     api.router.redirect_slashes = False   # /v1/health/ is a 404, not a redirect built from the Host header
-    api.state.pool, api.state.reporter = pool, reporter
+    api.state.pool, api.state.reporter, api.state.now = pool, reporter, now_utc
     api.state.calls, api.state.wrong_keys = Limiter(CALLS_PER_MINUTE), Limiter(WRONG_KEYS_PER_MINUTE)
     return api
 

@@ -32,9 +32,15 @@ docker compose exec assistant python -m assistant.keys new app   # or watcher, o
 ```
 
 The key is shown once and only a hash of it is stored. Making a new one, or
-`revoke app`, stops the old one at once. `list` shows which exist. So far the
-only call is `GET /v1/health`, which needs no key. [docs/web-server.md](docs/web-server.md)
+`revoke app`, stops the old one at once. `list` shows which exist. [docs/web-server.md](docs/web-server.md)
 says what the server protects against.
+
+**Obsidian:** in the Asana Today plugin's settings, set **API base URL** to
+`http://127.0.0.1:8420/asana` and put the plugin's key where the Asana token
+was. Completing a task is saved here first, so you get 30 seconds to undo it
+(`undo_seconds` in the settings table) and it counts even while Asana is down.
+Bumps and description edits go straight on to Asana. The list doesn't load
+while the assistant is off. To go back, restore the two old settings.
 
 To reach it by another name, such as this PC's Tailscale name, add that name to
 `API_HOSTS` in `.env`.
@@ -63,9 +69,11 @@ The bot reads Asana task names and descriptions the same way as the Obsidian
 plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
 `Pick one:`, the Static Day project), plus two markers for getting ahead:
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
-if a same-named task was done in the last 3 days). Its only write to Asana is
-completing a task you confirmed in `/today`; if Asana is down that is retried
-for about a day.
+if a same-named task was done in the last 3 days).
+
+It writes to Asana only when you ask: completing a task you confirmed in
+`/today`, and passing on what you do in Obsidian (below). If Asana is down, a
+completion is retried for about a day.
 
 `/today` syncs with Asana before it answers, since Asana is the source of
 truth. If Asana can't be reached it shows the last sync and says so. Setting

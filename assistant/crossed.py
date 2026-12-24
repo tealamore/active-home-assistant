@@ -20,7 +20,7 @@ SELECT t.external_id, t.completed_at, t.synced_at,
        COALESCE((SELECT jsonb_agg(jsonb_build_object('text', s.text, 'minutes', s.minutes, 'repeats', s.repeats,
                                                      'done', s.done) ORDER BY s.position)
                  FROM subtasks s WHERE s.task_id = t.id), '[]'::jsonb) AS subtasks
-FROM tasks t WHERE t.source = 'asana' FOR UPDATE OF t
+FROM tasks t WHERE t.source = 'asana' AND (%(gid)s::text IS NULL OR t.external_id = %(gid)s) FOR UPDATE OF t
 """
 
 ADD = """
@@ -88,9 +88,9 @@ def changes(before: dict[str, dict], rows: list[dict], now: datetime) -> tuple[l
     return crossed, reopened, put_back
 
 
-async def last_copy(conn) -> dict[str, dict]:
-    """Asana's tasks as the last sync left them, locked until this one is done."""
-    cur = await conn.execute(BEFORE)
+async def last_copy(conn, gid: str | None = None) -> dict[str, dict]:
+    """Asana's tasks (or just one) as the last sync left them, locked until this one is done."""
+    cur = await conn.execute(BEFORE, {"gid": gid})
     return {r["external_id"]: r for r in await cur.fetchall()}
 
 
@@ -115,6 +115,14 @@ async def _forget_put_back(conn, put_back: list[dict]) -> None:
         ids.add(next((r["id"] for r in rows if r["id"] not in ids and r["minutes"] == p["minutes"]
                       and r["external_id"] == p["gid"] and subtask_name(r["name"]) == subtask_name(p["name"])), None))
     await conn.execute("DELETE FROM crossed_off WHERE id = ANY(%s)", (list(ids - {None}),))
+
+
+async def record_subtasks(conn, gid: str, crossed: list[dict], put_back: list[dict], now: datetime) -> None:
+    """What `subtask_changes` found in a description that was changed just now."""
+    if put_back:
+        await _forget_put_back(conn, [{**c, "gid": gid} for c in put_back])
+    rows = [{**c, "gid": gid, "crossed_at": now.isoformat()} for c in crossed]
+    await conn.execute(ADD, {"rows": Jsonb(rows), "now": now})
 
 
 async def record(conn, kind: str, task: dict, name: str, minutes: int | None, crossed_at: datetime,

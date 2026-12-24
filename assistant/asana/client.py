@@ -1,4 +1,4 @@
-"""Minimal Asana API client: read tasks, complete one, rewrite one's description.
+"""Minimal Asana API client: read tasks; complete, move or describe one.
 
 Requests only ever go to Asana's API, with the token in the Authorization
 header. Task gids are checked to be numeric before being put in a URL.
@@ -19,13 +19,23 @@ _GID = re.compile(r"^\d{1,32}$")
 
 
 class AsanaError(Exception):
-    def __init__(self, message: str, transient: bool = False):
+    def __init__(self, message: str, transient: bool = False, status: int | None = None, reason: str = ""):
         super().__init__(message)
         self.transient = transient  # worth retrying: network trouble, 429, or a 5xx
+        self.status = status        # Asana's HTTP status, if it answered
+        self.reason = reason        # Asana's own words. Only for the plugin: they can quote a task.
 
 
-def _status_error(status: int, what: str) -> AsanaError:
-    return AsanaError(f"Asana returned {status}{what}", transient=status == 429 or status >= 500)
+def _status_error(status: int, what: str, reason: str = "") -> AsanaError:
+    return AsanaError(f"Asana returned {status}{what}", transient=status == 429 or status >= 500,
+                      status=status, reason=reason)
+
+
+def _reason(response: httpx.Response) -> str:
+    try:
+        return "; ".join(str(e["message"]) for e in response.json()["errors"])[:500]
+    except (ValueError, KeyError, TypeError):
+        return ""
 
 
 def check_gid(gid: str) -> str:
@@ -105,6 +115,22 @@ class AsanaClient:
     async def set_notes(self, gid: str, notes: str) -> None:
         await self._put(gid, {"notes": notes})
 
+    async def set_due_on(self, gid: str, due_on: str) -> None:
+        await self._put(gid, {"due_on": due_on})
+
+    async def my_open_tasks(self, limit: int, offset: str | None) -> dict:
+        """One page of the open tasks assigned to you, as the plugin asks for them."""
+        params = {"assignee": "me", "workspace": await self.resolve_workspace(), "completed_since": "now",
+                  "opt_fields": "name,due_on,completed,projects.name,notes", "limit": limit}
+        return await self._get("/tasks", {**params, "offset": offset} if offset else params)
+
+    async def me(self) -> dict:
+        """You, with only the workspace the assistant uses."""
+        used = await self.resolve_workspace()
+        data = (await self._get("/users/me", {"opt_fields": "workspaces.name"})).get("data", {})
+        return {"gid": str(data.get("gid", "")), "workspaces": [
+            {"gid": str(w["gid"]), "name": w.get("name", "")} for w in data.get("workspaces", []) if w["gid"] == used]}
+
     async def _put(self, gid: str, data: dict) -> None:
         gid = check_gid(gid)
         try:
@@ -112,4 +138,4 @@ class AsanaClient:
         except httpx.HTTPError as e:
             raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
         if r.status_code != 200:
-            raise _status_error(r.status_code, "")
+            raise _status_error(r.status_code, "", _reason(r))
