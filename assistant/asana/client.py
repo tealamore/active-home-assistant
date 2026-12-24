@@ -112,11 +112,23 @@ class AsanaClient:
         body = await self._get(f"/tasks/{check_gid(gid)}", {"opt_fields": "notes"})
         return body.get("data", {}).get("notes") or ""
 
+    async def reopen_task(self, gid: str) -> None:
+        await self._put(gid, {"completed": False})
+
     async def set_notes(self, gid: str, notes: str) -> None:
         await self._put(gid, {"notes": notes})
 
     async def set_due_on(self, gid: str, due_on: str) -> None:
         await self._put(gid, {"due_on": due_on})
+
+    async def set_due_at(self, gid: str, due_at: str) -> None:
+        """A date and time. Asana works out the date itself."""
+        await self._put(gid, {"due_at": due_at})
+
+    async def my_open_gids(self) -> set[str]:
+        """The ids of every open task assigned to you."""
+        params = {"assignee": "me", "workspace": await self.resolve_workspace(), "completed_since": "now", "opt_fields": "gid"}
+        return {str(t["gid"]) for t in await self._paged("/tasks", params)}
 
     async def my_open_tasks(self, limit: int, offset: str | None) -> dict:
         """One page of the open tasks assigned to you, as the plugin asks for them."""

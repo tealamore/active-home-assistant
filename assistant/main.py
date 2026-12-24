@@ -15,6 +15,7 @@ from .bandit.shadow import Bandit
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
+from .new_day import NewDay
 from .notify import Notifier, SendError
 from .nudge import Nudger
 from .questions import Questions
@@ -58,6 +59,7 @@ class Service:
         self.on_failed = None
         self.workflows = None
         self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
+        self.new_day = None     # finishes and moves tasks at 12:01 AM, once it's turned on
         self.questions = None   # what the app asks
         self.pusher = None      # wakes the phone for them
         self.nudger = None      # and decides when nothing's getting crossed off
@@ -96,11 +98,22 @@ class Service:
         """One pass of the nudge rules (R1 to R5), run every RULES_SECONDS. Open workflows
         such as laundry are passed in so the morning brief can mention them."""
         now = now or datetime.now(timezone.utc)
+        await self._start_day(now)
         async with self.pool.connection() as conn:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
             # Once your phone is connected, the app suggests tasks instead (nudge.py).
             suggest = self.pusher is None or not await self.pusher.connected(conn)
             return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit, suggest=suggest)
+
+    async def _start_day(self, now: datetime) -> None:
+        """Before anything is sent, so that no list or nudge shows yesterday's tasks. A bug in it is
+        reported and must not hold up your timers."""
+        if self.new_day is None:
+            return
+        try:
+            await self.new_day.run(now)
+        except Exception as e:
+            await self.reporter.report("the start of the day", e)
 
     async def weather_once(self, now: datetime | None = None) -> bool:
         """Fetch and store the forecast. An outage is only logged: the forecast goes stale and
@@ -118,6 +131,7 @@ class Service:
 
     async def scheduler_once(self, now: datetime | None = None) -> int:
         now = now or datetime.now(timezone.utc)
+        await self._start_day(now)
         async with self.pool.connection() as conn:
             fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter)
         if self.questions is not None:
@@ -198,6 +212,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     if config.firebase_key is not None:
         firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
     service.pusher = push.Pusher(firebase, pool, service.questions, notifier)
+    service.new_day = NewDay(pool, asana, config.tz, service.refresh, service.sync_lock)
     service.nudger = Nudger(pool, config.tz, service.questions, service.pusher, service.bandit, service.sync_once)
     api = server.build_api(pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions)],
                            hosts=config.api_hosts)

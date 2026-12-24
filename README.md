@@ -51,6 +51,24 @@ file. Without this, the app only shows questions while it's open.
 To reach it by another name, such as this PC's Tailscale name, add that name to
 `API_HOSTS` in `.env`.
 
+## The start of each day
+
+At 12:01 AM the assistant can finish tasks from earlier days that got two thirds
+of their estimate or more, and move the other open ones to today. **It's off
+until you turn it on**, because it changes Asana by itself:
+
+```sh
+docker compose exec assistant python -m assistant.new_day       # what it would do now
+docker compose exec assistant python -m assistant.new_day on    # or off
+```
+
+It only touches tasks assigned to you. `Bump: no` in a description keeps a task on
+its date. If more than 10 would move at once, it leaves them for you to decide.
+The minutes come from what you crossed off, never from ticked boxes.
+
+Before you turn it on, check how Asana treats one repeating task: move its date,
+complete it, then reopen it, and look at the next copy each time.
+
 ## Use it
 
 Everything is on the button keyboard (**Today · Laundry · I'm free · Rest ·
@@ -85,7 +103,8 @@ plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(bl
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
 if a same-named task was done in the last 3 days).
 
-It writes to Asana only when you ask: completing a task you confirmed in
+It writes to Asana only when you ask, or at the start of the day once you've
+turned that on: completing a task you confirmed in
 `/today`, and passing on what you do in Obsidian (below). If Asana is down, a
 completion is retried for about a day.
 

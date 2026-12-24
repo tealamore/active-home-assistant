@@ -20,6 +20,10 @@ NUMBERS = {
     "nudge_gap_minutes": 45,             # at least this long between two
     "nudges_a_day": 6,
     "nudge_lasts_minutes": 60,           # unanswered, it goes away
+    # The start of the day (new_day.py). It writes to Asana by itself, so it's off until you turn it on.
+    "new_day": 0,
+    "done_share_percent": 66,            # of a task's estimate counts as done: two thirds, so 80 of 120 minutes
+    "bump_without_asking": 10,           # more tasks than this at once, and it asks first
     # What the app's questions do, in minutes unless they say otherwise.
     "snooze_minutes": 15,
     "second_snooze_minutes": 5,
