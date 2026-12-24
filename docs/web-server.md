@@ -16,15 +16,15 @@ phone ring.
 
 | Threat | What stops it |
 | --- | --- |
-| Someone on your Wi-Fi or the internet connects | Docker publishes the port on `127.0.0.1` only, from a container that holds no keys or settings. The phone comes in through Tailscale. The database isn't published at all. |
+| Someone on your Wi-Fi or the internet connects | Docker publishes the port on `127.0.0.1` only, from a container that holds no keys or settings. The phone and other computers come in through Tailscale. The database isn't published at all. |
 | A website open in your browser calls `127.0.0.1` | It has no key. It's also refused for its `Origin` header, for `Sec-Fetch-Site` where a browser sends no `Origin` (an image, say), or for its own domain in the `Host` header (DNS rebinding). No CORS headers are ever sent. |
 | Another program on the PC calls it | It needs a key. |
 | Obsidian's key is used to reach the rest of your Asana | Only the plugin's own calls are answered, with only the fields it sends, for tasks on your list. Nothing from the request's path or query is passed on. |
-| A program's key leaks | Each key opens only its own program's calls, and `revoke` stops it at once. |
+| A program's key leaks | Each key opens only its own program's calls. Every device has its own, so `revoke watcher laptop` stops a lost laptop's watcher at once and nothing else. Revoke each program on that device. |
 | Someone guesses a key | Keys are 256 random bits. After 20 wrong ones in a minute, wrong keys get a 429. The right key keeps working, so guessing can't lock you out. |
 | Google reads the pushes | They hold only a random id. The app fetches the rest from here. |
 | Someone copies the database or a backup | It holds only SHA-256 hashes of the keys. The backup still has your tasks and habits, so keep it private. |
-| Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each program. 50 connections at once, and one that makes no call for 10 seconds is closed. |
+| Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each key. 50 connections at once, and one that makes no call for 10 seconds is closed. |
 | Odd input | Bodies with text or numbers that can't be stored are refused. Handlers check each field. Database values are always passed as parameters. |
 | Errors or logs give something away | Errors sent back never include details, and Telegram gets only the error's type. Keys, bodies and full paths are never logged. The traceback of an unexpected error does go to the container's log, and it can quote data. |
 | A hole in the server itself | The container has no root user, no Linux capabilities, a read-only filesystem and no way to gain rights. |

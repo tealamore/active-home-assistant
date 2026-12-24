@@ -23,7 +23,7 @@ INSERT INTO crossed_off (kind, source, external_id, name, minutes, crossed_at, n
 SELECT 'task', source, external_id, name, minutes, completed_at, synced_at
 FROM tasks WHERE completed_at IS NOT NULL;
 
--- "study (30x2)" is a 30-minute subtask to do twice.
+-- "study (30x2)" is a 30-minute subtask to do twice: below, m[1] is "30" and m[2] is "2".
 ALTER TABLE subtasks ADD COLUMN repeats integer NOT NULL DEFAULT 1 CHECK (repeats >= 1);
 UPDATE subtasks s SET minutes = NULLIF(r.m[1]::int, 0), repeats = GREATEST(r.m[2]::int, 1)
 FROM (SELECT task_id, position, regexp_match(text, '\((\d{1,6})x(\d{1,3})\)', 'i') AS m

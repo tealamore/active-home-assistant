@@ -8,6 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
+import psycopg
 import pytest
 
 from assistant import db, keys, main
@@ -97,6 +98,25 @@ async def test_a_new_key_replaces_the_old_and_revoke_stops_it(conn, call):
     assert (r.status_code, r.content) == (204, b"")
     assert await keys.revoke(conn, "app") and not await keys.revoke(conn, "app")
     assert (await call("PUT", "/v1/nothing", new)).status_code == 401
+
+
+async def test_a_key_for_each_device(conn, call):
+    pc, laptop = await keys.new(conn, "app", "pc"), await keys.new(conn, "app", "laptop")
+    watcher = await keys.new(conn, "watcher", "laptop")   # the same device's name, but another program
+    assert [(await call("PUT", "/v1/nothing", k)).status_code for k in (pc, laptop, watcher)] == [204, 204, 403]
+    assert await keys.owner(conn, laptop) == ("app", "laptop")
+    replaced = await keys.new(conn, "app", "laptop")
+    assert [(await call("PUT", "/v1/nothing", k)).status_code for k in (pc, laptop, replaced)] == [204, 401, 204]
+    assert await keys.revoke(conn, "app", "laptop") and not await keys.revoke(conn, "app", "laptop")
+    assert [(await call("PUT", "/v1/nothing", k)).status_code for k in (pc, replaced, watcher)] == [204, 401, 403]
+
+
+async def test_two_devices_made_at_once_both_get_in(conn, call):
+    async def make(device):
+        async with await psycopg.AsyncConnection.connect(TEST_DB) as c:
+            return await keys.new(c, "app", device)
+    made = await asyncio.gather(*(make(f"pc-{i}") for i in range(5)))
+    assert {(await call("PUT", "/v1/nothing", k)).status_code for k in made} == {204}
 
 
 async def test_the_key_itself_is_never_stored(conn):
@@ -206,7 +226,9 @@ async def test_a_runaway_program_is_stopped(conn, call, monkeypatch):
     call.api.state.calls = server.Limiter(3)
     codes = [(await call("PUT", "/v1/nothing", app)).status_code for _ in range(4)]
     assert codes == [204, 204, 204, 429]
-    # The watcher has its own count, and calls it isn't allowed to make count too.
+    laptop = await keys.new(conn, "app", "laptop")   # another device has its own count
+    assert (await call("PUT", "/v1/nothing", laptop)).status_code == 204
+    # So does the watcher, and calls it isn't allowed to make count too.
     codes = [(await call("PUT", "/v1/nothing", watcher)).status_code for _ in range(4)]
     assert codes == [403, 403, 403, 429]
 
@@ -268,21 +290,34 @@ async def test_a_client_that_hangs_up_is_not_an_error(conn, call):
 
 async def test_the_key_command(conn):
     text = await keys.run(conn, ["new", "watcher"])
-    assert await keys.owner(conn, text.splitlines()[-1]) == "watcher"
-    assert (await keys.run(conn, ["list"])).startswith("watcher: made 20")
-    assert await keys.run(conn, ["revoke", "watcher"]) == "The watcher's key is cancelled."
-    assert await keys.run(conn, ["revoke", "watcher"]) == "The watcher has no key."
+    assert await keys.owner(conn, text.splitlines()[-1]) == ("watcher", "main")
+    text = await keys.run(conn, ["new", "watcher", "Laptop"])
+    assert text.startswith("Key for the watcher on laptop, shown only this once.\n")
+    assert await keys.owner(conn, text.splitlines()[-1]) == ("watcher", "laptop")
+    again = await keys.run(conn, ["new", "watcher", "laptop"])   # forgot it was there: say so
+    assert "The old one just stopped working." in again and await keys.owner(conn, text.splitlines()[-1]) is None
+    listed = (await keys.run(conn, ["list"])).splitlines()
+    assert [line.split(": made 20")[0] for line in listed] == ["watcher on laptop", "watcher on main"]
+    assert await keys.run(conn, ["revoke", "watcher", "LAPTOP"]) == "The key for the watcher on laptop is cancelled."
+    assert (await keys.run(conn, ["revoke", "watcher", "laptop"])).startswith("There's no key for the watcher on laptop.")
+    await keys.run(conn, ["revoke", "watcher"])
     assert await keys.run(conn, ["list"]) == "No keys."
-    for wrong in ([], ["new"], ["new", "toaster"], ["new", "app", "x"]):
-        assert "python -m assistant.keys new app" in await keys.run(conn, wrong)
-    with pytest.raises(ValueError):
-        await keys.new(conn, "toaster")
+
+
+async def test_wrong_key_commands_change_nothing(conn):
+    for wrong in ([], ["new"], ["new", "toaster"], ["revoke", "toaster"], ["new", "app", "my pc"], ["new", "app", ""],
+                  ["new", "app", "x" * 31], ["new", "app", "pc\n"], ["new", "app", "pc", "x"], ["list", "app"], ["old", "app"]):
+        assert "python -m assistant.keys new watcher laptop" in await keys.run(conn, wrong)
+    for part, device in (("toaster", "pc"), ("app", "my pc")):
+        with pytest.raises(ValueError):
+            await keys.new(conn, part, device)
+    assert await keys.run(conn, ["list"]) == "No keys."
 
 
 async def test_the_key_command_saves_what_it_prints(conn, monkeypatch, capsys):
     monkeypatch.setenv("DATABASE_URL", TEST_DB)
     await keys.main(["new", "app"])
-    assert await keys.owner(conn, capsys.readouterr().out.split()[-1]) == "app"
+    assert await keys.owner(conn, capsys.readouterr().out.split()[-1]) == ("app", "main")
 
 
 def test_port_and_host_settings():
