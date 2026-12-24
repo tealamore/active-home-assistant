@@ -14,7 +14,7 @@ import logging
 import math
 import socket
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from typing import Any
 
 import uvicorn
@@ -61,18 +61,18 @@ def error_response(status: int, code: str, message: str) -> JSONResponse:
 
 
 class Limiter:
-    """At most `per_minute` calls a minute for each name, refilled steadily."""
+    """At most `per_minute` calls a minute for each caller, refilled steadily."""
 
     def __init__(self, per_minute: int, clock=time.monotonic):
         self.per_minute, self.clock = per_minute, clock
-        self._left: dict[str, tuple[float, float]] = {}   # name -> (calls left, as of when)
+        self._left: dict[Hashable, tuple[float, float]] = {}   # caller -> (calls left, as of when)
 
-    def allow(self, name: str) -> bool:
+    def allow(self, caller: Hashable) -> bool:
         now = self.clock()
-        left, since = self._left.get(name, (self.per_minute, now))
+        left, since = self._left.get(caller, (self.per_minute, now))
         left = min(self.per_minute, left + (now - since) * self.per_minute / 60)
         allowed = left >= 1
-        self._left[name] = (left - 1 if allowed else left, now)
+        self._left[caller] = (left - 1 if allowed else left, now)
         return allowed
 
 
@@ -116,8 +116,8 @@ async def _authorize(request: Request, part: str) -> None:
         raise ApiError(401, "bad_key", "Missing or wrong key.")
     if not request.app.state.calls.allow(owner):
         raise ApiError(429, "slow_down", "Too many calls. Try again in a minute.")
-    if owner != part:
-        raise ApiError(403, "wrong_part", f"The {owner}'s key can't be used here.")
+    if owner[0] != part:
+        raise ApiError(403, "wrong_part", f"The {owner[0]}'s key can't be used here.")
 
 
 def _sound(value: Any) -> bool:

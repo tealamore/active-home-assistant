@@ -25,19 +25,25 @@ in `.env` (and in each program that calls it), then run `docker compose up -d`.
 
 ## Connect the app, the watcher and Obsidian
 
-Each program that calls the web server needs its own key. Make one with:
+Each program that calls the web server needs its own key on each device it runs
+on. Make one with:
 
 ```sh
-docker compose exec assistant python -m assistant.keys new app   # or watcher, or plugin
+docker compose exec assistant python -m assistant.keys new app phone
+docker compose exec assistant python -m assistant.keys new watcher pc
+docker compose exec assistant python -m assistant.keys new watcher laptop
+docker compose exec assistant python -m assistant.keys new plugin laptop
 ```
 
-The key is shown once and only a hash of it is stored. Making a new one, or
-`revoke app`, stops the old one at once. `list` shows which exist. So far the
-only call is `GET /v1/health`, which needs no key. [docs/web-server.md](docs/web-server.md)
-says what the server protects against.
+The device can be any short name. The key is shown once and only a hash of it is
+stored. Making a new one for the same program and device, or `revoke watcher
+laptop`, stops the old one at once and leaves the others alone. `list` shows
+which exist. So far the only call is `GET /v1/health`, which needs no key.
+[docs/web-server.md](docs/web-server.md) says what the server protects against.
 
-To reach it by another name, such as this PC's Tailscale name, add that name to
-`API_HOSTS` in `.env`.
+A program on another device, like your phone or laptop, can't use `127.0.0.1`. It
+reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in
+`.env`.
 
 ## Use it
 
