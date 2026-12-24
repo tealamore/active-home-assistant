@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import uuid4
 
 from telegram import ForceReply
 
@@ -21,7 +22,7 @@ async def start_timer(conn, text: str, now: datetime, tz) -> str:
     delta, label = parsed
     label = label[:MAX_LABEL] or "Timer"
     due = now + delta
-    await scheduler.schedule(conn, "timer", due, {"label": label})
+    await scheduler.schedule(conn, "timer", due, {"label": label, "id": str(uuid4())})
     return f"Timer set: {label}, in {fmt_duration(delta)} (at {due.astimezone(tz):%H:%M})."
 
 
@@ -42,11 +43,15 @@ async def cancel_timer(conn, event_id: int) -> str:
     return "Timer cancelled." if await scheduler.cancel(conn, event_id, kind="timer") else "That timer already finished."
 
 
-def timer_handler(notifier):
-    """Scheduler handler: the timer went off."""
+def timer_handler(notifier, app=None):
+    """Scheduler handler: the timer went off. `app` is the app's questions."""
     async def handle(conn, event: dict, late: bool, now: datetime) -> None:
         text = f"Timer: {event['payload'].get('label', 'Timer')}"
-        await notifier.send((scheduler.LATE_PREFIX if late else "") + text)
+        text = (scheduler.LATE_PREFIX if late else "") + text
+        if app is not None and await app.shown_by_app(conn, "timer"):
+            await app.ask(conn, "timer", None, text, now)
+        else:
+            await notifier.send(text)
     return handle
 
 

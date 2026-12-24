@@ -16,6 +16,7 @@ from .bandit.shadow import Bandit
 from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
+from .messages import Messenger
 from .morning import Morning
 from .new_day import NewDay
 from .notify import Notifier, SendError
@@ -53,6 +54,7 @@ class Service:
         self.pool = pool
         self.asana = asana
         self.notifier = notifier
+        self.messenger = notifier   # for plain messages: the app, once it can show them
         self.tz = tz
         self.handlers = handlers or {}
         self.monitor = SyncMonitor()
@@ -90,11 +92,11 @@ class Service:
             log.warning("Asana sync failed: %s", reason)
             msg = self.monitor.failure(reason)
             if msg:
-                await _try_send(self.notifier, msg)
+                await _try_send(self.messenger, msg)
             return f"Asana sync failed: {reason}"
         msg = self.monitor.success(now)
         if msg:
-            await _try_send(self.notifier, msg)
+            await _try_send(self.messenger, msg)
         return f"Synced {n} tasks from Asana."
 
     async def rules_once(self, now: datetime | None = None):
@@ -135,7 +137,7 @@ class Service:
 
     async def tell(self, text: str) -> None:
         """A plain message for you."""
-        await _try_send(self.notifier, text)
+        await _try_send(self.messenger, text)
 
     async def scheduler_once(self, now: datetime | None = None) -> int:
         now = now or datetime.now(timezone.utc)
@@ -211,19 +213,20 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
         "pool": pool, "tz": config.tz, "config": config,
     }, reporter, telegram_request)
     notifier = Notifier(app.bot, config.telegram_chat_id)
-    reporter.notifier = notifier
+    questions = Questions(config.tz)
+    messenger = reporter.notifier = Messenger(notifier, pool, questions)
     service = Service(pool, asana, notifier, config.tz, reporter=reporter)
-    questions = service.questions = Questions(config.tz)
+    service.questions, service.messenger = questions, messenger
     engine = questions.workflows = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
     service.handlers.update({
-        "timer": timer.timer_handler(notifier),
-        completion.KIND: completion.handler(asana, notifier),
+        "timer": timer.timer_handler(notifier, questions),
+        completion.KIND: completion.handler(asana, messenger),
         completion.SEND: completion.send_handler(asana),
-        completion.MESSAGE: completion.message_handler(notifier),
+        completion.MESSAGE: completion.message_handler(messenger),
         "nudge_again": rules.nudge_again_handler(notifier, questions),
         **engine.handlers(),
     })
-    service.on_failed = completion.failed_hook(notifier)
+    service.on_failed = completion.failed_hook(messenger)
     service.workflows = engine
     service.weather = make_weather(config, weather_transport)
     location = (config.latitude, config.longitude) if config.has_location else None
@@ -235,7 +238,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     if config.firebase_key is not None:
         firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
     engine.app = questions
-    service.pusher = questions.pusher = push.Pusher(firebase, pool, service.questions, notifier)
+    service.pusher = questions.pusher = push.Pusher(firebase, pool, questions, messenger)
     service.new_day = NewDay(pool, asana, config.tz, service.refresh, service.sync_lock)
     service.morning = service.questions.morning = Morning(
         pool, config.tz, service.questions, service.pusher, service.new_day, asana, service.sync_once, service.sync_lock)

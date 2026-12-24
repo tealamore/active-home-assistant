@@ -1,10 +1,13 @@
 """The phone app's calls. docs/web-server.md has the contract."""
 from __future__ import annotations
 
+from datetime import timedelta
+
+from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.routing import Route
 
-from .. import completion, push, views
+from .. import completion, push, scheduler, views
 from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, Questions
 from ..workflows import WORKFLOWS
@@ -14,6 +17,10 @@ from .server import ApiError, bad_field, read_json, route
 NOT_FOUND = ApiError(404, "not_found", "There's no such question.")
 # What completion.NotCompleted's codes mean for a call.
 REFUSED = {"unknown": (404, "not_found"), "not_a_block": (400, "bad_field"), "too_late": (409, "too_late")}
+
+
+def _timer(event: dict) -> dict:
+    return {"id": event["payload"]["id"], "label": event["payload"].get("label", "Timer"), "due_at": views.utc(event["due_at"])}
 
 
 class App:
@@ -126,7 +133,35 @@ class App:
         engine = self.questions.workflows
         async with request.app.state.pool.connection() as conn:
             await self.questions.settle(conn, request.app.state.now())
-            return {"workflows": [await engine.as_app(conn, w) for w in await engine.open_all(conn)], "timers": []}
+            return {"workflows": [await engine.as_app(conn, w) for w in await engine.open_all(conn)],
+                    "timers": [_timer(e) for e in await scheduler.pending(conn, kind="timer")]}
+
+    async def start_timer(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        id = str(fields.uuid(data.get("id"), "id"))
+        minutes = fields.whole(data.get("minutes"), "minutes", 1, 7 * 24 * 60)
+        if minutes is None:
+            raise bad_field("minutes is needed.")
+        label = fields.typed(data.get("label"), "label") or "Timer"
+        async with request.app.state.pool.connection() as conn:
+            await conn.execute(   # sent again because the reply got lost: the first one stands
+                "INSERT INTO scheduled_events (kind, due_at, payload) VALUES ('timer', %s, %s)"
+                " ON CONFLICT ((payload->>'id')) WHERE kind = 'timer' DO NOTHING",
+                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label})))
+            return {"timer": _timer(await self._timer_event(conn, id))}
+
+    async def cancel_timer(self, request: Request):
+        async with request.app.state.pool.connection() as conn:
+            event = await self._timer_event(conn, str(self._id(request)))
+            if event is None:
+                raise ApiError(404, "not_found", "There's no such timer.")
+            if event["status"] != "cancelled" and not await scheduler.cancel(conn, event["id"], kind="timer"):
+                raise ApiError(409, "too_late", "That timer already went off.")
+
+    @staticmethod
+    async def _timer_event(conn, id: str) -> dict | None:
+        cur = await conn.execute("SELECT * FROM scheduled_events WHERE kind = 'timer' AND payload->>'id' = %s", (id,))
+        return await cur.fetchone()
 
     @staticmethod
     async def _try(doing):
@@ -155,4 +190,6 @@ def routes(questions: Questions) -> list[Route]:
             route("DELETE", "/v1/completions/{id}", "app", app.undo),
             route("PUT", "/v1/device", "app", app.device),
             route("POST", "/v1/workflows", "app", app.start_workflow),
-            route("GET", "/v1/activity", "app", app.activity)]
+            route("GET", "/v1/activity", "app", app.activity),
+            route("POST", "/v1/timers", "app", app.start_timer),
+            route("DELETE", "/v1/timers/{id}", "app", app.cancel_timer)]

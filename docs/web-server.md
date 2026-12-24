@@ -112,6 +112,8 @@ device needs a GitHub key.
 | `GET /v1/questions?status=open` | `{"questions"}`: the open ones, newest first. With `status=recent`, the last 50. |
 | `POST /v1/workflows` | `{"kind": "laundry"}` starts a load: `{"started", "workflow"}`, or `false` with the one that's going |
 | `GET /v1/activity` | `{"workflows", "timers"}`: what's running now |
+| `POST /v1/timers` | `{"id", "minutes", "label"}` starts one. The same id never starts a second. |
+| `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
   a reply comes. An answer to an old question gets `ignored`, and only
