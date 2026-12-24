@@ -150,7 +150,7 @@ class Assistant:
                 old.unlink()
         return file
 
-    def _start(self, version: int) -> bool:
+    def start(self, version: int) -> bool:
         """Put this version's containers in place of the running ones. True once it answers."""
         if self.compose(version, "up", "-d", "--no-build", "--no-deps", *OURS).returncode:
             return False
@@ -165,7 +165,7 @@ class Assistant:
         state = self.home.state()
         old = state["current"]
         self.home.remember(swapping=version)   # if the PC goes off now, `finish` sorts it out
-        if self._start(version):
+        if self.start(version):
             return self._done(version, old)
         return self._go_back(version, old)
 
@@ -190,7 +190,7 @@ class Assistant:
 
     def _go_back(self, version: int, old: int) -> bool:
         log.warning("version %s doesn't answer, going back to %s", version, old)
-        back = self._start(old)
+        back = self.start(old)
         if not back:
             log.error("version %s doesn't answer either", old)
         self.home.remember(swapping=None, bad=sorted({*self.home.state()["bad"], version}))

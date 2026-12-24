@@ -66,6 +66,13 @@ A program on another device, like your phone or laptop, can't use `127.0.0.1`. I
 reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in
 `.env`.
 
+## Updates by themselves
+
+A small program on this PC can bring in what you merge: the assistant itself, and
+new versions of the watcher, the Firefox add-on and the app for it to hand out. It
+backs up the database first, and goes back if a new version doesn't answer.
+[docs/updater.md](docs/updater.md) has the setup.
+
 ## The start of each day
 
 At 12:01 AM the assistant can finish tasks from earlier days that got two thirds
@@ -173,7 +180,8 @@ weather off.
 ## Back up
 
 `scripts/backup.sh` dumps the database to `backups/` and keeps 14 days. Add it
-to cron (the script header has the line), and do one test restore.
+to cron (the script header has the line), and do one test restore. The
+[updater](docs/updater.md) makes a backup of its own before each update.
 
 ## Develop
 

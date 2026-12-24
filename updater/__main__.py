@@ -3,7 +3,9 @@
     python -m updater setup     asks for the GitHub key, and starts the updater when you sign in
     python -m updater status    what's installed, and what's waiting
     python -m updater now       looks for updates right away
+    python -m updater restart   starts the assistant again, after you changed .env
     python -m updater trust     counts everything on main now as yours, if something else held it up
+    python -m updater key       asks for a new GitHub key, when the old one has expired
     python -m updater off       no longer starts it when you sign in
 """
 from __future__ import annotations
@@ -77,6 +79,7 @@ class Updater:
                 here = builds.put(self.github, part, run, updates)
             except Refused as e:
                 log.warning("not taking the %s's version %s: %s", part, run.version, e)
+                self.assistant.tell(part, run.version, "failed")
                 continue
             if here:
                 log.info("the %s's version %s is here", part, run.version)
@@ -122,7 +125,7 @@ class Updater:
             self.assistant.tell("assistant", version, "failed")
 
 
-def run(own: Home, updater: Updater) -> None:
+def run(own: Home, updater) -> None:
     wait = FIRST
     while True:
         now = own.path / "now"
@@ -131,13 +134,28 @@ def run(own: Home, updater: Updater) -> None:
                 break
             time.sleep(5)
         now.unlink(missing_ok=True)
-        wait = HOURLY if updater.look() else SOONER
+        wait = HOURLY if updater().look() else SOONER
 
 
 # ---------- setting it up ----------
 
+def new_key(own: Home, github, ask) -> dict[str, str]:
+    """Ask for the GitHub key and save it if it works. Returns each repository's newest commit."""
+    key = ask("Paste the GitHub key (it doesn't show), and press Enter: ").strip()
+    if not re.fullmatch(r"github_pat_\w{20,}", key, re.ASCII):
+        raise Refused("That isn't a fine-grained GitHub key. docs/updater.md says how to make one.")
+    try:
+        heads = {repo: github(key).head(repo) for repo, _ in PARTS.values()}
+    except (Refused, Unreachable) as e:
+        raise Refused(f"{e}. The key needs to read all three repositories. docs/updater.md says how to make it.") from None
+    own.save_key("github", key)
+    return heads
+
+
 def setup(own: Home, github=GitHub, ask=getpass.getpass, docker=("docker",)) -> str:
     settings = Path.cwd()
+    if "WindowsApps" in sys.executable:   # Windows keeps what it saves where Docker and the sign-in don't look
+        return "This Python is the Microsoft Store's, which can't do this. Install the one from python.org and try again."
     if not (settings / ".env").is_file() or not (settings / "docker-compose.yml").is_file():
         return "Run this in the assistant's folder, the one with your .env in it."
     own.make()
@@ -147,15 +165,10 @@ def setup(own: Home, github=GitHub, ask=getpass.getpass, docker=("docker",)) -> 
     if made.returncode:
         return "The assistant isn't running. Start it with docker compose up -d --build, and try again."
     own.save_key("assistant", made.stdout.decode().split()[-1])
-    key = ask("Paste the GitHub key (it doesn't show), and press Enter: ").strip()
-    if not re.fullmatch(r"github_pat_\w{20,}", key, re.ASCII):
-        return "That isn't a fine-grained GitHub key. docs/updater.md says how to make one."
     try:
-        trusted = {repo: github(key).head(repo) for repo, _ in PARTS.values()}
-    except (Refused, Unreachable) as e:
-        return f"{e}. The key needs to read all three repositories. docs/updater.md says how to make it."
-    own.save_key("github", key)
-    own.remember(trusted=trusted)
+        own.remember(trusted=new_key(own, github, ask))
+    except Refused as e:
+        return str(e)
     first = own.versions / "0"
     shutil.rmtree(first, ignore_errors=True)
     shutil.copytree(ROOT / "updater", first / "updater", ignore=shutil.ignore_patterns("__pycache__"))
@@ -178,7 +191,7 @@ def script(python: Path | str, file: Path | str) -> str:
             f'start "" /d "%USERPROFILE%" "{python}" -I "{file}"\r\n')
 
 
-def status(own: Home, assistant: Assistant) -> str:
+def status(own: Home, assistant: Assistant, github: GitHub) -> str:
     try:
         running = assistant.version()
         lines = ["The assistant " + ("doesn't answer." if running is None else f"runs version {running}."
@@ -186,6 +199,10 @@ def status(own: Home, assistant: Assistant) -> str:
         lines += [f"{part}: {builds.newest(assistant.updates_folder() / part) or 'nothing yet'}" for part in builds.FILES]
     except NotNow as e:
         lines = [f"{e}."]
+    try:
+        github.head(PARTS["assistant"][0])
+    except (Refused, Unreachable) as e:
+        lines.append(f"{e}. If the key has expired, make a new one and run python -m updater key.")
     if bad := own.state()["bad"]:
         lines.append(f"Skipped, because they didn't work: {', '.join(map(str, bad))}")
     return "\n".join(lines)
@@ -200,7 +217,7 @@ def main(args: list[str], own: Home | None = None) -> int:
         startup().unlink(missing_ok=True)
         print("The updater won't start by itself any more.")
         return 0
-    if not (own.path / "github.key").is_file() or args not in (["run"], ["now"], ["status"], ["trust"]):
+    if not (own.path / "github.key").is_file() or args not in (["run"], ["now"], ["status"], ["restart"], ["trust"], ["key"]):
         print(__doc__ if args else "Run setup first.\n\n" + __doc__)
         return starter.CANNOT_RUN
     assistant = Assistant(own)
@@ -209,17 +226,26 @@ def main(args: list[str], own: Home | None = None) -> int:
         (own.path / "now").touch()
         print("It looks within a few seconds. What it does is in", own.path / "updater.log")
     elif args == ["status"]:
-        print(status(own, assistant))
+        print(status(own, assistant, github))
+    elif args == ["restart"]:
+        answers = assistant.start(own.state()["current"])
+        print("The assistant is running." if answers else "The assistant doesn't answer. See docker compose logs assistant.")
     elif args == ["trust"]:
         own.remember(trusted={repo: github.head(repo) for repo, _ in PARTS.values()})
         print("Everything that's on main now counts as yours.")
+    elif args == ["key"]:
+        try:
+            new_key(own, GitHub, getpass.getpass)
+            print("The new key works, and the updater uses it from now on.")
+        except Refused as e:
+            print(e)
     else:
         with OnlyOne(own) as only:
             if not only:
                 return starter.CANNOT_RUN
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=[
                 logging.handlers.RotatingFileHandler(own.path / "updater.log", maxBytes=200_000, backupCount=1, encoding="utf-8")])
-            run(own, Updater(own, github, assistant))
+            run(own, lambda: Updater(own, GitHub(own.key("github")), assistant))   # the key can be a new one
     return 0
 
 

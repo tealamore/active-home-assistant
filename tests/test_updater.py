@@ -150,6 +150,12 @@ def test_setup_goes_wrong(tmp_path, github, monkeypatch, wrong, said):
     p.server.shutdown()
 
 
+def test_setup_with_the_stores_python(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "executable", "C:\\Users\\teal\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe")
+    assert "Install the one from python.org" in program.setup(home.Home(tmp_path / "home"))
+    assert not (tmp_path / "home").exists()
+
+
 def test_setup_on_windows(tmp_path, github, monkeypatch):
     monkeypatch.setattr(home, "WINDOWS", True)
     monkeypatch.setenv("APPDATA", str(tmp_path))
@@ -326,6 +332,7 @@ def test_an_app_that_its_workflow_did_not_release(pc, github, caplog):
     github.build_app(8, github.repos[APP].commit(), by="someone")
     pc.look()
     assert builds.newest(pc.updates / "app") == 0 and "wasn't put there by its workflow" in caplog.text
+    assert pc.told == [("app", 8, "failed")]
 
 
 def test_no_signing_key_for_the_app_yet(pc, github):
@@ -448,15 +455,15 @@ def test_it_goes_back_to_the_one_you_built_by_hand(pc, github):
 def test_the_pc_goes_off_during_the_swap(pc, github, monkeypatch, broken):
     release(github, 42)
     pc.plan(broken=broken)
-    start = assistant.Assistant._start
+    start = assistant.Assistant.start
 
     def power_cut(self, version):
         start(self, version)
         raise KeyboardInterrupt
-    monkeypatch.setattr(assistant.Assistant, "_start", power_cut)
+    monkeypatch.setattr(assistant.Assistant, "start", power_cut)
     with pytest.raises(KeyboardInterrupt):
         pc.updater().look()
-    monkeypatch.setattr(assistant.Assistant, "_start", start)
+    monkeypatch.setattr(assistant.Assistant, "start", start)
     pc.plan(fails=["version"])   # Docker takes a while to start
     assert pc.look() is False and pc.home.state()["swapping"] == 42
     pc.plan(fails=[])
@@ -615,6 +622,32 @@ def test_the_commands(pc, github, monkeypatch, capsys):
     for args in ([], ["setup", "x"], ["nonsense"]):
         assert program.main(args, pc.home) == starter.CANNOT_RUN
     assert program.main(["run"], home.Home(pc.home.path / "elsewhere")) == starter.CANNOT_RUN
+
+
+def test_restart_after_changing_the_settings(pc, github, monkeypatch, capsys):
+    """docker compose up in your own folder would bring back the version that was built there."""
+    monkeypatch.setattr(program, "Assistant", lambda own: assistant.Assistant(own, docker=pc.command))
+    release(github, 42)
+    pc.look()
+    pc.plan()
+    assert program.main(["restart"], pc.home) == 0 and pc.running() == "42" and "is running" in capsys.readouterr().out
+    pc.plan(fails=[" up "])
+    assert program.main(["restart"], pc.home) == 0 and "doesn't answer" in capsys.readouterr().out
+
+
+def test_a_new_key(pc, github, monkeypatch, capsys):
+    """The running updater takes it at its next look. What counts as yours stays as it was."""
+    monkeypatch.setattr(program, "Assistant", lambda own: assistant.Assistant(own, docker=pc.command))
+    monkeypatch.setattr(program, "GitHub", lambda key: GitHub(key, github.url))
+    before = pc.home.state()
+    github.repos[APP].commit(by=None)
+    (pc.home.path / "github.key").write_text("github_pat_" + "b" * 30)
+    program.main(["status"], pc.home)
+    assert "GitHub answered 401" in (out := capsys.readouterr().out) and "python -m updater key" in out and "bbb" not in out
+    for typed, said in (("ghp_x", "isn't a fine-grained"), (KEY, "The new key works")):
+        monkeypatch.setattr(program.getpass, "getpass", lambda _: typed)
+        assert program.main(["key"], pc.home) == 0 and said in capsys.readouterr().out
+    assert pc.home.key("github") == KEY and pc.home.state() == before
 
 
 def test_running(pc, github, monkeypatch):
