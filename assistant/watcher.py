@@ -63,6 +63,7 @@ class Seen:
     watching: bool                  # at least one watcher is there to say
     game: str | None = None
     since: datetime | None = None   # None if no game is in front
+    at: datetime | None = None      # when that was reported
 
 
 async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
@@ -74,7 +75,7 @@ async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
     if not games:
         return Seen(bool(seen))
     first = min(games, key=lambda w: w["game_since"])
-    return Seen(True, first["game"], first["game_since"])
+    return Seen(True, first["game"], first["game_since"], max(w["received_at"] for w in games))
 
 
 async def lists(conn) -> dict[str, list[str]]:

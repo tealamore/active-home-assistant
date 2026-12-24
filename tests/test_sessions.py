@@ -71,8 +71,11 @@ async def world(conn, monkeypatch, google):
 
 async def passes(world, minutes: float, *computers, step: int = 60):
     """Time goes by, with reports from these computers (the PC if none are named)."""
-    for _ in range(round(minutes * 60 / step)):
-        world.clock.advance(seconds=step)
+    left = round(minutes * 60)
+    while left > 0:   # in longer steps at first, so that an evening doesn't take all day
+        stride = 240 if left > 240 else min(step, left)
+        left -= stride
+        world.clock.advance(seconds=stride)
         for computer in computers or [world.pc]:
             await computer.report()
         await world.tick()
@@ -104,8 +107,7 @@ async def asked(world) -> dict:
 async def ringing(world, option="60") -> dict:
     """Play until the time is up."""
     session, _ = await reply(world, await asked(world), option)
-    while (left := (datetime.fromisoformat(session["ring_at"]) - world.clock.now).total_seconds()) > 0:
-        await passes(world, min(left, 60) / 60, step=min(int(left), 60))
+    await passes(world, (datetime.fromisoformat(session["ring_at"]) - world.clock.now).total_seconds() / 60)
     _, q = await now(world)
     assert (q["kind"], q["alert"]) == ("time_up", "ring")
     return q
@@ -439,7 +441,11 @@ async def test_the_pc_shuts_down_right_after_the_game(world):
     pushed(world)
     world.clock.advance(seconds=3)
     await world.pc.close(stopping=True)
-    assert pushed(world) == ["session_closed"]   # at once: there may be no later
+    for _ in range(100):   # at once, though after the reply: there may be no later
+        if world.pushes:
+            break
+        await asyncio.sleep(0.02)
+    assert pushed(world) == ["session_closed"]
 
 
 async def test_only_the_watcher_stops(world):
@@ -544,9 +550,13 @@ async def test_an_app_that_cannot_show_it_yet(world):
 
 # ---------- chores that change meanwhile ----------
 
+def crossed_off_in_asana(world, gid: str):
+    world.asana.tasks[gid].update(completed=True, completed_at=world.clock.now.isoformat())
+
+
 async def test_the_chore_gets_crossed_off_before_the_ring(world):
     session, _ = await reply(world, await asked(world), "60")
-    world.asana.complete("1", world.clock.now)
+    crossed_off_in_asana(world, "1")
     await world.sync()
     pushed(world)
     await passes(world, 1)
@@ -557,7 +567,7 @@ async def test_the_chore_gets_crossed_off_before_the_ring(world):
 
 async def test_the_chore_gets_crossed_off_while_it_rings(world):
     await ringing(world)
-    world.asana.complete("1", world.clock.now)
+    crossed_off_in_asana(world, "1")
     await world.sync()
     await passes(world, 1)
     assert (await now(world))[1]["kind"] == "how_long"   # that was the break

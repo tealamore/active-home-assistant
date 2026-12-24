@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 from psycopg import sql
 
-from . import settings, views, watcher
+from . import pick, settings, views, watcher
 from .chore import Chore
 from .timeutil import is_quiet, quiet_end
 
@@ -99,19 +99,19 @@ class Sessions:
         if s is None:
             if seen.since is None:
                 return
-            s = {"id": uuid4(), "kind": "game", "name": seen.game, "started_at": seen.since, "seen_at": now, "checked_at": now}
+            s = {"id": uuid4(), "kind": "game", "name": seen.game, "started_at": seen.since, "seen_at": seen.at, "checked_at": now}
             cur = await conn.execute(
                 "INSERT INTO sessions (id, kind, name, started_at, seen_at, checked_at) VALUES (%(id)s, %(kind)s, %(name)s,"
                 " %(started_at)s, %(seen_at)s, %(checked_at)s) RETURNING *", s)
             s = await cur.fetchone()
         if seen.since is not None:
-            await self._playing(conn, s, now)
+            await self._playing(conn, s, seen.at, now)
         elif seen.watching:
             await self._away(conn, s, now, sure=last_words is not None)
 
-    async def _playing(self, conn, s: dict, now: datetime) -> None:
+    async def _playing(self, conn, s: dict, seen_at: datetime, now: datetime) -> None:
         back = s["closed"]
-        await self._set(conn, s, seen_at=now, away_since=None, closed=False)
+        await self._set(conn, s, seen_at=max(seen_at, s["seen_at"]), away_since=None, closed=False)
         if back:
             await self._come_back(conn, s, now)
         await self._ask_how_long(conn, s, now)
@@ -123,7 +123,8 @@ class Sessions:
         waited = now - s["away_since"] >= timedelta(seconds=await settings.number(conn, "closed_seconds"))
         if s["closed"] or s["paused"] or not (waited or sure):
             return
-        await self._set(conn, s, closed=True, version=s["version"] + 1)
+        # A phone that never heard of this game needs no push, here or when it ends.
+        await self._set(conn, s, closed=True, version=s["version"] + (s["asked"] or s["version"] > 0))
         gone_at = s["seen_at"] + await self._minutes(conn, "session_gap_minutes")
         # A ring still to come waits: it shows only if you're back by then.
         await conn.execute("UPDATE questions SET show_at = %s, expires_at = NULL WHERE status = 'open' AND session_id = %s"
@@ -160,7 +161,6 @@ class Sessions:
         cur = await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id = %s"
                                  " RETURNING kind, asked_already", (s["id"],))
         promised = any(q["kind"] == "time_up" and (s["planned"] or q["asked_already"]) for q in await cur.fetchall())
-        # A phone that never heard of it needs no push.
         await self._set(conn, s, ended_at=now, version=s["version"] + (s["asked"] or s["version"] > 0),
                         ring_at=None, heads_up_at=None)
         chore = self._chore(s)
@@ -195,9 +195,12 @@ class Sessions:
         return await settings.rest_until(conn) if await settings.resting(conn, now) else None
 
     async def _top(self, conn, now: datetime) -> Chore:
-        """The first chore on the list you'd choose from."""
+        """The first chore on the list you'd choose from, without what you put off for today."""
+        units, _ = await pick.candidates(conn, now, self.tz)
+        fine = {(u.task["external_id"], u.subtask) for u in units}
         for t in await views.choices(conn, now, self.tz):
-            return Chore(t["gid"], t["pick"]["label"], t["pick"]["subtask"], t["pick"]["block_minutes"])
+            if (t["gid"], t["pick"]["subtask"]) in fine:
+                return Chore(t["gid"], t["pick"]["label"], t["pick"]["subtask"], t["pick"]["block_minutes"])
         return NO_CHORE
 
     async def ring(self, conn, s: dict, at: datetime, chore: Chore | None, now: datetime, *, snoozes_left: int = 2,
@@ -268,7 +271,7 @@ class Sessions:
         seen = await watcher.look(conn, now)
         if seen.since is None:
             return None   # `check` ends it if you don't come back
-        await self._set(conn, s, seen_at=now, away_since=None, closed=False)
+        await self._set(conn, s, seen_at=seen.at, away_since=None, closed=False)
         return await self._ask_how_long(conn, s, now)
 
     async def stopped(self, conn, s: dict, now: datetime) -> None:

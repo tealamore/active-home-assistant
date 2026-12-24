@@ -524,6 +524,7 @@ class Questions:
         async with self._alone(conn):
             if await watcher.save(conn, device, report, now):
                 await self.sessions.check(conn, now, last_words=device if report.stopping else None)
+                await self.sessions.keep_going(conn, now)
 
     async def settle(self, conn, now: datetime) -> None:
         """Close what ran out or no longer applies, and keep back what shouldn't show now. Safe to
