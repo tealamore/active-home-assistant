@@ -127,8 +127,8 @@ device needs a GitHub key.
 - The same `answer_id` always gets the same reply, so send an answer again until
   a reply comes. An answer to an old question gets `ignored`. `completed` still counts
   then, and so does a step of the laundry until it moves on. So does an answer that you
-  gave before the question ran out, if you've said nothing else since: for a game's
-  question as long as you're playing, and for others up to an hour later.
+  gave before the question ran out, up to an hour later, if you've said nothing else
+  since. For a game's question, you also have to be still playing.
 - `answered_at` is when you tapped. Snoozes and waits count from it, so answers
   sent late still come out right. A time in the future counts as now, and one from
   before the question was asked as the moment it was asked.

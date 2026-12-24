@@ -276,9 +276,12 @@ class Sessions:
         await self._set(conn, s, muted=True, ring_at=None, heads_up_at=None, ring_question_id=None, version=s["version"] + 1)
 
     async def resume(self, conn, s: dict, now: datetime, ask: bool = True) -> UUID | None:
-        """The chore is out of the way. If you're still playing, ask how long again."""
-        await self._set(conn, s, paused=False, asked=not ask, planned=False, gid=None, chore=None, subtask=None,
-                        block_minutes=None, version=s["version"] + 1)
+        """The chore is out of the way. If you're still playing, ask how long again. After a late answer,
+        a ring or that question may be there already."""
+        await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id = %s", (s["id"],))
+        await self._set(conn, s, paused=False, asked=not ask, planned=False, ring_at=None, heads_up_at=None,
+                        ring_question_id=None, gid=None, chore=None, subtask=None, block_minutes=None,
+                        version=s["version"] + 1)
         seen = await watcher.look(conn, now)
         if seen.since is None:
             return None   # `check` ends it if you don't come back
@@ -333,7 +336,6 @@ class Sessions:
             return
         if not await self.questions.still_open(conn, chore):
             if q["show_at"] <= now:   # crossed off while it rang: that was the break
-                await self._drop_ring(conn, s)
                 await self.resume(conn, s, now)
                 return
             await self.ring(conn, s, s["ring_at"], None, now, snoozes_left=q["snoozes_left"], heads_up_at=s["heads_up_at"],

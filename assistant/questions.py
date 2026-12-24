@@ -338,6 +338,8 @@ class Questions:
             return False
         if not q["show_at"] - CLOCKS <= a.answered_at <= min(q["expires_at"] + CLOCKS, now):
             return False
+        if now - a.answered_at > await self._time(conn, "in_progress_minutes"):
+            return False   # whatever you started is over by now, and a ring could come at night
         cur = await conn.execute(   # you've said something else since
             "SELECT 1 FROM answers a JOIN questions o ON o.id = a.question_id WHERE a.accepted AND o.kind = ANY(%s)"
             " AND o.session_id IS NOT DISTINCT FROM %s AND LEAST(a.answered_at, a.received_at) > %s LIMIT 1",
@@ -346,8 +348,6 @@ class Questions:
             return False
         if q["session_id"] is not None:
             return await self.sessions.unanswered(conn, q)
-        if now - a.answered_at > await self._time(conn, "in_progress_minutes"):
-            return False   # whatever you started is over by now
         if q["kind"] == "blocked_by":
             await settings.let_go(conn, "not_today")
         return True
