@@ -123,11 +123,12 @@ class NotCompleted(Exception):
 
 @dataclass(frozen=True)
 class Saved:
-    status: str                      # 'completed' or 'already_completed'
+    status: str                      # 'completed', 'already_completed' or 'not_found'
     undo_until: datetime | None
 
 
 ALREADY = Saved("already_completed", None)
+NOT_FOUND = Saved("not_found", None)   # the subtask was renamed or taken off the list, so nothing was completed
 
 
 async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, now: datetime,
@@ -135,7 +136,7 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
     """Complete a task, one subtask of it, or a block of a task like "Research (t 120)".
 
     The same id again gets the same answer and changes nothing. Something already completed
-    gets ALREADY."""
+    gets ALREADY, and a subtask that isn't there any more NOT_FOUND."""
     left_open = 0
     async with conn.transaction():
         # The task's row is the lock: two requests at once, or a sync, go one after the other.
@@ -160,7 +161,8 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
         elif subtask is not None:
             done = await _tick(conn, task, subtask)
             if done is None:
-                return ALREADY
+                there = subtask_name(subtask) in {subtask_name(s["text"]) for s in task["subtasks"]}
+                return ALREADY if there else NOT_FOUND
             left_open = done["same"] - 1
             kind = "pomodoro" if done["repeats"] > 1 else "subtask"
             record = await crossed.record(conn, kind, task, subtask, done["minutes"], when, now)

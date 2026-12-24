@@ -19,7 +19,6 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from . import completion, crossed, morning, pick, rules, settings, tasks, views, watcher, workflows
-from .asana.parse import subtask_name
 from .chore import NUDGES, Chore
 from .sessions import Sessions
 from .timeutil import is_quiet, quiet_end
@@ -283,8 +282,8 @@ class Questions:
 
     async def answer(self, conn, id: UUID, a: Answer, now: datetime, told: str | None = None) -> dict:
         """Handle an answer and return the reply. The same answer again gets the same reply, and an
-        answer to an old question is ignored, except that something you completed still counts. It's
-        also ignored if what you completed couldn't be saved."""
+        answer to an old question is ignored, except that something you completed still counts, and
+        so does a step of the laundry that hasn't moved on. It's also ignored if what you completed couldn't be saved."""
         async with self._alone(conn):
             cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
             q = await cur.fetchone()
@@ -298,12 +297,17 @@ class Questions:
                 raise BadAnswer(f"{q['kind']} has no such option.")
             # Your phone may have been offline: what counts is when you tapped.
             at = min(max(a.answered_at, q["show_at"]), now)
+            if q["kind"] == "workflow" and q["status"] == "replaced":   # reminded since you tapped
+                cur = await conn.execute(
+                    "SELECT * FROM questions WHERE status = 'open' AND workflow_id = %s AND workflow_seq = %s"
+                    " AND workflow_state = %s", (q["workflow_id"], q["workflow_seq"], q["workflow_state"]))
+                q = await cur.fetchone() or q
             if q["status"] == "open":
                 if a.option not in options(q) and a.option != "stopped":
                     raise BadAnswer("That option isn't offered on this question.")
                 named = await self._named(conn, a, now) if a.option in ("other", "task") else None
                 accepted = a.option != "completed" or await self._complete(conn, q, a, at, now)
-                await conn.execute("UPDATE questions SET status = 'answered' WHERE id = %s", (id,))
+                await conn.execute("UPDATE questions SET status = 'answered' WHERE id = %s", (q["id"],))
                 if q["kind"] == "morning":
                     next_id = None if a.option == "keep" else await self.morning.after(conn, now, told)
                 else:
@@ -479,12 +483,7 @@ class Questions:
                                           block_minutes=q["block_minutes"], completed_at=at, now=now)
         except completion.NotCompleted:
             return False   # the task left your list, or changed, while you were doing it
-        if saved != completion.ALREADY or q["subtask"] is None:
-            return True
-        # Done already, or was it renamed or taken off the list?
-        task = await tasks.by_gid(conn, q["gid"])
-        return task["completed_at"] is not None or subtask_name(q["subtask"]) in {
-            subtask_name(s["text"]) for s in task["subtasks"]}
+        return saved != completion.NOT_FOUND
 
     async def _running(self, conn, q: dict, now: datetime) -> UUID | None:
         """It runs by itself: remember that about it, ask again when it should be done, and offer
@@ -524,7 +523,7 @@ class Questions:
         if a.option == "completed":
             await self._respond(conn, q, "done", None, now)
         else:
-            await rules.respond(conn, q["suggestion_id"], a.option, now, self.tz)
+            await rules.respond(conn, q["suggestion_id"], a.option, at, self.tz)
 
     async def still_open(self, conn, chore: Chore) -> bool:
         if chore.gid is None:
