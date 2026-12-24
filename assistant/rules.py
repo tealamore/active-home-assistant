@@ -319,9 +319,8 @@ async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = N
     return None
 
 
-async def free(conn, notifier, now, tz, rng=None, bandit=None, kind: str = "free") -> str | None:
-    """'I'm free': suggest something now. A direct reply, so the engine's limits don't apply,
-    but done, dismissed, snoozed and passed-over tasks are still skipped."""
+async def suggestion(conn, now, tz, bandit=None, kind: str = "free", rng=None) -> Candidate | None:
+    """One pick for when you say you're free, by the models if they're live."""
     cands = None
     if bandit is not None and await bandit.live(conn):
         cands = await bandit.guarded(conn, "choosing a task", r4_suggest(
@@ -329,9 +328,17 @@ async def free(conn, notifier, now, tz, rng=None, bandit=None, kind: str = "free
     if cands is None:
         cands = await r4_suggest(conn, now, tz, rng, ignore_limits=True)
     if not cands:
+        return None
+    cands[0].rule = "free"
+    return cands[0]
+
+
+async def free(conn, notifier, now, tz, rng=None, bandit=None, kind: str = "free") -> str | None:
+    """'I'm free': suggest something now. A direct reply, so the engine's limits don't apply,
+    but done, dismissed, snoozed and passed-over tasks are still skipped."""
+    c = await suggestion(conn, now, tz, bandit, kind, rng)
+    if c is None:
         return "Nothing to suggest right now. Enjoy the free time!"
-    c = cands[0]
-    c.rule = "free"
     on_sent = bandit.on_sent(c, now, kind) if bandit is not None else None
     if not await send(conn, notifier, c, now, on_sent):
         return "I couldn't send that, Telegram seems to be down."

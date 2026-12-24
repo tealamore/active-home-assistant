@@ -62,14 +62,16 @@ async def held_back(conn, now: datetime, tz) -> bool:
                              "      OR (kind = 'nudge' AND show_at > created_at)) LIMIT 1")
     if await cur.fetchone() is not None:
         return True
+    cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
+    last, gap = (await cur.fetchone())["at"], timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
+    return (await sent_today(conn, now, tz) >= await settings.number(conn, "nudges_a_day")
+            or (last is not None and now - last < gap))
+
+
+async def sent_today(conn, now: datetime, tz) -> int:
     day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
-    cur = await conn.execute(
-        "SELECT count(*) FILTER (WHERE sent_at >= %s) AS today, max(sent_at) AS last FROM suggestions WHERE rule = %s",
-        (day_start, RULE))
-    sent = await cur.fetchone()
-    gap = timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
-    return (sent["today"] >= await settings.number(conn, "nudges_a_day")
-            or (sent["last"] is not None and now - sent["last"] < gap))
+    cur = await conn.execute("SELECT count(*) AS n FROM suggestions WHERE rule = %s AND sent_at >= %s", (RULE, day_start))
+    return (await cur.fetchone())["n"]
 
 
 def _clock_time(moment: datetime, tz) -> str:

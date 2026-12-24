@@ -108,6 +108,12 @@ async def saw(conn, part: str, device: str, version: int, now: datetime) -> None
         " DO UPDATE SET version = EXCLUDED.version, seen_at = EXCLUDED.seen_at", (part, device, version, now))
 
 
+async def versions(conn) -> list[dict]:
+    """What each program on each device last said it has. The assistant's own comes first."""
+    cur = await conn.execute("SELECT part, device, version, seen_at FROM versions ORDER BY part, device")
+    return [{"part": "assistant", "device": None, "version": own_version(), "seen_at": None}, *await cur.fetchall()]
+
+
 async def in_the_way(conn, now: datetime) -> datetime | None:
     """When the last of what's coming up is over, if anything is due in the next 15 minutes."""
     cur = await conn.execute(

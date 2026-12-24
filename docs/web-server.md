@@ -114,6 +114,10 @@ device needs a GitHub key.
 | `GET /v1/activity` | `{"workflows", "timers"}`: what's running now |
 | `POST /v1/timers` | `{"id", "minutes", "label"}` starts one. The same id never starts a second. |
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
+| `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |
+| `PUT /v1/rest` | `{"minutes"}` or `{"tonight": true}` starts a rest, 0 ends it: `{"rest_until"}` |
+| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
+| `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
   a reply comes. An answer to an old question gets `ignored`, and only
