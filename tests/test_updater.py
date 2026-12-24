@@ -634,8 +634,9 @@ def test_docker_stops_during_the_swap(pc, github, caplog, fine):
     assert pc.home.state()["bad"] == ([] if fine else [42])
 
 
-def test_the_first_start_does_nothing(pc, github):
+def test_the_first_start_does_nothing(pc, github, monkeypatch):
     """After Docker was cut off, its first `up` only clears away what was left. The version is fine."""
+    monkeypatch.setattr(assistant, "ANSWERS_WITHIN", 30)
     release(github, 42)
     pc.plan(does_nothing=1)
     assert pc.look() == "again" and pc.running() == "42" and pc.home.state()["bad"] == []
