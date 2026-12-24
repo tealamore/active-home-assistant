@@ -95,6 +95,11 @@ async def hold(conn, until: datetime, reason: str) -> None:
         await put(conn, "nudge_hold", {"until": until.isoformat(), "reason": reason})
 
 
+async def let_go(conn, reason: str) -> None:
+    """End a hold, if this is what it's for."""
+    await conn.execute("DELETE FROM settings WHERE key = 'nudge_hold' AND value->>'reason' = %s", (reason,))
+
+
 async def held_until(conn) -> datetime | None:
     raw = await get(conn, "nudge_hold")
     return datetime.fromisoformat(raw["until"]) if raw else None

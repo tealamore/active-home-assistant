@@ -230,6 +230,15 @@ class Sessions:
         s = await self._open(conn) if q["session_id"] is not None else None
         return s if s is not None and s["id"] == q["session_id"] else None
 
+    async def unanswered(self, conn, q: dict) -> bool:
+        """You did answer this, and it only arrives now. Whether the game is still where you left it."""
+        s = await self.of(conn, q)
+        if s is None or s["paused"] or s["closed"] or (q["kind"] == "pick_chore" and s["ring_at"] is None):
+            return False
+        if s["muted"]:   # it went quiet because nobody seemed to be there
+            await self._set(conn, s, muted=False)
+        return True
+
     async def how_long(self, conn, s: dict, option: str, at: datetime, now: datetime) -> UUID | None:
         if option == "no_plan":
             await self._check_in(conn, s, at, now)

@@ -26,6 +26,8 @@ from .workflows import WORKFLOWS
 
 MESSAGES = ["timer", "notice"]   # each of these stands by itself: a new one never replaces another
 ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:], "deadline"]   # these go away once their task is done
+GAME = ["how_long", "pick_chore", "time_up"]
+CLOCKS = timedelta(minutes=1)   # your phone's clock and this one can differ
 LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
 LABELS = {
     "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this", "another": "Something else"},
@@ -282,8 +284,9 @@ class Questions:
 
     async def answer(self, conn, id: UUID, a: Answer, now: datetime, told: str | None = None) -> dict:
         """Handle an answer and return the reply. The same answer again gets the same reply, and an
-        answer to an old question is ignored, except that something you completed still counts, and
-        so does a step of the laundry that hasn't moved on. It's also ignored if what you completed couldn't be saved."""
+        answer to an old question is ignored, with three exceptions: something you completed, a step of
+        the laundry that hasn't moved on, and one that you gave before the question ran out. It's also
+        ignored if what you completed couldn't be saved."""
         async with self._alone(conn):
             cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
             q = await cur.fetchone()
@@ -302,7 +305,7 @@ class Questions:
                     "SELECT * FROM questions WHERE status = 'open' AND workflow_id = %s AND workflow_seq = %s"
                     " AND workflow_state = %s", (q["workflow_id"], q["workflow_seq"], q["workflow_state"]))
                 q = await cur.fetchone() or q
-            if q["status"] == "open":
+            if q["status"] == "open" or await self._in_time(conn, q, a, now):
                 if a.option not in options(q) and a.option != "stopped":
                     raise BadAnswer("That option isn't offered on this question.")
                 named = await self._named(conn, a, now) if a.option in ("other", "task") else None
@@ -324,6 +327,30 @@ class Questions:
                 (a.id, id, a.option, named.gid if named else None, named.name if named else None, a.answered_at, now,
                  accepted, Jsonb(reply)))
             return reply
+
+    async def _in_time(self, conn, q: dict, a: Answer, now: datetime) -> bool:
+        """Whether you answered before this ran out, and it still fits. If so, what followed from your
+        silence is taken back. A time from before it was asked, or from the future, is a wrong clock and
+        doesn't count: the answer came after the end, and nothing says that you gave it earlier."""
+        if q["status"] != "expired" or q["expires_at"] is None or q["kind"] not in [*NUDGES, *GAME]:
+            return False
+        if a.option not in [*options(q), "stopped"]:
+            return False
+        if not q["show_at"] - CLOCKS <= a.answered_at <= min(q["expires_at"] + CLOCKS, now):
+            return False
+        cur = await conn.execute(   # you've said something else since
+            "SELECT 1 FROM answers a JOIN questions o ON o.id = a.question_id WHERE a.accepted AND o.kind = ANY(%s)"
+            " AND o.session_id IS NOT DISTINCT FROM %s AND LEAST(a.answered_at, a.received_at) > %s LIMIT 1",
+            ([*NUDGES, *GAME], q["session_id"], a.answered_at))
+        if await cur.fetchone() is not None or not await self.still_open(conn, _chore(q)):
+            return False
+        if q["session_id"] is not None:
+            return await self.sessions.unanswered(conn, q)
+        if now - a.answered_at > await self._time(conn, "in_progress_minutes"):
+            return False   # whatever you started is over by now
+        if q["kind"] == "blocked_by":
+            await settings.let_go(conn, "not_today")
+        return True
 
     async def _named(self, conn, a: Answer, now: datetime) -> Chore:
         """The chore you picked, or said has to come first."""
