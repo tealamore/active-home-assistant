@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import bot, commands, completion, db, rules, scheduler, updates, weather
+from . import bot, commands, completion, db, push, rules, scheduler, updates, weather
 from .commands import timer
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -59,6 +59,7 @@ class Service:
         self.workflows = None
         self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
         self.questions = None   # what the app asks
+        self.pusher = None      # wakes the phone for them
         self.bandit = None   # the learned nudges (shadow mode by default)
 
     async def sync_once(self, now: datetime | None = None) -> str:
@@ -120,9 +121,12 @@ class Service:
         now = now or datetime.now(timezone.utc)
         async with self.pool.connection() as conn:
             fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter)
-            if self.questions is not None:
+        if self.questions is not None:
+            async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
                 await self.questions.settle(conn, now)
-            return fired
+        if self.pusher is not None:
+            await self.pusher.run(now)
+        return fired
 
 
 def make_asana(config: Config, transport=None) -> AsanaClient | None:
@@ -173,9 +177,9 @@ def make_weather(config: Config, transport=None) -> weather.WeatherClient | None
 
 
 def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
-             weather_transport=None) -> Assembly:
-    """Wire everything together. run() uses it as is; the integration tests swap only the
-    Telegram and Asana HTTP layers, so they exercise exactly this wiring."""
+             weather_transport=None, firebase_transport=None) -> Assembly:
+    """Wire everything together. run() uses it as is; the integration tests swap only the HTTP
+    layers of the services it calls, so they exercise exactly this wiring."""
     asana = make_asana(config, asana_transport)
     reporter = ErrorReporter(None)
     app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands.all_commands(), {
@@ -202,6 +206,10 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana, bandit=service.bandit)
     service.questions = Questions(config.tz, engine, service.bandit)
+    firebase = None
+    if config.firebase_key is not None:
+        firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
+    service.pusher = push.Pusher(firebase, pool, service.questions, notifier)
     api = server.build_api(
         pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *watch.routes(),
                          *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
@@ -252,6 +260,8 @@ async def run() -> None:
                 await asana.aclose()
             if service.weather is not None:
                 await service.weather.aclose()
+            if service.pusher.firebase is not None:
+                await service.pusher.firebase.aclose()
             await pool.close()
 
 

@@ -147,8 +147,9 @@ async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
     return latest
 
 
-async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset()) -> list[Unit]:
-    """Everything due today that can be picked, except these subjects."""
+async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), running: bool = False) -> list[Unit]:
+    """Everything due today that can be picked, except these subjects and (unless `running`) the
+    chores that are running."""
     day = now.astimezone(tz).date()
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on = %s ORDER BY id", (day,))
@@ -156,11 +157,12 @@ async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset()) -
     machines = await Machines.load(conn, now)
     return [u for t in due if _subject(t) not in excluded
             and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
-            for u in units(t, day) if machines.place(u)]
+            for u in units(t, day) if machines.place(u) or running]
 
 
 def _subject(task: dict) -> str:
     return f"{task['source']}:{task['external_id']}:{task['due_on']}"
+
 
 
 async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:

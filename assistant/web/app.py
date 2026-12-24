@@ -4,11 +4,14 @@ from __future__ import annotations
 from starlette.requests import Request
 from starlette.routing import Route
 
+from .. import completion, push, views
 from ..questions import Answer, BadAnswer, NoQuestion, Questions
 from . import fields
 from .server import ApiError, bad_field, read_json, route
 
 NOT_FOUND = ApiError(404, "not_found", "There's no such question.")
+# What completion.NotCompleted's codes mean for a call.
+REFUSED = {"unknown": (404, "not_found"), "not_a_block": (400, "bad_field"), "too_late": (409, "too_late")}
 
 
 class App:
@@ -48,16 +51,63 @@ class App:
             except BadAnswer as e:
                 raise bad_field(str(e)) from None
 
+    async def tasks(self, request: Request):
+        now, tz = request.app.state.now(), self.questions.tz
+        async with request.app.state.pool.connection() as conn:
+            return {"day": now.astimezone(tz).date().isoformat(),
+                    "tasks": await views.choices(conn, now, tz, running=True)}
+
+    async def complete(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        gid = fields.gid(data.get("task_gid"), "task_gid")
+        if gid is None:
+            raise bad_field("task_gid is needed.")
+        subtask = fields.exact(data.get("subtask"), "subtask")
+        block = fields.whole(data.get("block_minutes"), "block_minutes", 1, 24 * 60)
+        if subtask is not None and block is not None:
+            raise bad_field("Send subtask or block_minutes, not both.")
+        async with request.app.state.pool.connection() as conn:
+            saved = await self._try(completion.save(
+                conn, id=fields.uuid(data.get("id"), "id"), via="app", gid=gid, subtask=subtask, block_minutes=block,
+                completed_at=fields.moment(data.get("completed_at"), "completed_at"), now=now))
+        return {"status": saved.status, "undo_until": views.utc(saved.undo_until)}
+
+    async def undo(self, request: Request):
+        async with request.app.state.pool.connection() as conn:
+            await self._try(completion.undo(conn, self._id(request), request.app.state.now()))
+        return {"status": "undone"}
+
+    async def device(self, request: Request):
+        data = await read_json(request)
+        token = fields.exact(data.get("push_token"), "push_token", 4096)
+        if token is None or not token.isascii() or not token.isprintable() or " " in token:
+            raise bad_field("push_token must be the phone's Firebase token.")
+        version = fields.typed(data.get("app_version"), "app_version", 40)
+        async with request.app.state.pool.connection() as conn:
+            await push.connect(conn, token, version, request.app.state.now())
+
+    @staticmethod
+    async def _try(doing):
+        try:
+            return await doing
+        except completion.NotCompleted as e:
+            status, code = REFUSED[e.code]
+            raise ApiError(status, code, str(e)) from None
+
     @staticmethod
     def _id(request: Request):
         try:
             return fields.uuid(request.path_params["id"], "id")
         except ApiError:
-            raise NOT_FOUND from None
+            raise ApiError(404, "not_found", "There's no such id.") from None
 
 
 def routes(questions: Questions) -> list[Route]:
     app = App(questions)
     return [route("GET", "/v1/current", "app", app.current),
             route("GET", "/v1/questions/{id}", "app", app.question),
-            route("POST", "/v1/questions/{id}/answer", "app", app.answer)]
+            route("POST", "/v1/questions/{id}/answer", "app", app.answer),
+            route("GET", "/v1/tasks", "app", app.tasks),
+            route("POST", "/v1/completions", "app", app.complete),
+            route("DELETE", "/v1/completions/{id}", "app", app.undo),
+            route("PUT", "/v1/device", "app", app.device)]
