@@ -96,7 +96,7 @@ class FakeGitHub:
         self.repos["pc-watcher"].code[commit].update({
             **{f"addon/{name}": data for name, data in code.items()}, "addon/README.md": "no", "addon/.gitignore": "no",
             "addon/test/a.test.js": "no"})
-        gecko = {"id": "pc-watcher-tabs@tealamore", "update_url": "https://home.example.ts.net/updates/addon.json"}
+        gecko = {"id": "pc-watcher-tabs@tealamore", "update_url": "https://home.example.ts.net:8443/updates/addon.json"}
         manifest = {"version": f"1.0.{number}", "browser_specific_settings": {"gecko": gecko}, **manifest}
         self.release("pc-watcher", f"addon-{number}", by, False, **{"pc-watcher-tabs.xpi": zipped(
             {**code, "manifest.json": json.dumps(manifest), **files, **({"META-INF/mozilla.rsa": b"x"} if signed else {})})})

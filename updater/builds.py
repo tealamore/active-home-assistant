@@ -13,6 +13,7 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .github import JSON, OWNER, GitHub, Refused, Run
 from .home import rename
@@ -119,8 +120,8 @@ def addon(github: GitHub, run: Run, file: Path, hosts: list[str]) -> int | None:
         raise Refused("the add-on isn't signed")
     manifest, merged = json.loads(theirs.pop("manifest.json")), json.loads(yours.pop("manifest.json"))
     # Its workflow fills in the version, and where Firefox asks for the next one.
-    address = manifest["browser_specific_settings"]["gecko"].pop("update_url")
-    if address not in [f"https://{host}/updates/addon.json" for host in hosts]:
+    address = urlsplit(manifest["browser_specific_settings"]["gecko"].pop("update_url"))
+    if address.hostname not in hosts or (address.scheme, address.path) != ("https", "/updates/addon.json"):
         raise Refused("the add-on would get its updates from an address that isn't in API_HOSTS")
     if theirs != yours or manifest != {**merged, "version": f"1.0.{run.version}"}:
         raise Refused("the add-on isn't the code that you merged")
