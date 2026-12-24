@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from assistant import pick, push
+from assistant import pick, push, settings
 from assistant.config import Config, ConfigError
 from tests.live import live_world
 from tests.stubs import StubFirebase
@@ -28,6 +28,8 @@ async def world(conn, monkeypatch, firebase_key):
     google.__dict__.update(firebase_key.__dict__, pushes=[], status=200, sign_in_status=200, sign_ins=0, good="")
     async with live_world(conn, monkeypatch, add_tasks, firebase=google) as w:
         w.phone, w.google = Phone(w), google
+        async with w.pool.connection() as c:
+            await settings.put(c, "nudges_a_day", 0)   # only the questions a test asks (see test_nudge.py)
         yield w
 
 

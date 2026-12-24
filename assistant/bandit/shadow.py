@@ -274,15 +274,20 @@ class Bandit:
             sid = ev["payload"].get("suggestion_id")
             if not isinstance(sid, int) or isinstance(sid, bool):
                 return
-            cur = await conn.execute("SELECT sent_at, task_id FROM suggestions WHERE id = %s", (sid,))
+            cur = await conn.execute(
+                # A pomodoro or a subtask counts, not only the whole task.
+                "SELECT s.sent_at, s.task_id, EXISTS (SELECT 1 FROM crossed_off c JOIN tasks t"
+                "   ON t.source = c.source AND t.external_id = c.external_id WHERE t.id = s.task_id"
+                "   AND c.crossed_at BETWEEN s.sent_at AND s.sent_at + %s) AS worked_on"
+                " FROM suggestions s WHERE s.id = %s", (REWARD_WINDOW, sid))
             s = await cur.fetchone()
             if s is None:
                 return
             task = await tasks.get(conn, s["task_id"]) if s["task_id"] else None
             if task is None:
                 outcome = "void"
-            elif task["completed_at"] is not None and s["sent_at"] <= task["completed_at"] <= \
-                    s["sent_at"] + REWARD_WINDOW:
+            elif s["worked_on"] or (task["completed_at"] is not None
+                                    and s["sent_at"] <= task["completed_at"] <= s["sent_at"] + REWARD_WINDOW):
                 outcome = "completed"
             else:
                 outcome = "ignored"

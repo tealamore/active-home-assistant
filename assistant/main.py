@@ -17,6 +17,7 @@ from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .notify import Notifier, SendError
+from .nudge import Nudger
 from .questions import Questions
 from .web import app as web_app, plugin, server, updates as web_updates, watch
 
@@ -60,6 +61,7 @@ class Service:
         self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
         self.questions = None   # what the app asks
         self.pusher = None      # wakes the phone for them
+        self.nudger = None      # and decides when nothing's getting crossed off
         self.bandit = None   # the learned nudges (shadow mode by default)
 
     async def sync_once(self, now: datetime | None = None) -> str:
@@ -97,7 +99,9 @@ class Service:
         now = now or datetime.now(timezone.utc)
         async with self.pool.connection() as conn:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
-            return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit)
+            # Once your phone is connected, the app suggests tasks instead (nudge.py).
+            suggest = self.pusher is None or not await self.pusher.connected(conn)
+            return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit, suggest=suggest)
 
     async def weather_once(self, now: datetime | None = None) -> bool:
         """Fetch and store the forecast. An outage is only logged: the forecast goes stale and
@@ -124,6 +128,8 @@ class Service:
         if self.questions is not None:
             async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
                 await self.questions.settle(conn, now)
+        if self.nudger is not None:
+            await self.nudger.run(now)
         if self.pusher is not None:
             await self.pusher.run(now)
         return fired
@@ -210,6 +216,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     if config.firebase_key is not None:
         firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
     service.pusher = push.Pusher(firebase, pool, service.questions, notifier)
+    service.nudger = Nudger(pool, config.tz, service.questions, service.pusher, service.bandit, service.sync_once)
     api = server.build_api(
         pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *watch.routes(),
                          *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],

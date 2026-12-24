@@ -81,6 +81,14 @@ Timers · Status**) and in the command menu next to the text box.
 | `/nudges rules`, `/nudges shadow`, `/nudges learned` | How suggestions are picked: fixed rules, rules while the models learn (default), or the learned models ([docs/bandit.md](docs/bandit.md)) |
 | `/sync` | Sync Asana now (it also syncs every 10 minutes) |
 
+Once your phone is connected, "Got a few minutes?" no longer comes in Telegram.
+The app nudges you instead, when nothing's been crossed off for 90 minutes: one
+task, at most 6 times a day, never in quiet hours, a rest or a chore you're
+doing, or for a while after you say you're hungry, tired or out. Every number is
+in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
+`settings` table with the same key changes it. For example, `nudges_a_day` set
+to 0 turns these nudges off.
+
 Nudge buttons: **Done** only records it here and never changes Asana.
 **Snooze 1h** brings it back in an hour, **Dismiss** stops it for that due date.
 
