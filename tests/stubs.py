@@ -46,6 +46,8 @@ class StubTelegram:
         if method == "setMyCommands":
             self.commands = fields["commands"]
             return self._ok(True)
+        if method in ("getUpdates", "deleteWebhook"):
+            return self._ok([] if method == "getUpdates" else True)
         if method == "answerCallbackQuery":
             return self._ok(True)
         if method == "sendMessage":

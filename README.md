@@ -14,8 +14,24 @@ docker compose logs -f assistant
 ```
 
 The stack is two containers: `assistant` (Python 3.12) and `db` (Postgres 16,
-named volume `pgdata`). The database port is not published, and the bot uses
-Telegram long polling, so nothing listens on the host.
+named volume `pgdata`). The database port is not published. The web server
+listens on port 8420 of this PC only (`127.0.0.1`).
+
+## Connect the app, the watcher and Obsidian
+
+Each program that calls the web server needs its own key. Make one with:
+
+```sh
+docker compose exec assistant python -m assistant.keys new app   # or watcher, or plugin
+```
+
+The key is shown once and only a hash of it is stored. Making a new one, or
+`revoke app`, stops the old one at once. `list` shows which exist. So far the
+only call is `GET /v1/health`, which needs no key. [docs/web-server.md](docs/web-server.md)
+says what the server protects against.
+
+To reach it by another name, such as this PC's Tailscale name, add that name to
+`API_HOSTS` in `.env`.
 
 ## Use it
 
@@ -91,6 +107,8 @@ applied in order at startup.
 - `.env` holds every secret and is git- and docker-ignored. Config objects
   never print secrets in `repr()`, and httpx request logging is turned down
   because Telegram URLs contain the bot token.
+- The web server is published on `127.0.0.1` only. Every call except
+  `/v1/health` needs a key, and a key only opens its own program's calls.
 - The app container runs as a non-root user with a read-only filesystem, no
   Linux capabilities and `no-new-privileges`.
 - CI runs with a read-only token and does not persist git credentials.

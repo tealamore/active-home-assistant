@@ -1,0 +1,39 @@
+# The web server
+
+How the app, the PC watcher and the Obsidian plugin reach the assistant. The code
+is in [`assistant/web/`](../assistant/web/), and the keys are in
+[`assistant/keys.py`](../assistant/keys.py). Every call is added with
+`server.route(method, path, part, handler)`, which names the one program that may
+make it.
+
+## What it protects
+
+Your Asana account (the assistant can write to it), your tasks and habits in the
+database, and your attention: a stranger who can send answers could make the
+phone ring.
+
+## Threats, and what stops each one
+
+| Threat | What stops it |
+| --- | --- |
+| Someone on your Wi-Fi or the internet connects | Docker publishes the port on `127.0.0.1` only. The phone comes in through Tailscale. The database isn't published at all. |
+| A website open in your browser calls `127.0.0.1` | It has no key. It's also refused for its `Origin` header, or for its own domain in the `Host` header (DNS rebinding). No CORS headers are ever sent. |
+| Another program on the PC calls it | It needs a key. |
+| A program's key leaks | Each key opens only its own program's calls, and `revoke` stops it at once. |
+| Someone guesses a key | Keys are 256 random bits. After 20 wrong ones in a minute, wrong keys get a 429. The right key keeps working, so guessing can't lock you out. |
+| Someone copies the database or a backup | It holds only SHA-256 hashes of the keys. The backup still has your tasks and habits, so keep it private. |
+| Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 50 connections at once, 600 calls a minute for each program. |
+| Odd input | Handlers check each field. Database values are always passed as parameters. |
+| Errors or logs give something away | Errors sent back never include details, and Telegram gets only the error's type. Keys, bodies and full paths are never logged. The traceback of an unexpected error does go to the container's log, and it can quote data. |
+| A hole in the server itself | The container has no root user, no Linux capabilities, a read-only filesystem and no way to gain rights. |
+
+**Not covered:** malware running as you on the PC can read `.env`, the browser and
+the Docker volume, so no key helps. The port speaks plain HTTP, because it never
+leaves the PC. Anything beyond it needs HTTPS, which Tailscale provides.
+
+## Rules for the programs that call it
+
+- Send `Authorization: Bearer <key>`.
+- Retry on a 5xx or no reply. On a 429, wait as long as `Retry-After` says.
+  Never retry any other 4xx.
+- Call it by `127.0.0.1`, `localhost`, or a name listed in `API_HOSTS`.

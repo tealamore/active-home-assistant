@@ -16,6 +16,7 @@ from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .notify import Notifier, SendError
+from .web import server
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ SCHEDULER_SECONDS = 30
 SYNC_SECONDS = 600
 RULES_SECONDS = 300
 WEATHER_SECONDS = 3600
+API_RETRY_SECONDS = 60   # how soon to try again if the web server can't start
 ASANA_OFF = "Asana is turned off (ASANA_ENABLED=false), so there's nothing to sync."
 
 
@@ -138,6 +140,7 @@ class Assembly:
     asana: AsanaClient | None
     reporter: ErrorReporter
     notifier: Notifier
+    api: object   # the web server's Starlette app
 
 
 def make_weather(config: Config, transport=None) -> weather.WeatherClient | None:
@@ -174,7 +177,14 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.handlers[shadow.EVENT] = service.bandit.reward_handler()
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana, bandit=service.bandit)
-    return Assembly(app, service, engine, asana, reporter, notifier)
+    api = server.build_api(pool, reporter, hosts=config.api_hosts)
+    return Assembly(app, service, engine, asana, reporter, notifier, api)
+
+
+def web_loop(config: Config, api, reporter):
+    """The web server, started again after a minute if it stops or its port is taken."""
+    return every(API_RETRY_SECONDS, lambda: server.serve(api, config.api_host, config.api_port),
+                 "web server", reporter)
 
 
 async def start_app(app) -> None:
@@ -200,7 +210,7 @@ async def run() -> None:
         log.info("started, time zone %s, Asana %s, weather %s", config.tz.key, "on" if asana else "off",
                  "on" if service.weather else "off")
         try:
-            await asyncio.gather(*background_loops(service, reporter))
+            await asyncio.gather(*background_loops(service, reporter), web_loop(config, parts.api, reporter))
         except Exception as e:  # last resort: report before the container restarts us
             await reporter.report("the main process", e)
             raise

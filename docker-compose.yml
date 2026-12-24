@@ -20,6 +20,10 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://assistant:${POSTGRES_PASSWORD}@db:5432/assistant
+      API_HOST: 0.0.0.0   # inside the container; what's reachable is set by ports below
+    ports:
+      # This PC only. Never drop the 127.0.0.1: without it, everyone on your network can connect.
+      - "127.0.0.1:${API_PORT:-8420}:${API_PORT:-8420}"
     depends_on:
       db:
         condition: service_healthy
