@@ -357,6 +357,7 @@ async def test_the_time_ran_out_while_it_was_closed(world):
     session, _ = await reply(world, await asked(world), "60")
     await passes(world, 56)
     await world.pc.close()
+    await passes(world, 0.5, step=30)
     await passes(world, 8)
     assert (await now(world))[1] is None   # nothing rings without a game
     await world.pc.open()
@@ -367,6 +368,7 @@ async def test_the_phone_rang_by_itself_while_it_was_closed(world):
     session, _ = await reply(world, await asked(world), "60")
     await passes(world, 56)
     await world.pc.close()
+    await passes(world, 0.5, step=30)
     await passes(world, 5)
     session, q = await reply(world, session["ring_question_id"], "doing")
     assert (session["state"], q["text"]) == ("paused", "Paused for Laundry")
