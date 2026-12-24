@@ -107,6 +107,7 @@ class StubAsana:
         self.completed: list[str] = []
         self.writes: list[tuple[str, dict]] = []   # every PUT, in order
         self.status = 200        # set to 503 or 429 to simulate an outage
+        self.lost_answers: set[int] = set()   # which writes (0 for the first) are saved without us hearing so
         self.requests: list[httpx.Request] = []
 
     def add(self, gid: str, name: str, notes: str = "", **fields) -> None:
@@ -135,5 +136,7 @@ class StubAsana:
             self.writes.append((gid, change))
             if change.get("completed"):
                 self.completed.append(gid)
+            if len(self.writes) - 1 in self.lost_answers:
+                raise httpx.ReadTimeout("stub: the answer got lost")
             return httpx.Response(200, json={"data": self.tasks[gid]})
         return httpx.Response(400, json={"errors": [{"message": f"stub: {request.method} {path}"}]})
