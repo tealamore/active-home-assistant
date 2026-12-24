@@ -1,7 +1,7 @@
 """New builds of the watcher, the add-on and the app, put where the assistant hands them out from.
 
     updates/watcher/42/watcher.zip, build.json   made here, from the code of the commit that was tested
-    updates/app/42/app.apk, build.json           made and signed by that commit's own test run
+    updates/app/42/app.apk, build.json           signed by its workflow, and passed on the emulator too
     updates/addon/42/addon.xpi, build.json       signed by Mozilla, and kept with that build's release
 """
 from __future__ import annotations
@@ -75,36 +75,36 @@ def watcher(github: GitHub, run: Run, file: Path) -> int | None:
     return needs
 
 
+def _released(github: GitHub, run: Run, tag: str, name: str, file: Path, most: int) -> bool:
+    """Fetch a file from the release that this run's build is in. False if there's none to take yet."""
+    releases = github.get(f"/repos/{OWNER}/{run.repo}/releases", per_page=50)
+    release = next((r for r in releases if r["tag_name"] == tag and not r["prerelease"]), None)
+    asset = next((a for a in release["assets"] if a["name"] == name), None) if release else None
+    if not asset:
+        return False
+    if asset["uploader"]["login"] != "github-actions[bot]":
+        raise Refused(f"{name} wasn't put there by its workflow")
+    sha256 = github.download(f"/repos/{OWNER}/{run.repo}/releases/assets/{asset['id']}", file, most)
+    if asset.get("digest") != f"sha256:{sha256}":
+        raise Refused(f"{name} isn't the file that GitHub has")
+    return True
+
+
 def app(github: GitHub, run: Run, file: Path) -> int | None:
-    found = github.get(f"/repos/{OWNER}/{run.repo}/actions/runs/{run.id}/artifacts", name="nudge")["artifacts"]
-    signed = [a for a in found if a["name"] == "nudge" and not a["expired"]]
-    if not signed:
-        return None   # there's no signing key yet
-    package = file.with_suffix(".zip")
-    sha256 = github.download(f"/repos/{OWNER}/{run.repo}/actions/artifacts/{signed[0]['id']}/zip", package, 200 * MB)
-    if signed[0].get("digest") != f"sha256:{sha256}":
-        raise Refused("the app isn't the file that its test run made")
-    with zipfile.ZipFile(package) as z:
-        about = json.loads(z.read("build.json"))
-        with z.open("nudge.apk") as apk, file.open("wb") as f:
-            shutil.copyfileobj(apk, f)
-    package.unlink()
+    # Its release is a pre-release until the nightly run on the emulator has passed too.
+    tag, details = f"build-{run.version}", file.with_name("release.json")
+    if not (_released(github, run, tag, "build.json", details, MB) and _released(github, run, tag, "nudge.apk", file, 200 * MB)):
+        return None
+    about = json.loads(details.read_text("utf-8"))
+    details.unlink()
     if (about["version"], about["commit"]) != (run.version, run.commit):
         raise Refused("the app says that it's another version")
     return about["needs_contract"]
 
 
 def addon(github: GitHub, run: Run, file: Path) -> int | None:
-    releases = github.get(f"/repos/{OWNER}/{run.repo}/releases", per_page=30)
-    release = next((r for r in releases if r["tag_name"] == f"addon-{run.version}"), None)
-    signed = [a for a in release["assets"] if a["name"] == "pc-watcher-tabs.xpi"] if release else []
-    if not signed:
+    if not _released(github, run, f"addon-{run.version}", "pc-watcher-tabs.xpi", file, 20 * MB):
         return None   # Mozilla can take a day
-    if signed[0]["uploader"]["login"] != "github-actions[bot]":
-        raise Refused("the signed add-on wasn't put there by its workflow")
-    sha256 = github.download(f"/repos/{OWNER}/{run.repo}/releases/assets/{signed[0]['id']}", file, 20 * MB)
-    if signed[0].get("digest") != f"sha256:{sha256}":
-        raise Refused("the add-on isn't the file that GitHub has")
     with zipfile.ZipFile(file) as z:
         manifest = json.loads(z.read("manifest.json"))
         is_signed = any(name.startswith("META-INF/") for name in z.namelist())

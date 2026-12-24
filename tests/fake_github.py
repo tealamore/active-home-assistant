@@ -30,8 +30,7 @@ class Repo:
         self.pulls: dict[str, dict] = {}     # by the commit it became
         self.code: dict[str, dict] = {}
         self.runs: list[dict] = []
-        self.artifacts: dict[int, bytes] = {}
-        self.assets: dict[str, dict] = {}
+        self.releases: dict[str, dict] = {}   # by tag
 
     def commit(self, by: str | None = "tealamore", base: str = "main", **code) -> str:
         """A commit on main, through a pull request that `by` merged. None is one pushed straight to it."""
@@ -80,25 +79,27 @@ class FakeGitHub:
             "event": "push", "conclusion": "success", "path": f".github/workflows/{workflow}",
             "head_repository": {"full_name": f"tealamore/{repo}"}, **more})
 
-    def build_app(self, number: int, sha: str, **about) -> None:
+    def release(self, repo: str, tag: str, by: str, prerelease: bool, **files: bytes) -> None:
+        self.repos[repo].releases[tag] = {"prerelease": prerelease, "by": by, "files": files}
+
+    def build_app(self, number: int, sha: str, by="github-actions[bot]", prerelease=False, **about) -> None:
         self.run("nudge-android", "android.yml", number, sha)
         about = {"version": number, "commit": sha, "needs_contract": 1, **about}
-        self.repos["nudge-android"].artifacts[self.repos["nudge-android"].runs[-1]["id"]] = zipped(
-            {"nudge.apk": b"signed app", "build.json": json.dumps(about)})
+        self.release("nudge-android", f"build-{number}", by, prerelease,
+                     **{"nudge.apk": b"signed app", "build.json": json.dumps(about).encode()})
 
     def build_addon(self, number: int, commit: str, signed=True, version=None, by="github-actions[bot]") -> None:
         self.run("pc-watcher", "addon.yml", number, commit)
         files = {"manifest.json": json.dumps({"version": version or f"1.0.{number}", "browser_specific_settings": {
             "gecko": {"id": "pc-watcher-tabs@tealamore"}}}), **({"META-INF/mozilla.rsa": b"x"} if signed else {})}
-        self.repos["pc-watcher"].assets[f"addon-{number}"] = {"id": number, "data": zipped(files), "by": by}
+        self.release("pc-watcher", f"addon-{number}", by, False, **{"pc-watcher-tabs.xpi": zipped(files)})
 
     def answer(self, path: str, key: str | None, files: bool) -> tuple[int, bytes, dict]:
         if files:
             repo, kind, name = path.strip("/").split("/")
             r = self.repos[repo]
             data = {"code": lambda: zipped(r.code[name], f"tealamore-{repo}-{name[:7]}/"),
-                    "artifact": lambda: r.artifacts[int(name)],
-                    "asset": lambda: next(a["data"] for a in r.assets.values() if a["id"] == int(name))}[kind]()
+                    "asset": lambda: self._assets(r)[int(name)][2]}[kind]()
             return 200, data, {}
         if key != f"Bearer {KEY}":
             return 401, b"{}", {}
@@ -110,8 +111,6 @@ class FakeGitHub:
         elsewhere = lambda kind, name: (302, b"", {"Location": f"http://127.0.0.1:{self.files.server_port}/{repo}/{kind}/{name}"})
         if m := re.fullmatch(r"/zipball/(\w+)", rest):
             return elsewhere("code", m[1])
-        if m := re.fullmatch(r"/actions/artifacts/(\d+)/zip", rest):
-            return elsewhere("artifact", m[1])
         if m := re.fullmatch(r"/releases/assets/(\d+)", rest):
             return elsewhere("asset", m[1])
         found = self._json(repo, r, rest)
@@ -137,10 +136,12 @@ class FakeGitHub:
             return {"status": "identical" if a == b else "ahead" if b > a else "behind"}
         if m := re.fullmatch(r"/actions/workflows/([\w.]+)/runs", rest):
             return {"workflow_runs": [run for run in r.runs if run["path"].endswith("/" + m[1])]}
-        if m := re.fullmatch(r"/actions/runs/(\d+)/artifacts", rest):
-            data = r.artifacts.get(int(m[1]))
-            return {"artifacts": [{"id": int(m[1]), "name": "nudge", "expired": False, "digest": sha256(data)}] if data else []}
         if rest == "/releases":
-            return [{"tag_name": tag, "assets": [{"name": "pc-watcher-tabs.xpi", "id": a["id"], "digest": sha256(a["data"]),
-                                                  "uploader": {"login": a["by"]}}]} for tag, a in r.assets.items()]
+            return [{"tag_name": tag, "prerelease": release["prerelease"], "assets": [
+                {"name": name, "id": i, "digest": sha256(data), "uploader": {"login": release["by"]}}
+                for i, (of, name, data) in enumerate(self._assets(r)) if of == tag]} for tag, release in r.releases.items()]
         return None
+
+    @staticmethod
+    def _assets(r: Repo) -> list[tuple[str, str, bytes]]:
+        return [(tag, name, data) for tag, release in r.releases.items() for name, data in release["files"].items()]

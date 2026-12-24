@@ -39,7 +39,6 @@ class Run:
     """The tests of one commit on main, passed. The run's number is the version."""
     repo: str
     version: int
-    id: int
     commit: str
 
 
@@ -107,7 +106,7 @@ class GitHub:
             if (run["run_number"] > above and run["head_branch"] == "main" and run["event"] in ("push", "workflow_dispatch")
                     and run["conclusion"] == "success" and run["path"] == path
                     and run["head_repository"]["full_name"] == f"{OWNER}/{repo}"):
-                yield Run(repo, run["run_number"], run["id"], run["head_sha"])
+                yield Run(repo, run["run_number"], run["head_sha"])
 
     def is_newer(self, repo: str, commit: str, than: str) -> bool:
         return self.get(f"/repos/{OWNER}/{repo}/compare/{than}...{commit}")["status"] == "ahead"

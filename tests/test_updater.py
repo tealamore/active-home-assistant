@@ -311,6 +311,23 @@ def test_an_app_that_is_not_as_expected(pc, github, about):
     assert updates.Builds(pc.updates).newest("app") is None
 
 
+def test_the_app_waits_for_the_emulator(pc, github):
+    """Until then its release is a pre-release, and it stays one when the emulator's run fails."""
+    for number, waits in ((8, False), (9, True), (10, True)):
+        github.build_app(number, github.repos[APP].commit(), prerelease=waits)
+    assert pc.look() is True and builds.newest(pc.updates / "app") == 8
+    github.repos[APP].releases["build-9"]["prerelease"] = False
+    assert pc.look() is True and builds.newest(pc.updates / "app") == 9
+    assert json.loads((pc.updates / "app/9/build.json").read_text())["version"] == 9
+    assert sorted(p.name for p in (pc.updates / "app/9").iterdir()) == ["app.apk", "build.json"]
+
+
+def test_an_app_that_its_workflow_did_not_release(pc, github, caplog):
+    github.build_app(8, github.repos[APP].commit(), by="someone")
+    pc.look()
+    assert builds.newest(pc.updates / "app") == 0 and "wasn't put there by its workflow" in caplog.text
+
+
 def test_no_signing_key_for_the_app_yet(pc, github):
     github.run(APP, "android.yml", 8, github.repos[APP].commit())
     assert pc.look() is True and builds.newest(pc.updates / "app") == 0
@@ -328,8 +345,7 @@ def test_a_file_that_does_not_belong(pc, github, name, caplog):
 def test_answers_that_make_no_sense(pc, github, monkeypatch, caplog):
     sha = github.repos[APP].commit()
     github.build_app(8, sha)
-    run = github.repos[APP].runs[-1]["id"]
-    github.repos[APP].artifacts[run] = zipped({"nudge.apk": b"app", "build.json": "not json"})
+    github.repos[APP].releases["build-8"]["files"]["build.json"] = b"not json"
     assert pc.look() is True and "the build isn't as expected" in caplog.text
     monkeypatch.setattr(FakeGitHub, "_json", lambda *_: "<html>")
     monkeypatch.setattr("tests.fake_github.json.dumps", lambda data: data)
