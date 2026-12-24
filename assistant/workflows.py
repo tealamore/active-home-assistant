@@ -15,7 +15,7 @@ from datetime import datetime, time, timedelta
 
 from psycopg.types.json import Jsonb
 
-from . import scheduler, settings
+from . import crossed, scheduler, settings
 from .notify import Button
 
 log = logging.getLogger(__name__)
@@ -101,6 +101,7 @@ class Engine:
             " VALUES (%s, 'new', '{\"seq\": 0}', %s, %s) RETURNING *", (kind, now, now))
         wf = await cur.fetchone()
         wf = await self.enter(conn, wf, WORKFLOWS[kind]["start"], now)
+        await crossed.record_step(conn, wf["id"], f"{kind}: started", now)
         return f"Started. {self.describe(wf)}", None
 
     async def enter(self, conn, wf: dict, state: str, now: datetime, late: bool = False) -> dict:
@@ -156,6 +157,7 @@ class Engine:
             return "That button is out of date."
         label, (action, arg) = buttons[index]
         if action == "go":
+            await crossed.record_step(conn, wf["id"], f"{wf['kind']}: {label.lower()}", now)
             wf = await self.enter(conn, wf, arg, now)
             return f"{label}. " + ("All done!" if wf["state"] == "closed" else self.describe(wf))
         if action == "snooze":

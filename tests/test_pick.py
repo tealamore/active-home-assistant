@@ -37,6 +37,21 @@ async def test_pickable_rules_match_plugin(conn):
     assert w["Research (t 100): one 30-minute chunk"] == 12
 
 
+async def test_open_subtasks_replace_their_task(conn):
+    """The plugin's own examples (its tests/pick.test.ts), so both pick from the same list."""
+    await add_task(conn, "Laundry (60)", subtasks=[sub("put away (10)", 10), sub("switch (5)", 5), sub("find socks")])
+    await add_task(conn, "Garage (60)", subtasks=[sub("find boxes")])              # nothing in it can be picked
+    await add_task(conn, "Packed (20)", subtasks=[sub("tape (5)", 5, done=True)])  # all ticked: the task itself
+    await add_task(conn, "Research (120)", subtasks=[sub("study (30x2)", 30, repeats=2), sub("read (30)", 30)])
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert {u.label: (u.weight, u.minutes) for u in units} == {
+        "Laundry (60) › put away (10)": (6, 10), "Laundry (60) › switch (5)": (12, 5),
+        "Packed (20)": (3, 20),
+        "Research (120) › study (30x2)": (4, 30),   # twice the chance of read (30), as it's there twice
+        "Research (120) › read (30)": (2, 30),
+    }
+
+
 async def test_weighting_favours_short_tasks(conn):
     await add_task(conn, "Five (5)")
     await add_task(conn, "Sixty (60)")

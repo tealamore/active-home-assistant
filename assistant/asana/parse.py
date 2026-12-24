@@ -3,6 +3,7 @@
 Conventions (from the plugin's README):
 - `Mow back (20)`: a 20-minute estimate, weight 60 / 20 = 3.
 - `Research (t 120)`: trackable, offered in 30-minute chunks (30x4).
+- A subtask `study (30x2)`: 30 minutes, to do twice. Finishing one makes it `study (30)`.
 - Description lines:
     Category: home
     Subtasks:
@@ -24,11 +25,26 @@ import re
 from dataclasses import dataclass, field
 
 CHUNK = 30
-_ESTIMATE = re.compile(r"\(\s*(t\s*)?(\d{1,4})\s*\)", re.IGNORECASE)
+MAX_MINUTES = 999_999
+MAX_REPEATS = 999
+# Each finds one thing in a name or a line of the description. The first three are exactly the
+# plugin's (its breakdown.ts), so that both read every name the same way.
+#
+# "Dishes (15)" -> "15": 15 minutes
+_ESTIMATE = re.compile(r"\(([0-9]+)\)")
+# "Research (t 120)" -> "120": 120 minutes, offered in 30-minute chunks
+_TRACKABLE = re.compile(r"\(t\s*([0-9]+)\)", re.IGNORECASE)
+# "study (30x2)" -> "30" and "2": 30 minutes, to do twice
+_REPEAT = re.compile(r"\(([0-9]+)x([0-9]+)\)", re.IGNORECASE)
+# "Category: home" -> "Category" and "home"
 _KEY_LINE = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?)\s*:\s*(.*?)\s*$")
-_CHECK = re.compile(r"^\s*[-*]\s*\[( |x|X)\]\s*(.+?)\s*$")
+# "- [x] wash (10)" -> "x" and "wash (10)", and "- [ ] switch (5)" -> " " and "switch (5)"
+_CHECK = re.compile(r"^\s*[-*] \[( |x|X)\] (.+?)\s*$")
+# "- kitchen" -> "kitchen"
 _BULLET = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
+# "fold (15) (blocked)": finds the " (blocked)" at the end
 _BLOCKED_SUFFIX = re.compile(r"\s*\(blocked\)\s*$", re.IGNORECASE)
+# "3d", "3 d" or "3" -> "3": 3 days
 _GAP = re.compile(r"^(\d{1,3})\s*d?$", re.IGNORECASE)
 
 
@@ -38,24 +54,45 @@ class Estimate:
     trackable: bool = False
 
 
+def _number(digits: str, most: int) -> int:
+    """`120` -> 120, but never more than `most`: a longer number is a typo, and might not fit in
+    the database. Its length is checked first, since Python won't read one with thousands of digits."""
+    digits = digits.lstrip("0") or "0"
+    return most if len(digits) > len(str(most)) else min(int(digits), most)
+
+
 def parse_estimate(name: str) -> Estimate:
-    """The last `(N)` or `(t N)` in the name. Zero counts as no estimate."""
-    matches = list(_ESTIMATE.finditer(name))
-    if not matches:
-        return Estimate(None)
-    m = matches[-1]
-    minutes = int(m.group(2))
-    if minutes <= 0:
-        return Estimate(None)
-    return Estimate(minutes, trackable=bool(m.group(1)))
+    """`Research (t 120)` -> 120 minutes and trackable, `Dishes (15)` -> 15 minutes. If a name has
+    both, `(t N)` counts. Zero counts as no estimate."""
+    trackable = _TRACKABLE.search(name)
+    found = trackable or _ESTIMATE.search(name)
+    minutes = _number(found[1], MAX_MINUTES) if found else 0
+    return Estimate(minutes or None, trackable=trackable is not None and minutes > 0)
+
+
+def parse_subtask_estimate(text: str) -> tuple[int | None, int]:
+    """(minutes, repeats) for a subtask: `study (30x2)` -> (30, 2), `wash (10)` -> (10, 1), and
+    `wash` -> (None, 1). Only subtasks repeat, and only tasks can be trackable."""
+    repeated = _REPEAT.search(text)
+    if repeated:
+        return _number(repeated[1], MAX_MINUTES) or None, max(_number(repeated[2], MAX_REPEATS), 1)
+    once = _ESTIMATE.search(text)
+    return (_number(once[1], MAX_MINUTES) or None) if once else None, 1
+
+
+def subtask_name(text: str) -> str:
+    """`Study (30x2)` -> `study`: a subtask's name without its estimate, to recognize it in a later copy."""
+    return _key(_REPEAT.sub("", text, count=1)) if _REPEAT.search(text) else base_name(text)
 
 
 def base_name(name: str) -> str:
-    """The name without its estimate, for matching repeats (Gap:) and top-level categories."""
-    matches = list(_ESTIMATE.finditer(name))
-    if matches:
-        m = matches[-1]
-        name = name[: m.start()] + name[m.end():]
+    """`Mow back (20)` -> `mow back`: the name without its estimate, for matching repeats (Gap:) and
+    top-level categories."""
+    return _key(_ESTIMATE.sub("", _TRACKABLE.sub("", name, count=1), count=1))
+
+
+def _key(name: str) -> str:
+    """`Mow  Back ` -> `mow back`: one space between words, and capitals don't matter."""
     return " ".join(name.split()).casefold()
 
 
@@ -80,9 +117,11 @@ class Subtask:
     minutes: int | None
     done: bool = False
     blocked: bool = False
+    repeats: int = 1
 
     def as_dict(self) -> dict:
-        return {"text": self.text, "minutes": self.minutes, "done": self.done, "blocked": self.blocked}
+        return {"text": self.text, "minutes": self.minutes, "done": self.done, "blocked": self.blocked,
+                "repeats": self.repeats}
 
 
 @dataclass
@@ -98,18 +137,17 @@ class Description:
 def parse_description(notes: str | None) -> Description:
     d = Description()
     section: str | None = None  # "subtasks" or "pick" while reading a list
-    for raw in (notes or "").splitlines():
+    subtasks_seen = False   # only the first list counts, and it ends at the first line that isn't an item
+    for raw in (notes or "").split("\n"):
         line = raw.rstrip()
         if section == "subtasks":
-            m = _CHECK.match(line)
+            m = _CHECK.match(raw)
             if m:
                 text = m.group(2)
                 blocked = bool(_BLOCKED_SUFFIX.search(text))
                 text = _BLOCKED_SUFFIX.sub("", text)
-                est = parse_estimate(text)
-                d.subtasks.append(Subtask(text, est.minutes, done=m.group(1) != " ", blocked=blocked))
-                continue
-            if not line.strip():
+                minutes, repeats = parse_subtask_estimate(text)
+                d.subtasks.append(Subtask(text, minutes, done=m.group(1) != " ", blocked=blocked, repeats=repeats))
                 continue
             section = None
         elif section == "pick":
@@ -127,8 +165,8 @@ def parse_description(notes: str | None) -> Description:
         key, value = m.group(1).strip().casefold(), m.group(2)
         if key == "category" and value and d.category is None:
             d.category = value.casefold()
-        elif key == "subtasks" and not value:
-            section = "subtasks"
+        elif key == "subtasks" and not value and not subtasks_seen:
+            section, subtasks_seen = "subtasks", True
         elif key == "pick one" and not value:
             section = "pick"
         elif key == "early":

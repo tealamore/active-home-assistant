@@ -12,7 +12,7 @@ import httpx
 
 API = "https://app.asana.com/api/1.0"
 TASK_FIELDS = ",".join([
-    "name", "notes", "due_on", "due_at", "completed", "completed_at",
+    "name", "notes", "due_on", "due_at", "completed", "completed_at", "modified_at",
     "permalink_url", "memberships.project.name",  # project gid comes back too
 ])
 _GID = re.compile(r"^\d{1,32}$")
