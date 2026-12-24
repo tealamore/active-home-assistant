@@ -1,6 +1,7 @@
 """The web server: keys, limits and errors, over a real socket for the parts that need one."""
 import asyncio
 import socket
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -10,7 +11,7 @@ import pytest
 from assistant import db, keys, main
 from assistant.config import Config, ConfigError
 from assistant.errors import ErrorReporter
-from assistant.web import server
+from assistant.web import gateway, server
 from tests.conftest import TEST_DB
 from tests.fakes import FakeNotifier, FakePool
 from tests.stubs import StubAsana, StubTelegram
@@ -29,12 +30,16 @@ async def refuse(request):
     raise server.ApiError(409, "too_late", "That was sent already.")
 
 
+async def not_json(request):
+    return {"when": datetime.now()}
+
+
 async def crash(request):
     raise RuntimeError("secret detail postgres://u:pw@h")
 
 
 ROUTES = [server.route("POST", "/v1/echo", "app", echo), server.route("PUT", "/v1/nothing", "app", nothing),
-          server.route("GET", "/v1/refuse", "app", refuse), server.route("GET", "/v1/crash/{id}", "app", crash)]
+          server.route("GET", "/v1/refuse", "app", refuse), server.route("GET", "/v1/date", "app", not_json), server.route("GET", "/v1/crash/{id}", "app", crash)]
 
 
 class Client:
@@ -99,10 +104,24 @@ async def test_the_key_itself_is_never_stored(conn):
     assert key not in str(row) and key.encode() not in bytes(row["key_hash"])
 
 
-@pytest.mark.parametrize("body", [b"", b"{", b"[1]", b'"text"', b"null", b'{"a": NaN}', b'{"a": -Infinity}', b"\xff\xfe", b"[" * 100_000])
+@pytest.mark.parametrize("body", [b"", b"{", b"[1]", b'"text"', b"null", b'{"a": NaN}', b'{"a": -Infinity}', b"\xff\xfe", b"[" * 100_000,
+                                  # What JSON allows but Postgres can't store, or JSON can't send back:
+                                  b'{"a": 1e999}', b'{"a": [{"b": -1e999}]}', b'{"a": "\\ud800"}', b'{"\\udfff": 1}',
+                                  b'{"a": "x\\u0000"}', b'{"a": ' + b"9" * 5000 + b"}"])
 async def test_a_body_that_is_not_an_object_is_refused(conn, call, body):
     key = await keys.new(conn, "app")
     assert error(await call("POST", "/v1/echo", key, content=body)) == (400, "bad_field")
+
+
+async def test_ordinary_text_and_numbers_come_through_unchanged(conn, call):
+    key = await keys.new(conn, "app")
+    body = {"a": ["\\u0000", "\n\t", "🐈", 1.5, -2, True, None, {"é": 10**20}]}
+    assert (await call("POST", "/v1/echo", key, json=body)).json() == body
+
+
+async def test_an_answer_that_is_not_json_is_reported(conn, call):
+    assert error(await call("GET", "/v1/date", await keys.new(conn, "app"))) == (500, "internal")
+    assert len(call.notifier.sent) == 1
 
 
 async def test_the_size_limit_counts_what_arrives(conn, call):
@@ -152,6 +171,14 @@ async def test_websites_are_refused_even_with_the_key(conn, call):
         assert (await call("PUT", "/v1/nothing", key, headers={"Origin": origin})).status_code == 204
 
 
+async def test_calls_a_browser_makes_for_a_website_are_refused(call):
+    """An image tag sends no Origin, only where it came from."""
+    for site, status in (("cross-site", 403), ("same-site", 403), ("none", 200), ("same-origin", 200)):
+        assert (await call("GET", "/v1/health", headers={"Sec-Fetch-Site": site})).status_code == status
+    r = await call("GET", "/v1/health", headers={"Sec-Fetch-Site": "cross-site", "Origin": "app://obsidian.md"})
+    assert r.status_code == 200
+
+
 async def test_guessing_keys_slows_down_the_guesser_not_you(conn, call):
     key = await keys.new(conn, "app")
     codes = [(await call("PUT", "/v1/nothing", f"guess{i}")).status_code for i in range(25)]
@@ -177,7 +204,9 @@ async def test_a_runaway_program_is_stopped(conn, call, monkeypatch):
     call.api.state.calls = server.Limiter(3)
     codes = [(await call("PUT", "/v1/nothing", app)).status_code for _ in range(4)]
     assert codes == [204, 204, 204, 429]
-    assert (await call("PUT", "/v1/nothing", watcher)).status_code == 403   # its own count, its own answer
+    # The watcher has its own count, and calls it isn't allowed to make count too.
+    codes = [(await call("PUT", "/v1/nothing", watcher)).status_code for _ in range(4)]
+    assert codes == [403, 403, 403, 429]
 
 
 async def test_a_body_that_trickles_in_is_given_up_on(conn, call, monkeypatch):
@@ -275,7 +304,9 @@ def test_docker_opens_the_port_on_this_pc_only():
     lines = [line.strip() for line in Path("docker-compose.yml").read_text().splitlines()]
     published = [lines[i + 2] for i, line in enumerate(lines) if line == "ports:"]
     assert published == ['- "127.0.0.1:${API_PORT:-8420}:${API_PORT:-8420}"']
-    assert {"read_only: true", "- no-new-privileges:true", "cap_drop: [ALL]"} <= set(lines)
+    for limit in ("read_only: true", "- no-new-privileges:true", "cap_drop: [ALL]", "init: true"):
+        assert lines.count(limit) == 2   # the assistant and the port
+    assert lines.count("env_file: .env") == 1
     assert "privileged: true" not in lines
 
 
@@ -292,6 +323,114 @@ async def get_health(port: int, attempts: int = 100) -> httpx.Response:
             except httpx.TransportError:
                 await asyncio.sleep(0.02)
     raise AssertionError("the server never answered")
+
+
+@pytest.fixture
+async def live(conn, monkeypatch):
+    """A running server with short time limits, and a gateway in front of it as in Docker. `live.port`
+    is the server's and `live.gateway` the gateway's."""
+    monkeypatch.setattr(server, "QUIET_SECONDS", 0.4)
+    monkeypatch.setattr(server, "CALL_SECONDS", 1.5)
+
+    async def slow(request):
+        await asyncio.sleep(request.app.state.takes)
+        return {"slow": True}
+
+    api = server.build_api(FakePool(conn), ErrorReporter(FakeNotifier()),
+                           [*ROUTES, server.route("GET", "/v1/slow", None, slow)])
+    api.state.port, api.state.gateway = free_port(), free_port()
+    running = [asyncio.create_task(server.serve(api, "127.0.0.1", api.state.port)),
+               asyncio.create_task(gateway.serve("127.0.0.1", api.state.gateway, "127.0.0.1", api.state.port))]
+    await get_health(api.state.gateway)
+    yield api.state
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+
+
+async def closed_after(reader: asyncio.StreamReader) -> float:
+    """Seconds until the other end hangs up."""
+    start = asyncio.get_running_loop().time()
+    async with asyncio.timeout(5):
+        try:
+            while await reader.read(65536):
+                pass
+        except ConnectionError:
+            pass
+    return asyncio.get_running_loop().time() - start
+
+
+@pytest.mark.parametrize("through", ["port", "gateway"])
+async def test_silent_connections_cannot_keep_you_out(live, through):
+    port = getattr(live, through)
+    silent = [await asyncio.open_connection("127.0.0.1", port) for _ in range(server.MAX_CONNECTIONS + 10)]
+    for i, (_, writer) in enumerate(silent):
+        if i % 2:
+            writer.write(b"GET /v1/health HTTP/1.1\r\nHost: loc")   # half a header
+    await asyncio.sleep(0.05)
+    assert (await get_health(port)).status_code == 503
+    assert max(await asyncio.gather(*(closed_after(r) for r, _ in silent))) < 1
+    assert (await get_health(port)).status_code == 200
+
+
+async def test_a_body_nobody_needs_does_not_hold_the_connection(live):
+    reader, writer = await asyncio.open_connection("127.0.0.1", live.gateway)
+    writer.write(b"POST /v1/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\n")
+
+    async def dribble():
+        while True:
+            writer.write(b"x")
+            await asyncio.sleep(0.05)
+    dribbling = asyncio.create_task(dribble())
+    assert (await reader.readline()).split()[1] == b"401"
+    assert await closed_after(reader) < 1
+    dribbling.cancel()
+
+
+async def test_a_slow_call_is_left_alone_until_it_takes_far_too_long(live):
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{live.gateway}", timeout=5) as http:
+        live.takes = 1.0   # longer than a quiet connection gets
+        assert (await http.get("/v1/slow")).json() == {"slow": True}
+        live.takes = 60
+        with pytest.raises(httpx.TransportError):
+            await http.get("/v1/slow")
+
+
+async def test_a_connection_in_use_stays_open(live):
+    reader, writer = await asyncio.open_connection("127.0.0.1", live.gateway)
+    for _ in range(12):   # well past the time a quiet one gets
+        writer.write(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert b" 200 " in head and await reader.readexactly(11) == b'{"ok":true}'
+        await asyncio.sleep(0.1)
+    assert await closed_after(reader) < 1
+
+
+async def test_the_gateway_while_the_assistant_is_off(live, monkeypatch):
+    """The connection closes, which clients try again after, and it works as soon as it's back."""
+    port, off = free_port(), free_port()
+    running = asyncio.create_task(gateway.serve("127.0.0.1", port, "127.0.0.1", off))
+    try:
+        await asyncio.sleep(0.05)
+        async with httpx.AsyncClient() as http:
+            with pytest.raises(httpx.TransportError):
+                await http.get(f"http://127.0.0.1:{port}/v1/health")
+        back = asyncio.create_task(gateway.serve("127.0.0.1", off, "127.0.0.1", live.port))
+        assert (await get_health(port)).json() == {"ok": True}
+        back.cancel()
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+
+async def test_large_bodies_and_many_calls_through_the_gateway(conn, live):
+    key = await keys.new(conn, "app")
+    body = {"a": "é" * 100_000}
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{live.gateway}", timeout=5,
+                                 headers={"Authorization": f"Bearer {key}"}) as http:
+        assert (await http.post("/v1/echo", json=body)).json() == body
+        replies = await asyncio.gather(*(http.get("/v1/health") for _ in range(30)))
+        assert {r.status_code for r in replies} == {200}
 
 
 async def test_run_starts_everything_and_stops_cleanly(conn, monkeypatch):

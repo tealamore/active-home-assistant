@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import socket
 import time
 from collections.abc import Awaitable, Callable
@@ -24,6 +25,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from .. import keys
 
@@ -32,6 +34,8 @@ log = logging.getLogger(__name__)
 MAX_BODY = 256 * 1024
 BODY_SECONDS = 10             # a body that takes longer to arrive is given up on
 MAX_CONNECTIONS = 50          # at once; more get a 503
+QUIET_SECONDS = 10            # a connection that makes no call for this long is closed
+CALL_SECONDS = 120            # and so is one whose call takes this long. Asana can take a while.
 CALLS_PER_MINUTE = 600        # per program: far above normal use, it only stops a runaway loop
 WRONG_KEYS_PER_MINUTE = 20
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
@@ -76,7 +80,8 @@ class LocalOnly:
     """Keep websites out, before anything else runs.
 
     A page in your browser can send requests to 127.0.0.1. The browser marks those with the page's
-    Origin. A page can also point its own domain at 127.0.0.1, which shows in the Host header."""
+    Origin or, for a plain GET like an image, only with Sec-Fetch-Site. A page can also point its own
+    domain at 127.0.0.1, which shows in the Host header."""
 
     def __init__(self, app: ASGIApp, hosts: tuple[str, ...]):
         self.app, self.hosts = app, {h.casefold() for h in (*LOCAL_HOSTS, *hosts)}
@@ -90,7 +95,8 @@ class LocalOnly:
         origins = headers.getlist("origin")
         if (name if name and port.isdigit() else host) not in self.hosts:
             response = error_response(403, "bad_host", "This address isn't one of the assistant's. See API_HOSTS.")
-        elif any(origin not in APP_ORIGINS for origin in origins):
+        elif (any(origin not in APP_ORIGINS for origin in origins)
+              or (not origins and headers.get("sec-fetch-site") in ("cross-site", "same-site"))):
             response = error_response(403, "bad_origin", "Websites can't call the assistant.")
         else:
             return await self.app(scope, receive, send)
@@ -108,18 +114,26 @@ async def _authorize(request: Request, part: str) -> None:
         if not request.app.state.wrong_keys.allow("all"):
             raise ApiError(429, "slow_down", "Too many wrong keys. Try again in a minute.")
         raise ApiError(401, "bad_key", "Missing or wrong key.")
-    if owner != part:
-        raise ApiError(403, "wrong_part", f"The {owner}'s key can't be used here.")
     if not request.app.state.calls.allow(owner):
         raise ApiError(429, "slow_down", "Too many calls. Try again in a minute.")
+    if owner != part:
+        raise ApiError(403, "wrong_part", f"The {owner}'s key can't be used here.")
 
 
-def _not_json(name: str):
-    raise ValueError(name)   # Python would accept NaN and Infinity, which aren't JSON
+def _sound(value: Any) -> bool:
+    """Python reads more than can be stored or sent back: NaN, 1e999 as infinity, NUL characters
+    (which Postgres refuses) and halves of a character. Clients would retry the 500 forever."""
+    if isinstance(value, str):
+        return "\0" not in value and not any("\ud800" <= c <= "\udfff" for c in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(_sound(k) and _sound(v) for k, v in value.items())
+    return not isinstance(value, list) or all(map(_sound, value))
 
 
 async def read_json(request: Request) -> dict:
-    """The body as an object. Counted while it arrives, since Content-Length can be missing or wrong."""
+    """The body as an object, holding only values that are safe to store. Counted while it arrives, since Content-Length can be missing or wrong."""
     body = bytearray()
     try:
         async with asyncio.timeout(BODY_SECONDS):
@@ -130,11 +144,12 @@ async def read_json(request: Request) -> dict:
     except TimeoutError:
         raise ApiError(408, "too_slow", "The body took too long to arrive.") from None
     try:
-        data = json.loads(body, parse_constant=_not_json)
+        data = json.loads(body)
+        sound = isinstance(data, dict) and _sound(data)
     except (ValueError, RecursionError):
-        data = None
-    if not isinstance(data, dict):
-        raise bad_field("The body must be a JSON object.")
+        sound = False
+    if not sound:
+        raise bad_field("The body must be a JSON object, with ordinary text and numbers.")
     return data
 
 
@@ -145,6 +160,9 @@ def route(method: str, path: str, part: str | None, handler: Handler) -> Route:
             if part is not None:
                 await _authorize(request, part)
             result = await handler(request)
+            if isinstance(result, Response):
+                return result
+            return Response(status_code=204) if result is None else JSONResponse(result)
         except ApiError as e:
             return error_response(e.status, e.code, e.message)
         except ClientDisconnect:
@@ -153,9 +171,6 @@ def route(method: str, path: str, part: str | None, handler: Handler) -> Route:
             # Only the path's pattern is reported: a real path can hold an id.
             await request.app.state.reporter.report(f"the web call {method} {path}", e)
             return error_response(500, "internal", "Something went wrong here. Try again.")
-        if isinstance(result, Response):
-            return result
-        return Response(status_code=204) if result is None else JSONResponse(result)
     return Route(path, endpoint, methods=[method])
 
 
@@ -179,11 +194,33 @@ def build_api(pool, reporter, routes: list[Route] = (), hosts: tuple[str, ...] =
     return api
 
 
+class Connection(H11Protocol):
+    """Closes a connection that goes quiet. uvicorn waits forever for the first call, and for the rest
+    of a body it no longer needs, so a few dozen silent connections would keep everyone else out."""
+
+    def connection_made(self, transport) -> None:
+        super().connection_made(transport)
+        self._call, self._since = None, self.loop.time()
+        self._look()
+
+    def _look(self) -> None:
+        if self.transport.is_closing():
+            return
+        now = self.loop.time()
+        if self.cycle is not self._call:
+            self._call, self._since = self.cycle, now   # it made a call since the last look
+        answering = self.cycle is not None and not self.cycle.response_complete
+        if now - self._since < (CALL_SECONDS if answering else QUIET_SECONDS):
+            self.loop.call_later(QUIET_SECONDS / 4, self._look)
+        else:
+            self.transport.abort()   # not close(), which waits for a reader that may never read
+
+
 async def serve(api: Starlette, host: str, port: int) -> None:
     """Answer calls until the process is told to stop. A port that's taken raises OSError, so the
     caller can report it and try again while Telegram and the timers carry on."""
     sock = socket.create_server((host, port))
-    config = uvicorn.Config(api, log_config=None, access_log=False, server_header=False,
+    config = uvicorn.Config(api, http=Connection, log_config=None, access_log=False, server_header=False,
                             timeout_graceful_shutdown=5, lifespan="off", ws="none", proxy_headers=False,
                             limit_concurrency=MAX_CONNECTIONS)
     log.info("web server listening on %s:%s", *sock.getsockname()[:2])

@@ -13,9 +13,15 @@ docker compose up -d --build
 docker compose logs -f assistant
 ```
 
-The stack is two containers: `assistant` (Python 3.12) and `db` (Postgres 16,
-named volume `pgdata`). The database port is not published. The web server
-listens on port 8420 of this PC only (`127.0.0.1`).
+The stack is three containers: `assistant` (Python 3.12), `db` (Postgres 16,
+named volume `pgdata`) and `web`, which only passes port 8420 through to the
+assistant, on this PC only (`127.0.0.1`). The database port is not published.
+
+**If port 8420 is taken** by another program, `docker compose up` says "address
+already in use" and only `web` stays off: the assistant still runs Telegram and
+your timers, but the app, the watcher and Obsidian can't reach it. Docker
+doesn't try again by itself. Close the other program, or set another `API_PORT`
+in `.env` (and in each program that calls it), then run `docker compose up -d`.
 
 ## Connect the app, the watcher and Obsidian
 
@@ -109,6 +115,7 @@ applied in order at startup.
   because Telegram URLs contain the bot token.
 - The web server is published on `127.0.0.1` only. Every call except
   `/v1/health` needs a key, and a key only opens its own program's calls.
-- The app container runs as a non-root user with a read-only filesystem, no
-  Linux capabilities and `no-new-privileges`.
+- The app's containers run as a non-root user with a read-only filesystem, no
+  Linux capabilities and `no-new-privileges`. The one with the open port gets
+  none of the settings in `.env`.
 - CI runs with a read-only token and does not persist git credentials.
