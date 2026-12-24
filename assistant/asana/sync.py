@@ -6,12 +6,12 @@ from datetime import datetime, timezone
 import psycopg
 from psycopg.types.json import Jsonb
 
-from .. import crossed
+from .. import completion, crossed
 from . import parse
 from .client import AsanaClient
 
 # The whole batch goes to Postgres as one JSON parameter and is written with
-# set-based statements, so a sync is a fixed 12 statements whatever the task count.
+# set-based statements, so a sync is a fixed 13 statements whatever the task count.
 # `EXCLUDED` is Postgres's name for the row that hit the conflict, i.e. the new values.
 UPSERT_TASKS = """
 WITH incoming AS (
@@ -32,7 +32,10 @@ SELECT 'asana', gid, name, due_on, due_at, completed_at, url, %(now)s,
 FROM incoming
 ON CONFLICT (source, external_id) DO UPDATE SET
     name = EXCLUDED.name, due_on = EXCLUDED.due_on, due_at = EXCLUDED.due_at,
-    completed_at = EXCLUDED.completed_at, url = EXCLUDED.url, synced_at = EXCLUDED.synced_at,
+    -- LEAST: one completed here late (your phone was offline) keeps the time you tapped.
+    completed_at = CASE WHEN EXCLUDED.completed_at IS NOT NULL
+                        THEN LEAST(tasks.completed_at, EXCLUDED.completed_at) END,
+    url = EXCLUDED.url, synced_at = EXCLUDED.synced_at,
     minutes = EXCLUDED.minutes, trackable = EXCLUDED.trackable, category = EXCLUDED.category,
     blocked = EXCLUDED.blocked,
     early_ok = EXCLUDED.early_ok, gap_days = EXCLUDED.gap_days,
@@ -127,26 +130,33 @@ async def sync(conn: psycopg.AsyncConnection, client: AsanaClient, now: datetime
     """Fetch, then replace the Asana rows in one transaction. Returns the number of tasks."""
     now = now or datetime.now(timezone.utc)
     tasks = await client.fetch_tasks(now)  # raises before touching the DB if Asana fails
-    rows = [to_row(t, now) for t in tasks if t.get("gid")]
+    async with conn.transaction():
+        before = await crossed.last_copy(conn)
+        # Asana doesn't know yet about what's waiting to be sent, so its copy must not undo that.
+        tasks = completion.apply_unsent(tasks, await completion.unsent(conn, now))
+        rows = [to_row(t, now) for t in tasks if t.get("gid")]
+        await crossed.notice(conn, before, rows, now)
+        await _write(conn, rows, now)
+    return len(rows)
+
+
+async def _write(conn: psycopg.AsyncConnection, rows: list[dict], now: datetime) -> None:
     projects = [p for r in rows for p in r["projects"]]
     links = [{"task_gid": r["gid"], "project_gid": p["gid"]} for r in rows for p in r["projects"]]
     subtasks = [{"task_gid": r["gid"], "position": i, **s} for r in rows for i, s in enumerate(r["subtasks"])]
     options = [{"task_gid": r["gid"], "position": i, "option": o}
                for r in rows for i, o in enumerate(r["pick_options"])]
     not_columns = ("projects", "subtasks", "pick_options", "modified_at")
-    async with conn.transaction():
-        await crossed.notice(conn, rows, now)  # first: it compares with the copy about to be replaced
-        await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
-        await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in not_columns}
-                                                          for r in rows]), "now": now})
-        await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
-        await conn.execute(REPLACE_LINKS[0])
-        await conn.execute(REPLACE_LINKS[1], {"links": Jsonb(links)})
-        await conn.execute(REPLACE_CHILDREN[0])
-        await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
-        await conn.execute(REPLACE_CHILDREN[2])
-        await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
-    return len(rows)
+    await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
+    await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in not_columns}
+                                                      for r in rows]), "now": now})
+    await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
+    await conn.execute(REPLACE_LINKS[0])
+    await conn.execute(REPLACE_LINKS[1], {"links": Jsonb(links)})
+    await conn.execute(REPLACE_CHILDREN[0])
+    await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
+    await conn.execute(REPLACE_CHILDREN[2])
+    await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
 
 
 class SyncMonitor:
