@@ -70,6 +70,11 @@ class Assistant:
         volumes = self.config(self.home.state()["current"])["services"]["assistant"]["volumes"]
         return Path(next(v["source"] for v in volumes if v["target"] == "/updates"))
 
+    def hosts(self) -> list[str]:
+        """The names that other devices reach the assistant by, from your .env."""
+        names = self.config(self.home.state()["current"])["services"]["assistant"]["environment"].get("API_HOSTS") or ""
+        return [name.strip().lower() for name in names.split(",") if name.strip()]
+
     # ---------- the running one ----------
 
     def _call(self, path: str, body: dict | None = None):
@@ -79,8 +84,12 @@ class Assistant:
         request = urllib.request.Request(self._address + path, None if body is None else json.dumps(body).encode(), {
             "Authorization": f"Bearer {self.home.key('assistant')}", "Content-Type": "application/json"})
         # Never through a proxy: it's on this PC.
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as r:
-            return json.loads(r.read(100_000) or b"null")
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as r:
+                return json.loads(r.read(100_000) or b"null")
+        except BROKEN:
+            self._address = None   # API_PORT may have changed
+            raise
 
     def version(self) -> int | None:
         """What the running assistant says it is, or None if it doesn't answer."""
@@ -100,9 +109,9 @@ class Assistant:
         if reply.get("ok") is not True:
             raise NotNow("something is due" if reply.get("after") else "updates are paused")
 
-    def tell(self, part: str, version: int, status: str) -> None:
+    def tell(self, part: str, version: int, status: str, **more) -> None:
         try:
-            self._call("/v1/updates/result", {"part": part, "version": version, "status": status})
+            self._call("/v1/updates/result", {"part": part, "version": version, "status": status, **more})
         except (*BROKEN, ValueError) as e:
             log.warning("couldn't tell the assistant how it went (%s)", type(e).__name__)
 
@@ -133,6 +142,8 @@ class Assistant:
         """Save the database, and check that it can be read back and has your tasks in it."""
         now = datetime.now(timezone.utc)
         file = self.home.backups / f"{now:%Y-%m-%d-%H%M%S}-before-{version}.dump"
+        for cut_off in self.home.backups.glob("*.part"):
+            cut_off.unlink()
         part = file.with_suffix(".part")
         current = self.home.state()["current"]
         with part.open("wb") as f:
@@ -140,7 +151,9 @@ class Assistant:
                                   stdout=f, minutes=30)
         with part.open("rb") as f:
             listed = self.compose(current, "exec", "-T", "db", "pg_restore", "--list", stdin=f)
-        if dumped.returncode or listed.returncode or b"TABLE DATA public tasks " not in listed.stdout:
+        with part.open("rb") as f:   # the list is at the start, so read the rest as well
+            whole = self.compose(current, "exec", "-T", "db", "pg_restore", "-f", "/dev/null", stdin=f, minutes=30)
+        if dumped.returncode or listed.returncode or whole.returncode or b"TABLE DATA public tasks " not in listed.stdout:
             part.unlink()
             raise Refused("the backup failed, so nothing was changed")
         rename(part, file)
@@ -152,7 +165,11 @@ class Assistant:
 
     def start(self, version: int) -> bool:
         """Put this version's containers in place of the running ones. True once it answers."""
-        if self.compose(version, "up", "-d", "--no-build", "--no-deps", *OURS).returncode:
+        try:
+            if self.compose(version, "up", "-d", "--no-build", "--no-deps", *OURS).returncode:
+                return False
+        except Refused as e:   # it took too long
+            log.warning("%s", e)
             return False
         for _ in range(ANSWERS_WITHIN // 2):
             if self.version() == version:
@@ -160,39 +177,40 @@ class Assistant:
             self._sleep(2)
         return False
 
-    def swap(self, version: int) -> bool:
-        """True if the new version is in. Otherwise the old one is back."""
+    def swap(self, version: int, late: bool = False) -> bool:
+        """True if the new version is in. Otherwise the old one is back, or, if neither answers, this
+        raises NotNow and `finish` tries again soon."""
         state = self.home.state()
         old = state["current"]
         self.home.remember(swapping=version)   # if the PC goes off now, `finish` sorts it out
         if self.start(version):
-            return self._done(version, old)
+            return self._done(version, old, late)
         return self._go_back(version, old)
 
     def finish(self) -> bool:
-        """The PC went off in the middle of a swap. True if the new version is in now."""
+        """The PC or Docker went off in the middle of a swap. True if the new version is in now."""
         version = self.home.state()["swapping"]
         if version is None:
             return False
         if self._run("version").returncode:
             raise NotNow("Docker isn't running yet")
         log.info("finishing the swap to version %s", version)
-        return self.swap(version)
+        return self.swap(version, late=True)
 
-    def _done(self, version: int, old: int) -> bool:
+    def _done(self, version: int, old: int, late: bool) -> bool:
         start = starter.Starter(self.home.path)
         start.use([version, *(v for v in start.versions() if v != version)][:2])   # the updater in it takes over
         self.home.remember(current=version, before=old, swapping=None)
         log.info("version %s is in", version)
-        self.tell("assistant", version, "updated")
+        self.tell("assistant", version, "updated", **({"late": True} if late else {}))
         self._tidy()
         return True
 
     def _go_back(self, version: int, old: int) -> bool:
         log.warning("version %s doesn't answer, going back to %s", version, old)
-        back = self.start(old)
-        if not back:
-            log.error("version %s doesn't answer either", old)
+        if not self.start(old):   # so it may not be the new version's fault
+            log.error("version %s doesn't answer either. Trying again soon", old)
+            raise NotNow("Docker may be stopping")
         self.home.remember(swapping=None, bad=sorted({*self.home.state()["bad"], version}))
         self.tell("assistant", version, "rolled_back")
         return False

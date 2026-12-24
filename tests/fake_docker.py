@@ -15,7 +15,7 @@ if any(word in said for word in plan["fails"]):
     sys.exit(1)
 if " config " in f" {said} ":
     print(json.dumps({"services": {
-        "assistant": {"volumes": [{"source": plan["updates"], "target": "/updates"}], "environment": {"ASANA_PAT": "secret-pat"}},
+        "assistant": {"volumes": [{"source": plan["updates"], "target": "/updates"}], "environment": {"ASANA_PAT": "secret-pat", "API_HOSTS": "Home.example.ts.net"}},
         "web": {"ports": [{"published": str(plan["port"])}]}}}))
 elif "assistant.keys new updater" in said:
     print("Key for the updater on main, shown only this once.\nthe-updaters-key")

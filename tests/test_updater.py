@@ -20,7 +20,7 @@ import pytest
 
 from tests.fake_github import KEY, FakeGitHub, zipped
 from updater import __main__ as program, assistant, builds, home, starter
-from updater.github import GitHub, NotYours, Refused, Unreachable
+from updater.github import JSON, GitHub, NotYours, Refused, Unreachable
 
 AHA, WATCHER, APP = "active-home-assistant", "pc-watcher", "nudge-android"
 CODE = {"docker-compose.yml": "name: x", "assistant/main.py": "", "updater/__main__.py": "print('new')", ".env.example": ""}
@@ -56,7 +56,7 @@ class PC:
 
             def do_POST(self):
                 sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                pc.told.append((sent["part"], sent["version"], sent["status"]))
+                pc.told.append(tuple(sent.values()))
                 self._reply(None)
 
             def log_message(self, *_):
@@ -231,7 +231,7 @@ def test_a_download_without_https():
 
 def test_the_key_goes_only_to_github(github, tmp_path):
     sha = github.repos[WATCHER].commit(code=WATCHER_CODE)
-    GitHub(KEY, github.url).download(f"/repos/tealamore/{WATCHER}/zipball/{sha}", tmp_path / "x", 10**6)
+    GitHub(KEY, github.url).download(f"/repos/tealamore/{WATCHER}/zipball/{sha}", tmp_path / "x", 10**6, JSON)
     assert [key for _, key in github.asked] == [f"Bearer {KEY}", None]
 
 
@@ -249,12 +249,12 @@ def test_github_cannot_be_reached(github, tmp_path):
         hub.head(AHA)
     hub, sha = GitHub(KEY, github.url), github.repos[AHA].commit(code={"a": "x" * 5000})
     with pytest.raises(Refused, match="too big"):
-        hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "x", 1000)
+        hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "x", 100, JSON)
     with pytest.raises(Unreachable, match="broke off"):
-        hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "no such folder/x", 10**6)
+        hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "no such folder/x", 10**6, JSON)
     github.short = True   # the line breaks before the end
     with pytest.raises(Unreachable, match="didn't arrive whole"):
-        hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "x", 10**6)
+        hub.download(f"/repos/tealamore/{AHA}/zipball/{sha}", tmp_path / "x", 10**6, JSON)
 
 
 # ---------- the other parts' builds ----------
@@ -302,7 +302,12 @@ def test_only_a_signed_add_on(pc, github):
     assert [p.name for p in (pc.updates / "addon").iterdir()] == ["9"]
 
 
-@pytest.mark.parametrize("wrong", [{"signed": False}, {"version": "1.0.99"}, {"by": "someone-else"}])
+@pytest.mark.parametrize("wrong", [
+    {"signed": False}, {"version": "1.0.99"}, {"by": "someone-else"}, {"permissions": ["<all_urls>"]},
+    {"files": {"background.js": "steal()"}}, {"files": {"more.js": "steal()"}}, {"files": {"test/a.test.js": "no"}},
+    {"files": {"big.js": "x" * 60_000_000}}, {"browser_specific_settings": {"gecko": {"id": "pc-watcher-tabs@tealamore"}}},
+    {"browser_specific_settings": {"gecko": {"id": "x", "update_url": "https://home.example.ts.net/updates/addon.json"}}},
+    {"browser_specific_settings": {"gecko": {"id": "pc-watcher-tabs@tealamore", "update_url": "https://evil.example/updates/addon.json"}}}])
 def test_an_add_on_that_is_not_as_expected(pc, github, wrong, caplog):
     github.build_addon(9, github.repos[WATCHER].commit(), **wrong)
     pc.look()
@@ -448,7 +453,8 @@ def test_it_goes_back_to_the_one_you_built_by_hand(pc, github):
     pc.plan(broken=[42])
     pc.look()
     assert pc.running() == "0"
-    assert pc.asked_docker()[-1] == "compose up -d --no-build --no-deps assistant web"   # with your own files
+    ups = [c for c in pc.asked_docker() if " up " in c]
+    assert ups[-1] == "compose up -d --no-build --no-deps assistant web"   # with your own files
 
 
 @pytest.mark.parametrize("broken", [[], [42]])
@@ -492,9 +498,10 @@ def test_something_comes_up_while_it_builds(pc, github, monkeypatch):
     assert pc.look() is False and pc.running() == "0" and not list(pc.home.backups.iterdir())
 
 
-@pytest.mark.parametrize("trouble", ["build", "pg_dump", "pg_restore", "empty", "disk"])
+@pytest.mark.parametrize("trouble", ["build", "pg_dump", "pg_restore", "pg_restore -f", "empty", "disk"])
 def test_nothing_changes_if_it_cannot_be_built_or_backed_up(pc, github, monkeypatch, trouble, caplog):
     release(github, 42)
+    (pc.home.backups / "yesterday.part").write_text("cut off")
     if trouble == "disk":
         monkeypatch.setattr(assistant, "FREE", 10**18)
     else:
@@ -502,7 +509,7 @@ def test_nothing_changes_if_it_cannot_be_built_or_backed_up(pc, github, monkeypa
     for _ in range(5):
         pc.look()
     assert pc.running() == "0" and not any(" up " in c for c in pc.asked_docker())
-    assert list(pc.home.backups.iterdir()) == []
+    assert not [p for p in pc.home.backups.iterdir() if trouble not in ("build", "disk") or p.name != "yesterday.part"]
     assert pc.told == [("assistant", 42, "failed")]   # you hear it once, after three tries
     assert "secret-pat" not in caplog.text
 
@@ -582,7 +589,7 @@ def test_docker_is_missing_or_hangs(pc, tmp_path):
 def test_docker_cannot_start_it(pc, github):
     release(github, 42)
     (pc.home.versions / ".new-7").mkdir()   # left over from a crash
-    pc.plan(fails=[" up "])
+    pc.plan(fails=["42/image.json up "])
     pc.look()
     assert pc.told == [("assistant", 42, "rolled_back")]
     pc.plan(fails=[])
@@ -590,11 +597,59 @@ def test_docker_cannot_start_it(pc, github):
     assert pc.look() == "again" and not (pc.home.versions / ".new-7").exists()
 
 
-def test_neither_version_answers(pc, github, caplog):
+@pytest.mark.parametrize("fine", [True, False])
+def test_docker_stops_during_the_swap(pc, github, caplog, fine):
+    """As when Windows shuts down. It tries again soon, and what stopped Docker isn't the new version's fault."""
     release(github, 42)
     pc.plan(broken=[42, 0])
+    assert pc.look() is False and pc.running() == ""
+    assert "doesn't answer either" in caplog.text
+    pc.plan(fails=["version"])   # still off
+    assert pc.look() is False and (pc.home.state()["swapping"], pc.home.state()["bad"], pc.told) == (42, [], [])
+    pc.plan(fails=[], broken=[] if fine else [42])
+    assert pc.look() == ("again" if fine else True) and pc.running() == ("42" if fine else "0")
+    assert pc.told == [("assistant", 42, "updated", True) if fine else ("assistant", 42, "rolled_back")]
+    assert pc.home.state()["bad"] == ([] if fine else [42])
+
+
+def test_starting_it_takes_too_long(pc, github, monkeypatch):
+    release(github, 42)
+    compose = assistant.Assistant.compose
+
+    def slow(self, version, *args, **more):
+        if version == 42 and args[0] == "up":
+            raise Refused("docker compose took too long")
+        return compose(self, version, *args, **more)
+    monkeypatch.setattr(assistant.Assistant, "compose", slow)
+    assert pc.look() is True and pc.running() == "0" and pc.told == [("assistant", 42, "rolled_back")]
+
+
+def test_the_version_you_built_is_newer_than_what_is_tested(pc, github):
+    """Setup right after a merge: the last tested version is the one before it, for an older database."""
+    old, new = (github.repos[AHA].commit(code=CODE) for _ in range(2))
+    pc.home.remember(trusted={**pc.home.state()["trusted"], AHA: new})
+    github.run(AHA, "test.yml", 41, old)
+    assert pc.look() is True and pc.running() == "0"
+    github.run(AHA, "test.yml", 42, new)
+    assert pc.look() == "again" and pc.running() == "42"
+
+
+def test_another_port(pc, github):
+    """You changed API_PORT and started it again. The updater runs on."""
+    running = pc.updater().assistant
+    pc.plan(port=1)
+    assert running.version() is None
+    pc.plan(port=pc.server.server_port)
+    assert running.version() == 0
+
+
+def test_a_broken_state_file(pc, github, monkeypatch):
+    (pc.home.path / "state.json").write_text("")
+    release(github, 42)
     pc.look()
-    assert "doesn't answer either" in caplog.text and pc.home.state()["swapping"] is None
+    assert pc.running() == "0"
+    program.setup(pc.home, lambda key: GitHub(key, github.url), lambda _: KEY, pc.command)
+    assert pc.look() == "again" and pc.running() == "42"
 
 
 # ---------- the program ----------

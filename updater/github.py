@@ -20,6 +20,8 @@ API = "https://api.github.com"
 LONGEST_LINE = 300                  # merges to look through since the last version
 BROKEN = (OSError, http.client.HTTPException)   # what a bad connection ends in
 LARGEST_ANSWER = 10 * 1024 * 1024
+JSON = "application/vnd.github+json"
+MAIN = "heads/main"                 # and not a tag of that name
 
 
 class Unreachable(Exception):
@@ -70,16 +72,16 @@ class GitHub:
 
     def get(self, path: str, **query):
         try:
-            with self._open(path + (f"?{urlencode(query)}" if query else ""), "application/vnd.github+json") as r:
+            with self._open(path + (f"?{urlencode(query)}" if query else ""), JSON) as r:
                 return json.loads(r.read(LARGEST_ANSWER))
         except (*BROKEN, ValueError) as e:
             raise Unreachable(f"GitHub's answer didn't arrive whole ({type(e).__name__})") from None
 
-    def download(self, path: str, file: Path, most: int) -> str:
+    def download(self, path: str, file: Path, most: int, accept: str = "application/octet-stream") -> str:
         """Save it and return its SHA-256."""
         found, size = hashlib.sha256(), 0
         try:
-            with self._open(path, "application/octet-stream") as r, file.open("wb") as f:
+            with self._open(path, accept) as r, file.open("wb") as f:
                 while piece := r.read(1024 * 1024):
                     size += len(piece)
                     if size > most:
@@ -95,7 +97,7 @@ class GitHub:
     # ---------- which commits ----------
 
     def head(self, repo: str) -> str:
-        return self.get(f"/repos/{OWNER}/{repo}/commits/main")["sha"]
+        return self.get(f"/repos/{OWNER}/{repo}/commits/{MAIN}")["sha"]
 
     def passed(self, repo: str, workflow: str, above: int) -> Iterator[Run]:
         """The runs on main that passed, newest first."""
@@ -116,7 +118,7 @@ class GitHub:
         since = self.get(f"/repos/{OWNER}/{repo}/compare/{trusted}...{commit}")["status"]
         if since in ("identical", "behind"):
             return
-        if since != "ahead" or self.get(f"/repos/{OWNER}/{repo}/compare/{commit}...main")["status"] not in ("identical", "ahead"):
+        if since != "ahead" or self.get(f"/repos/{OWNER}/{repo}/compare/{commit}...{MAIN}")["status"] not in ("identical", "ahead"):
             raise NotYours(f"{commit[:8]} isn't on main any more")
         at = commit
         for _ in range(LONGEST_LINE):

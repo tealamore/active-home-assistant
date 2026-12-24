@@ -39,6 +39,8 @@ class Home:
         new.unlink(missing_ok=True)
         with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())   # or a power cut can leave it empty
         rename(new, self.path / name)
 
     # ---------- what it remembers ----------
@@ -49,7 +51,7 @@ class Home:
         `swapping`: the version being put in right now. `bad`: ones to skip. `tries`: builds that failed."""
         try:
             saved = json.loads((self.path / "state.json").read_text("utf-8"))
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError):   # not there yet, or a disk error. `setup` makes a new one.
             saved = {}
         return {"settings": None, "trusted": {}, "current": 0, "before": 0, "swapping": None, "bad": [], "tries": {}, **saved}
 
