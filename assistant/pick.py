@@ -130,8 +130,9 @@ async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
     return latest
 
 
-async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset()) -> list[Unit]:
-    """Everything due today that can be picked, except these subjects."""
+async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), running: bool = False) -> list[Unit]:
+    """Everything due today that can be picked, except these subjects and (unless `running`) the
+    chores that are running."""
     day = now.astimezone(tz).date()
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on = %s ORDER BY id", (day,))
@@ -139,15 +140,15 @@ async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset()) -
     self_running = await SelfRunning.load(conn, now)
     return [u for t in due if _subject(t) not in excluded
             and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
-            for u in _pickable(t, day, self_running)]
+            for u in _pickable(t, day, self_running, running)]
 
 
 def _subject(task: dict) -> str:
     return f"{task['source']}:{task['external_id']}:{task['due_on']}"
 
 
-def _pickable(task: dict, day: date, self_running: SelfRunning) -> list[Unit]:
-    found = [u for u in units(task, day) if not self_running.is_running(u)]
+def _pickable(task: dict, day: date, self_running: SelfRunning, running: bool = False) -> list[Unit]:
+    found = [u for u in units(task, day) if running or not self_running.is_running(u)]
     for u in found:
         u.self_running = self_running.has(u)
     return found

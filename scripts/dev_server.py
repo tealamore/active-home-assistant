@@ -10,7 +10,7 @@ API_PORT (8420) and API_HOSTS work as in .env; an Android emulator needs API_HOS
 
 The world around it is changed with calls that exist only here and need no key:
 
-    GET /_dev             what Asana has been told, what Telegram would have sent, and the time
+    GET /_dev             what Asana has been told, what Telegram and Google would have sent, and the time
     PUT /_dev/asana       {"status": 503, "delay": 2.5, "tasks": [{"gid": "1", "name": "Dishes (15)", ...}]}
     PUT /_dev/nudge       {"text": "Nothing crossed off since 1:30. Start laundry?"}   nudges you now
     PUT /_dev/clock       {"advance_seconds": 2700}   timers and reminders due by then go off at once
@@ -21,13 +21,14 @@ import asyncio
 import json
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from assistant import db, keys, main, pick, views
 from assistant.config import Config
 from assistant.web import server
-from tests.stubs import BOT_TOKEN, StubAsana, StubTelegram
+from tests.stubs import BOT_TOKEN, StubAsana, StubFirebase, StubTelegram
 
 SAMPLE = [("1", "Research (120)", "Category: research\nSubtasks:\n- [ ] study (30x2)\n- [ ] read (30)"),
           ("2", "Laundry (60)", ""), ("3", "Gym (60)", ""), ("4", "Dishes (15)", ""), ("5", "Write (t 90)", "")]
@@ -35,8 +36,11 @@ SAMPLE = [("1", "Research (120)", "Category: research\nSubtasks:\n- [ ] study (3
 
 class Dev:
     def __init__(self, config: Config, pool):
-        self.asana, self.telegram, self.ahead = StubAsana(), StubTelegram(), timedelta()
-        self.parts = main.assemble(config, pool, self.telegram.request(), self.asana.transport())
+        self.asana, self.telegram, self.google, self.ahead = StubAsana(), StubTelegram(), StubFirebase(), timedelta()
+        config = replace(config, firebase_project="fake-project", firebase_email="bot@fake-project.example",
+                         firebase_key=self.google.env["FIREBASE_PRIVATE_KEY"])
+        self.parts = main.assemble(config, pool, self.telegram.request(), self.asana.transport(),
+                                   firebase_transport=self.google.transport())
         self.parts.api.state.now = self.now
         self.parts.api.router.routes += [server.route("GET", "/_dev", None, self.show),
                                          server.route("PUT", "/_dev/asana", None, self.set_asana),
@@ -55,6 +59,7 @@ class Dev:
 
     async def show(self, request):
         return {"now": self.now().isoformat(), "asana_writes": self.asana.writes, "telegram": self.telegram.texts(),
+                "pushes": [m["data"] for m in self.google.pushes],
                 "asana_tasks": list(self.asana.tasks.values())}
 
     async def set_asana(self, request):

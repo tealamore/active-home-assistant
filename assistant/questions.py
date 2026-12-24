@@ -138,13 +138,22 @@ class Questions:
 
     # ---------- reading ----------
 
-    async def current(self, conn, now: datetime) -> dict | None:
+    async def _due(self, conn, now: datetime) -> dict | None:
         """What to show now: the loudest question that's due, then the newest."""
         cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s", (now,))
-        due = await cur.fetchall()
-        if not due:
-            return None
-        return await self.view(conn, min(due, key=lambda q: (LOUDNESS[q["alert"]], -q["show_at"].timestamp())), now)
+        return min(await cur.fetchall(), key=lambda q: (LOUDNESS[q["alert"]], -q["show_at"].timestamp()), default=None)
+
+    async def current(self, conn, now: datetime) -> dict | None:
+        q = await self._due(conn, now)
+        return q and await self.view(conn, q, now)
+
+    async def untold(self, conn, now: datetime) -> dict | None:
+        """The current question, if the app doesn't know about it yet."""
+        q = await self._due(conn, now)
+        return q if q is not None and q["told_at"] is None else None
+
+    async def told(self, conn, id: UUID, now: datetime) -> None:
+        await conn.execute("UPDATE questions SET told_at = %s WHERE id = %s AND told_at IS NULL", (now, id))
 
     async def get(self, conn, id: UUID, now: datetime) -> dict:
         cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
@@ -154,7 +163,8 @@ class Questions:
         return await self.view(conn, q, now)
 
     async def view(self, conn, q: dict, now: datetime) -> dict:
-        """A question as the app gets it."""
+        """A question as the app gets it. It needs no push after this."""
+        await self.told(conn, q["id"], now)
         cur = await conn.execute("SELECT text FROM question_reasons WHERE question_id = %s ORDER BY position", (q["id"],))
         reasons = [r["text"] for r in await cur.fetchall()]
         chore, shown = _chore(q), []

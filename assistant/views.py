@@ -37,11 +37,12 @@ async def _worked(conn, units: list[Unit], tz) -> dict[str, int]:
     return await crossed.minutes_worked(conn, list(by_gid.values()), tz)
 
 
-async def choices(conn, now: datetime, tz) -> list[dict]:
+async def choices(conn, now: datetime, tz, running: bool = False) -> list[dict]:
     """What's due today and can be picked, one entry for each part you can pick: chores that run by
     themselves, then ones you put off today because of another, then ones you named as being in
-    the way this week, then the shortest."""
-    units = await pick.due_today(conn, now, tz)
+    the way this week, then the shortest. `running` also gives the chores that are running already:
+    there's nothing to start, but you can still complete them."""
+    units = await pick.due_today(conn, now, tz, running=running)
     day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
     cur = await conn.execute(
         "SELECT q.gid, q.subtask FROM answers a JOIN questions q ON q.id = a.question_id"

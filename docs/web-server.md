@@ -22,6 +22,7 @@ phone ring.
 | Obsidian's key is used to reach the rest of your Asana | Only the plugin's own calls are answered, with only the fields it sends, for tasks on your list. Nothing from the request's path or query is passed on. |
 | A program's key leaks | Each key opens only its own program's calls, and `revoke` stops it at once. |
 | Someone guesses a key | Keys are 256 random bits. After 20 wrong ones in a minute, wrong keys get a 429. The right key keeps working, so guessing can't lock you out. |
+| Google reads the pushes | They hold only a random id. The app fetches the rest from here. |
 | Someone copies the database or a backup | It holds only SHA-256 hashes of the keys. The backup still has your tasks and habits, so keep it private. |
 | Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each program. 50 connections at once, and one that makes no call for 10 seconds is closed. |
 | Odd input | Bodies with text or numbers that can't be stored are refused. Handlers check each field. Database values are always passed as parameters. |
@@ -53,6 +54,11 @@ leaves the PC. Anything beyond it needs HTTPS, which Tailscale provides.
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 
+| `GET /v1/tasks` | `{"day", "tasks"}`: what's due today, once for each part you can pick, chores that run by themselves first |
+| `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed` |
+| `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
+| `PUT /v1/device` | Where to wake the phone: `push_token` and `app_version`. The last phone to call it gets the pushes. |
+
 - The same `answer_id` always gets the same reply, so send an answer again until
   a reply comes. An answer to an old question gets `ignored`, and only
   `completed` still counts then.
@@ -61,6 +67,11 @@ leaves the PC. Anything beyond it needs HTTPS, which Tailscale provides.
 - A chore that comes back (after a snooze, eating or a shower) is a new `nudge`
   question. It waits for quiet hours and rest to end.
 - A 400 means the answer can't be given to that question. Drop it.
+- A pushed question is one the app hasn't seen: a reply that carries a question,
+  or reading it, takes the place of the push. Each push holds only
+  `{"type": "question", "id"}`.
+- `subtask` is matched exactly as written. After finishing one of
+  `study (30x2)`, the next is `study (30)`, so read `/v1/tasks` again.
 
 ## The Obsidian plugin's calls
 

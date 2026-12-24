@@ -55,3 +55,11 @@ def typed(value, name: str, longest: int = 200) -> str | None:
     if value is None or value == "":
         return None
     return " ".join(exact(value, name, longest).split()) or None
+
+
+def whole(value, name: str, low: int, high: int) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise bad_field(f"{name} must be a whole number from {low} to {high}.")
+    return value

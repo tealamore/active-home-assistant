@@ -46,12 +46,14 @@ class World:
     def __init__(self, pool, clock: Clock, env: dict):
         self.pool, self.clock, self.env = pool, clock, env
         self.telegram, self.asana = StubTelegram(), StubAsana()
+        self.firebase = None  # a StubFirebase, when a test sets one up (with its env)
         self.weather = None  # an httpx.MockTransport for Open-Meteo, when a test sets a location
 
     async def start(self):
         config = Config.from_env(self.env)
         self.parts = main.assemble(config, self.pool, self.telegram.request(), self.asana.transport(),
-                                   weather_transport=self.weather)
+                                   weather_transport=self.weather,
+                                   firebase_transport=self.firebase and self.firebase.transport())
         self.app = self.parts.app
         await self.app.initialize()
         await main.start_app(self.app)
@@ -64,6 +66,8 @@ class World:
             await self.parts.asana.aclose()
         if self.parts.service.weather is not None:
             await self.parts.service.weather.aclose()
+        if self.parts.service.pusher.firebase is not None:
+            await self.parts.service.pusher.firebase.aclose()
 
     async def restart(self):
         await self.stop()

@@ -7,11 +7,14 @@ lock, the scheduler, rules, sync and Postgres.
 from __future__ import annotations
 
 import asyncio
+import base64
 import itertools
 import json
 from urllib.parse import parse_qs
 
 import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from telegram import Update
 from telegram.request import HTTPXRequest
 
@@ -151,3 +154,55 @@ class StubAsana:
                 self.completed.append(gid)
             return httpx.Response(200, json={"data": self.tasks[gid]})
         return httpx.Response(400, json={"errors": [{"message": f"stub: {request.method} {path}"}]})
+
+
+class StubFirebase:
+    """Google's sign-in and Firebase's send call. Checks what Google would: the signed request
+    against the service account's public key, and the access token on each push."""
+
+    def __init__(self):
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.pushes: list[dict] = []      # the messages that were accepted
+        self.status = 200                 # what the send call answers
+        self.sign_in_status = 200
+        self.sign_ins = 0
+        self.good = ""                    # the access token that works now
+
+    @property
+    def env(self) -> dict[str, str]:
+        pem = self.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()).decode()
+        return {"FIREBASE_PROJECT_ID": "fake-project", "FIREBASE_CLIENT_EMAIL": "bot@fake-project.example",
+                "FIREBASE_PRIVATE_KEY": pem.replace("\n", "\\n")}
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._handle)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://oauth2.googleapis.com/token":
+            return self._sign_in(parse_qs(request.content.decode()))
+        assert str(request.url) == "https://fcm.googleapis.com/v1/projects/fake-project/messages:send"
+        if request.headers["authorization"] != f"Bearer {self.good}":
+            return httpx.Response(401, json={"error": {"code": 401, "status": "UNAUTHENTICATED"}})
+        if self.status != 200:
+            return httpx.Response(self.status, json={"error": {"code": self.status, "message": "secret detail"}})
+        self.pushes.append(json.loads(request.content)["message"])
+        return httpx.Response(200, json={"name": "projects/fake-project/messages/1"})
+
+    def _sign_in(self, form: dict) -> httpx.Response:
+        (assertion,) = form["assertion"]
+        unsigned, _, signature = assertion.rpartition(".")
+        self.key.public_key().verify(self._decode(signature), unsigned.encode(), padding.PKCS1v15(), hashes.SHA256())
+        header, claims = (json.loads(self._decode(part)) for part in unsigned.split("."))
+        assert header == {"alg": "RS256", "typ": "JWT"} and claims["exp"] - claims["iat"] == 3600
+        assert claims["iss"] == "bot@fake-project.example" and claims["aud"] == "https://oauth2.googleapis.com/token"
+        assert claims["scope"] == "https://www.googleapis.com/auth/firebase.messaging"
+        if self.sign_in_status != 200:
+            return httpx.Response(self.sign_in_status, json={"error": "invalid_grant"})
+        self.sign_ins += 1
+        self.good = f"access-{self.sign_ins}"
+        return httpx.Response(200, json={"access_token": self.good, "expires_in": 3599, "token_type": "Bearer"})
+
+    @staticmethod
+    def _decode(part: str) -> bytes:
+        return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))

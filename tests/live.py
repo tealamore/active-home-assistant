@@ -15,12 +15,14 @@ from tests.test_web import free_port, get_health
 
 
 @asynccontextmanager
-async def live_world(conn, monkeypatch, add_tasks, start=START, env=ENV):
+async def live_world(conn, monkeypatch, add_tasks, start=START, env=ENV, firebase=None):
     """A World whose calls can be made with `world.http["app"]` and so on. `add_tasks(asana)` fills
     the fake Asana before the first copy."""
     await conn.commit()
     pool = await db.open_pool(TEST_DB)
-    w = await World(pool, Clock(monkeypatch, start), env).start()
+    w = World(pool, Clock(monkeypatch, start), {**env, **(firebase.env if firebase else {})})
+    w.firebase = firebase
+    await w.start()
     add_tasks(w.asana)
     await w.sync()
     w.port = free_port()

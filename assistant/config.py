@@ -10,7 +10,9 @@ import re
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
+from . import push
 
+_PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 _HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 
 
@@ -50,6 +52,10 @@ class Config:
     api_port: int = 8420
     # Other names it's reached by, such as the PC's Tailscale name. Calls to any other are refused.
     api_hosts: tuple[str, ...] = ()
+    # Firebase, for waking the phone: all three from its service account's JSON file, or none.
+    firebase_project: str | None = None
+    firebase_email: str | None = None
+    firebase_key: str | None = field(default=None, repr=False)
 
     @property
     def has_location(self) -> bool:
@@ -85,6 +91,7 @@ class Config:
             api_host=env.get("API_HOST", "").strip() or "127.0.0.1",
             api_port=_port(env, "API_PORT", 8420),
             api_hosts=_hosts(env),
+            **_firebase(env),
         )
 
 
@@ -116,6 +123,23 @@ def _flag(env: dict[str, str], name: str, default: bool) -> bool:
     if raw in ("false", "0", "no", "off"):
         return False
     raise ConfigError(f"{name} must be true or false")
+
+
+def _firebase(env: dict[str, str]) -> dict[str, str]:
+    names = {"firebase_project": "FIREBASE_PROJECT_ID", "firebase_email": "FIREBASE_CLIENT_EMAIL",
+             "firebase_key": "FIREBASE_PRIVATE_KEY"}
+    raw = {key: env.get(name, "").strip().strip("\"'") for key, name in names.items()}
+    if not any(raw.values()):
+        return {}
+    if not all(raw.values()):
+        raise ConfigError(f"set all of {', '.join(names.values())}, or none")
+    if not _PROJECT.fullmatch(raw["firebase_project"]):
+        raise ConfigError("FIREBASE_PROJECT_ID must be a project id such as my-assistant-1a2b3")
+    try:
+        push.load_key(raw["firebase_key"])
+    except ValueError:
+        raise ConfigError("FIREBASE_PRIVATE_KEY must be private_key from the JSON file, on one line with its \\n") from None
+    return raw
 
 
 def _hosts(env: dict[str, str]) -> tuple[str, ...]:

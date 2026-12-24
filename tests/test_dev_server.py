@@ -25,7 +25,12 @@ async def test_a_completion_and_a_nudge_through_the_dev_server(conn):
             await http.put("/_dev/clock", json={"advance_seconds": 31})
             assert (await http.get("/_dev")).json()["asana_writes"] == [["9", {"completed": True}]]
             assert (await http.put("/_dev/nudge", json={"text": "Move!"})).status_code == 204
-            r = await http.get("/v1/current", headers={"Authorization": f"Bearer {app_key}"})
+            app = {"Authorization": f"Bearer {app_key}"}
+            assert (await http.put("/v1/device", json={"push_token": "x"}, headers=app)).status_code == 204
+            await http.put("/_dev/clock", json={"advance_seconds": 1})
+            (pushed,) = (await http.get("/_dev")).json()["pushes"]
+            r = await http.get("/v1/current", headers=app)
+            assert pushed == {"type": "question", "id": r.json()["question"]["id"]}
             assert (r.json()["question"]["kind"], r.json()["question"]["text"]) == ("nudge", "Move!")
             async with pool.connection() as c:
                 await c.execute("DELETE FROM tasks")

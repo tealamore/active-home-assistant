@@ -42,6 +42,12 @@ was. Completing a task is saved here first, so you get 30 seconds to undo it
 Bumps and description edits go straight on to Asana. The list doesn't load
 while the assistant is off. To go back, restore the two old settings.
 
+**Your phone:** to be woken for a nudge, it needs a free Firebase project. In
+the Firebase console, open **Project settings**, then **Service accounts**, and
+generate a new private key. Copy `project_id`, `client_email` and `private_key`
+from the file it gives you into `.env`, run `docker compose up -d`, and delete the
+file. Without this, the app only shows questions while it's open.
+
 To reach it by another name, such as this PC's Tailscale name, add that name to
 `API_HOSTS` in `.env`.
 
