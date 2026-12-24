@@ -47,11 +47,14 @@ async def mostly_done(conn, day: date, tz) -> list[dict]:
 
 
 async def left_over(conn, day: date) -> list[dict]:
-    """The other open tasks from before `day`. Not ones marked `Bump: no`, or that you put back on that date."""
+    """The other open tasks from before `day`. Not ones marked `Bump: no`, that you put back on that date, or
+    that this just finished: Asana's list can take a moment to show it."""
     cur = await conn.execute(
         "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %s AND bump_ok"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'bumped'"
-        "                 AND c.state = 'undone' AND c.from_on = t.due_on) ORDER BY due_on, id", (day,))
+        "                 AND c.state = 'undone' AND c.from_on = t.due_on)"
+        " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
+        "                 AND c.state = 'done' AND c.day = %s) ORDER BY due_on, id", (day, day))
     return await cur.fetchall()
 
 
@@ -112,10 +115,11 @@ class NewDay:
     async def _bump(self, day: date, now: datetime) -> None:
         mine = await self._mine()
         async with self.pool.connection() as conn:
-            tasks = [t for t in await left_over(conn, day) if mine is None or t["external_id"] in mine]
-            cur = await conn.execute("SELECT allowed OR EXISTS (SELECT 1 FROM day_changes c WHERE c.day = d.day"
-                                     " AND c.kind = 'bumped') AS allowed FROM new_days d WHERE day = %s", (day,))
-            if not (await cur.fetchone())["allowed"] and len(tasks) > await settings.number(conn, "bump_without_asking"):
+            cur = await conn.execute("SELECT 1 FROM day_changes WHERE day = %s AND kind = 'bumped' LIMIT 1", (day,))
+            # Once it's planned, only those move: what turned up during an outage waits for tomorrow.
+            tasks = [] if await cur.fetchone() is not None else [
+                t for t in await left_over(conn, day) if mine is None or t["external_id"] in mine]
+            if len(tasks) > await settings.number(conn, "bump_without_asking"):
                 log.info("start of the day: %s tasks would move, so it asks first", len(tasks))
                 await conn.execute("UPDATE new_days SET too_many = true, bumped_at = %s WHERE day = %s", (now, day))
                 return
@@ -183,17 +187,6 @@ class NewDay:
                 (change["to_on"], change["from_at"] and self._same_time(change), change["task_gid"]))
 
     # ---------- answers to the morning question ----------
-
-    async def bump_anyway(self, now: datetime) -> None:
-        """You said yes to moving more than `bump_without_asking`. If Asana is down, `run` carries on."""
-        day = now.astimezone(self.tz).date()
-        async with self.pool.connection() as conn:
-            cur = await conn.execute("UPDATE new_days SET too_many = false, bumped_at = NULL, allowed = true"
-                                     " WHERE day = %s AND too_many RETURNING 1", (day,))
-            if await cur.fetchone() is None:
-                return   # yesterday's question, or you've answered it already
-        self._try_again = None
-        await self.run(now)
 
     async def undo(self, id: UUID, now: datetime) -> str | None:
         """Take one change back in Asana. Returns something to tell you, if there is anything."""
