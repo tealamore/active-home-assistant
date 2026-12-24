@@ -239,17 +239,19 @@ async def test_when_a_restart_is_all_right(world, kind, minutes, blocks):
 
 
 async def test_how_it_went(world):
-    async def say(part, version, status):
-        r = await world.http["updater"].post("/v1/updates/result", json={"part": part, "version": version, "status": status})
+    async def say(part, version, status, **more):
+        r = await world.http["updater"].post("/v1/updates/result", json={"part": part, "version": version, "status": status, **more})
         assert r.status_code == 204
     await say("assistant", 41, "updated")
     assert world.replies() == []
     for _ in range(3):   # it didn't hear the reply
         await say("assistant", 42, "rolled_back")
     await say("app", 7, "failed")
+    await say("assistant", 43, "updated", late=True)
     assert world.replies() == ["The assistant's update to version 42 didn't work, so the version before it is back.",
-                               "The app's update to version 7 couldn't be installed. Nothing changed."]
-    assert len(await rows(world, "SELECT * FROM update_results")) == 3
+                               "The app's update to version 7 couldn't be installed. Nothing changed.",
+                               "The assistant's update to version 43 was cut off, so it may have been off for a while. It's in now."]
+    assert len(await rows(world, "SELECT * FROM update_results")) == 4
 
 
 @pytest.mark.parametrize("body", [{}, {"part": "plugin", "version": 1, "status": "failed"}, {"part": ["app"], "version": 1, "status": "failed"},

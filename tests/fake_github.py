@@ -14,7 +14,7 @@ KEY = "github_pat_" + "a" * 30
 
 def zipped(files: dict[str, bytes | str], top: str = "") -> bytes:
     data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as z:
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
         for name, content in files.items():
             z.writestr(top + name, content)
     return data.getvalue()
@@ -36,7 +36,7 @@ class Repo:
         """A commit on main, through a pull request that `by` merged. None is one pushed straight to it."""
         sha = hashlib.sha1(f"{id(self)}{len(self.main)}".encode()).hexdigest()
         self.main.append(sha)
-        self.code[sha] = code.get("code", {})
+        self.code[sha] = dict(code.get("code", {}))
         if by is not None:
             self.pulls[sha] = {"number": len(self.main), "by": by, "base": base}
         return sha
@@ -52,7 +52,7 @@ class FakeGitHub:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 world.asked.append((self.path, self.headers.get("Authorization")))
-                status, body, more = world.answer(self.path, self.headers.get("Authorization"), self.server is world.files)
+                status, body, more = world.answer(self.path, self.headers, self.server is world.files)
                 self.send_response(status)
                 for name, value in more.items():
                     self.send_header(name, value)
@@ -88,20 +88,27 @@ class FakeGitHub:
         self.release("nudge-android", f"build-{number}", by, prerelease,
                      **{"nudge.apk": b"signed app", "build.json": json.dumps(about).encode()})
 
-    def build_addon(self, number: int, commit: str, signed=True, version=None, by="github-actions[bot]") -> None:
+    def build_addon(self, number: int, commit: str, signed=True, by="github-actions[bot]", files={}, **manifest) -> None:
+        """`files` and `manifest` are what its release has different from the merged code."""
         self.run("pc-watcher", "addon.yml", number, commit)
-        files = {"manifest.json": json.dumps({"version": version or f"1.0.{number}", "browser_specific_settings": {
-            "gecko": {"id": "pc-watcher-tabs@tealamore"}}}), **({"META-INF/mozilla.rsa": b"x"} if signed else {})}
-        self.release("pc-watcher", f"addon-{number}", by, False, **{"pc-watcher-tabs.xpi": zipped(files)})
+        merged = {"version": "1.0.0", "browser_specific_settings": {"gecko": {"id": "pc-watcher-tabs@tealamore"}}}
+        code = {"manifest.json": json.dumps(merged), "background.js": "watch()", "options.html": "<p>"}
+        self.repos["pc-watcher"].code[commit].update({
+            **{f"addon/{name}": data for name, data in code.items()}, "addon/README.md": "no", "addon/.gitignore": "no",
+            "addon/test/a.test.js": "no"})
+        gecko = {"id": "pc-watcher-tabs@tealamore", "update_url": "https://home.example.ts.net:8443/updates/addon.json"}
+        manifest = {"version": f"1.0.{number}", "browser_specific_settings": {"gecko": gecko}, **manifest}
+        self.release("pc-watcher", f"addon-{number}", by, False, **{"pc-watcher-tabs.xpi": zipped(
+            {**code, "manifest.json": json.dumps(manifest), **files, **({"META-INF/mozilla.rsa": b"x"} if signed else {})})})
 
-    def answer(self, path: str, key: str | None, files: bool) -> tuple[int, bytes, dict]:
+    def answer(self, path: str, headers, files: bool) -> tuple[int, bytes, dict]:
         if files:
             repo, kind, name = path.strip("/").split("/")
             r = self.repos[repo]
             data = {"code": lambda: zipped(r.code[name], f"tealamore-{repo}-{name[:7]}/"),
                     "asset": lambda: self._assets(r)[int(name)][2]}[kind]()
             return 200, data, {}
-        if key != f"Bearer {KEY}":
+        if headers.get("Authorization") != f"Bearer {KEY}":
             return 401, b"{}", {}
         if self.status != 200:
             return self.status, b"secret detail", {}
@@ -110,6 +117,8 @@ class FakeGitHub:
         r = self.repos[repo]
         elsewhere = lambda kind, name: (302, b"", {"Location": f"http://127.0.0.1:{self.files.server_port}/{repo}/{kind}/{name}"})
         if m := re.fullmatch(r"/zipball/(\w+)", rest):
+            if headers.get("Accept") != "application/vnd.github+json":
+                return 415, b"{}", {}   # as GitHub does
             return elsewhere("code", m[1])
         if m := re.fullmatch(r"/releases/assets/(\d+)", rest):
             return elsewhere("asset", m[1])
@@ -117,8 +126,8 @@ class FakeGitHub:
         return (404, b"{}", {}) if found is None else (200, json.dumps(found).encode(), {})
 
     def _json(self, repo: str, r: Repo, rest: str):
-        if m := re.fullmatch(r"/commits/(\w+)", rest):
-            sha = r.main[-1] if m[1] == "main" else m[1]
+        if m := re.fullmatch(r"/commits/(heads/main|\w+)", rest):
+            sha = r.main[-1] if m[1] == "heads/main" else m[1]
             at = r.main.index(sha)
             return {"sha": sha, "parents": [{"sha": s} for s in (r.main[at - 1:at] if at else [])] + [{"sha": "f" * 40}]}
         if m := re.fullmatch(r"/commits/(\w+)/pulls", rest):
@@ -128,11 +137,11 @@ class FakeGitHub:
         if m := re.fullmatch(r"/pulls/(\d+)", rest):
             p = next(p for p in r.pulls.values() if p["number"] == int(m[1]))
             return {"merged": True, "merged_by": {"login": p["by"]}}
-        if m := re.fullmatch(r"/compare/(\w+)\.\.\.(\w+)", rest):
-            a, b = ("main" if s == "main" else s for s in m.groups())
-            if a not in r.main or (b != "main" and b not in r.main):
+        if m := re.fullmatch(r"/compare/(\w+)\.\.\.(heads/main|\w+)", rest):
+            a, b = m[1], r.main[-1] if m[2] == "heads/main" else m[2]
+            if a not in r.main or b not in r.main:
                 return {"status": "diverged"}
-            a, b = r.main.index(a), len(r.main) - 1 if b == "main" else r.main.index(b)
+            a, b = r.main.index(a), r.main.index(b)
             return {"status": "identical" if a == b else "ahead" if b > a else "behind"}
         if m := re.fullmatch(r"/actions/workflows/([\w.]+)/runs", rest):
             return {"workflow_runs": [run for run in r.runs if run["path"].endswith("/" + m[1])]}

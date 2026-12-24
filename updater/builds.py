@@ -13,13 +13,13 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .github import OWNER, GitHub, Refused, Run
+from .github import JSON, OWNER, GitHub, Refused, Run
 from .home import rename
 
 MB = 1024 * 1024
 KEEP = 5            # of each part, so that a slow device can still fetch the one it asked about
-ADDON_ID = "pc-watcher-tabs@tealamore"
 FILES = {"watcher": "watcher.zip", "app": "app.apk", "addon": "addon.xpi"}
 WATCHER_FILE = re.compile(r"pc_watcher/(\w+/)*\w+\.\w+", re.ASCII)   # pc_watcher/tabs.py, and not ../tabs.py
 
@@ -53,13 +53,14 @@ def fetch_code(github: GitHub, run: Run, folder: Path) -> None:
     folder.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as temporary:
         file = Path(temporary) / "code.zip"
-        github.download(f"/repos/{OWNER}/{run.repo}/zipball/{run.commit}", file, 50 * MB)
+        github.download(f"/repos/{OWNER}/{run.repo}/zipball/{run.commit}", file, 50 * MB, JSON)   # it refuses any other
         unpack(file, folder)
 
 
 # Each of these makes the file and returns which contract it needs, or None if there's nothing yet.
+# `hosts` are the names that other devices reach the assistant by.
 
-def watcher(github: GitHub, run: Run, file: Path) -> int | None:
+def watcher(github: GitHub, run: Run, file: Path, hosts: list[str]) -> int | None:
     code = file.parent / "code"
     fetch_code(github, run, code)
     needs = json.loads((code / "build.json").read_text("utf-8"))["needs_contract"]
@@ -90,7 +91,7 @@ def _released(github: GitHub, run: Run, tag: str, name: str, file: Path, most: i
     return True
 
 
-def app(github: GitHub, run: Run, file: Path) -> int | None:
+def app(github: GitHub, run: Run, file: Path, hosts: list[str]) -> int | None:
     # Its release is a pre-release until the nightly run on the emulator has passed too.
     tag, details = f"build-{run.version}", file.with_name("release.json")
     if not (_released(github, run, tag, "build.json", details, MB) and _released(github, run, tag, "nudge.apk", file, 200 * MB)):
@@ -102,15 +103,28 @@ def app(github: GitHub, run: Run, file: Path) -> int | None:
     return about["needs_contract"]
 
 
-def addon(github: GitHub, run: Run, file: Path) -> int | None:
+def addon(github: GitHub, run: Run, file: Path, hosts: list[str]) -> int | None:
     if not _released(github, run, f"addon-{run.version}", "pc-watcher-tabs.xpi", file, 20 * MB):
         return None   # Mozilla can take a day
+    code = file.parent / "code"
+    fetch_code(github, run, code)
+    yours = {p.name: p.read_bytes() for p in (code / "addon").iterdir()
+             if p.is_file() and p.suffix != ".md" and not p.name.startswith(".")}
+    clear(code)
     with zipfile.ZipFile(file) as z:
-        manifest = json.loads(z.read("manifest.json"))
-        is_signed = any(name.startswith("META-INF/") for name in z.namelist())
-    if (manifest["version"], manifest["browser_specific_settings"]["gecko"]["id"], is_signed) != (
-            f"1.0.{run.version}", ADDON_ID, True):
-        raise Refused("the add-on says that it's another version, or isn't signed")
+        if sum(entry.file_size for entry in z.infolist()) > 50 * MB:
+            raise Refused("the add-on is far too big")
+        files = {name: z.read(name) for name in z.namelist()}
+    theirs = {name: data for name, data in files.items() if not name.startswith("META-INF/")}   # Mozilla's signature
+    if len(theirs) == len(files):
+        raise Refused("the add-on isn't signed")
+    manifest, merged = json.loads(theirs.pop("manifest.json")), json.loads(yours.pop("manifest.json"))
+    # Its workflow fills in the version, and where Firefox asks for the next one.
+    address = urlsplit(manifest["browser_specific_settings"]["gecko"].pop("update_url"))
+    if address.hostname not in hosts or (address.scheme, address.path) != ("https", "/updates/addon.json"):
+        raise Refused("the add-on would get its updates from an address that isn't in API_HOSTS")
+    if theirs != yours or manifest != {**merged, "version": f"1.0.{run.version}"}:
+        raise Refused("the add-on isn't the code that you merged")
     return 1
 
 
@@ -122,7 +136,7 @@ def newest(folder: Path) -> int:
     return max((int(p.name) for p in folder.glob("[1-9]*") if p.name.isascii() and p.name.isdigit()), default=0)
 
 
-def put(github: GitHub, part: str, run: Run, updates: Path) -> bool:
+def put(github: GitHub, part: str, run: Run, updates: Path, hosts: list[str]) -> bool:
     """Make this build and put it in place, whole or not at all. False if there's nothing to take yet."""
     new = updates / part / f".new-{run.version}"
     clear(new)
@@ -130,7 +144,7 @@ def put(github: GitHub, part: str, run: Run, updates: Path) -> bool:
     try:
         file = new / FILES[part]
         try:
-            needs = MAKE[part](github, run, file)
+            needs = MAKE[part](github, run, file, hosts)
         except (KeyError, TypeError, ValueError, zipfile.BadZipFile) as e:
             raise Refused(f"the build isn't as expected ({type(e).__name__})") from None
         if needs is None:

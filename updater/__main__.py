@@ -76,7 +76,7 @@ class Updater:
         updates = self.assistant.updates_folder()
         for run in self._newer(part, builds.newest(updates / part)):
             try:
-                here = builds.put(self.github, part, run, updates)
+                here = builds.put(self.github, part, run, updates, self.assistant.hosts())
             except Refused as e:
                 log.warning("not taking the %s's version %s: %s", part, run.version, e)
                 self.assistant.tell(part, run.version, "failed")
@@ -100,7 +100,9 @@ class Updater:
         if have != state["current"]:   # you built or started another one by hand
             state["current"] = have if (self.home.versions / str(have) / "docker-compose.yml").is_file() else 0
             self.home.remember(current=state["current"])
-        run = next((run for run in self._newer("assistant", have) if run.version not in state["bad"]), None)
+        # Not one from before the last known commit: the one you built by hand can be newer than what's tested.
+        run = next((run for run in self._newer("assistant", have) if run.version not in state["bad"]
+                    and not self.github.is_newer(run.repo, state["trusted"][run.repo], run.commit)), None)
         if run is None:
             return
         self.assistant.quiet()

@@ -125,13 +125,16 @@ async def in_the_way(conn, now: datetime) -> datetime | None:
     return last and max(last, now) + timedelta(minutes=1)
 
 
-async def result(conn, part: str, version: int, status: str, now: datetime) -> str | None:
-    """Keep how an update went. Returns what to tell you, once, if it went wrong."""
+async def result(conn, part: str, version: int, status: str, now: datetime, late: bool = False) -> str | None:
+    """Keep how an update went. Returns what to tell you, once, if it went wrong. `late` is one that was
+    cut off and finished later."""
     cur = await conn.execute("INSERT INTO update_results VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1",
                              (part, version, status, now))
-    if await cur.fetchone() is None or status == "updated":
+    if await cur.fetchone() is None or (status == "updated" and not late):
         return None
     name = {"app": "The app", "watcher": "The PC watcher", "addon": "The Firefox add-on"}.get(part, "The assistant")
+    if status == "updated":
+        return f"{name}'s update to version {version} was cut off, so it may have been off for a while. It's in now."
     if status == "rolled_back":
         return f"{name}'s update to version {version} didn't work, so the version before it is back."
     return f"{name}'s update to version {version} couldn't be installed. Nothing changed."
