@@ -89,9 +89,9 @@ class Machines:
     def of(self, unit: Unit) -> str | None:
         """The machine this runs on: `Do the dishes (30)` -> `dishwasher`. A subtask's own name comes first."""
         for name in (subtask_name(unit.subtask or ""), base_name(unit.task["name"])):
-            words = re.findall(r"\w+", name)
+            words = set(re.findall(r"\w+", name))
             for r in self.chores:
-                if r["name"] == name if r["whole"] else r["name"] in words:
+                if r["name"] == name if r["whole"] else words.issuperset(r["name"].split()):
                     return r["machine"]
         return None
 
