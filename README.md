@@ -44,9 +44,15 @@ docker compose exec assistant python -m assistant.keys new updater pc
 The device can be any short name. The key is shown once and only a hash of it is
 stored. Making a new one for the same program and device, or `revoke watcher
 laptop`, stops the old one at once and leaves the others alone. `list` shows
-which exist. So far only the watcher's calls are there, and `GET /v1/health`,
-which needs no key.
+which exist. The app has no calls of its own yet.
 [docs/web-server.md](docs/web-server.md) says what the server protects against.
+
+**Obsidian:** in the Asana Today plugin's settings, set **API base URL** to
+`http://127.0.0.1:8420/asana` and put the plugin's key where the Asana token
+was. Completing a task is saved here first, so you get 30 seconds to undo it
+(`undo_seconds` in the settings table) and it counts even while Asana is down.
+Bumps and description edits go straight on to Asana. The list doesn't load
+while the assistant is off. To go back, restore the two old settings.
 
 A program on another device, like your phone or laptop, can't use `127.0.0.1`. It
 reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in
@@ -76,9 +82,11 @@ The bot reads Asana task names and descriptions the same way as the Obsidian
 plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
 `Pick one:`, the Static Day project), plus two markers for getting ahead:
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
-if a same-named task was done in the last 3 days). Its only write to Asana is
-completing a task you confirmed in `/today`; if Asana is down that is retried
-for about a day.
+if a same-named task was done in the last 3 days).
+
+It writes to Asana only when you ask: completing a task you confirmed in
+`/today`, and passing on what you do in Obsidian (below). If Asana is down, a
+completion is kept and tried until it gets there.
 
 `/today` syncs with Asana before it answers, since Asana is the source of
 truth. If Asana can't be reached it shows the last sync and says so. Setting
