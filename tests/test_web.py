@@ -1,5 +1,7 @@
 """The web server: keys, limits and errors, over a real socket for the parts that need one."""
 import asyncio
+import itertools
+import os
 import socket
 from datetime import datetime
 from pathlib import Path
@@ -310,9 +312,16 @@ def test_docker_opens_the_port_on_this_pc_only():
     assert "privileged: true" not in lines
 
 
+_ports = itertools.count(20_000 + os.getpid() % 100 * 100)   # test runs side by side don't pick the same one
+
+
 def free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as s:
-        return s.getsockname()[1]
+    while True:
+        try:
+            with socket.create_server(("127.0.0.1", port := next(_ports))):
+                return port
+        except OSError:
+            continue
 
 
 async def get_health(port: int, attempts: int = 100) -> httpx.Response:

@@ -26,7 +26,7 @@ MESSAGES = ["timer", "notice"]   # each of these stands by itself: a new one nev
 ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:], "deadline"]   # these go away once their task is done
 LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
 LABELS = {
-    "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this"},
+    "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this", "another": "Something else"},
     "blocked_by": {"shower": "I want to shower", "hungry": "I'm hungry", "tired": "I'm tired", "other": "Other",
                    "not_today": "Not today", "out": "I'm out"},
     "after_blocker": {"now": "Now", "60": "In 1 hour", "120": "In 2 hours"},
@@ -69,6 +69,8 @@ def options(q: dict) -> list[str]:
     ids = list(labels(q))
     if q["kind"] == "nudge" and not q["snoozes_left"]:
         ids.remove("snooze")
+    if q["kind"] == "nudge" and not q["asked_for"]:
+        ids.remove("another")
     if q["kind"] == "in_progress":
         # Something that isn't on your list can't be completed in Asana, only finished.
         ids = ["done"] if q["gid"] is None else ["completed", "stop", "running"]
@@ -133,6 +135,24 @@ class Questions:
         async with self._alone(conn):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2,
                                   suggestion_id=suggestion_id, reasons=reasons, lasts=lasts)
+
+    async def free(self, conn, now: datetime, kind: str = "free") -> UUID | None:
+        """You're free: suggest something now. None if there's nothing to suggest. You asked, so quiet
+        hours, rest and the other limits don't apply, but what you turned down today is left out."""
+        found = await rules.suggestion(conn, now, self.tz, self.bandit, kind)
+        if found is None:
+            return None
+        unit, text = found.extra["unit"], views.phrase(found.extra["unit"])
+        if found.extra["getting_ahead"]:
+            text += f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
+        cur = await conn.execute(
+            "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES ('free', %s, %s, %s, %s, %s)"
+            " RETURNING id", (found.subject_key, now, text, unit.task["id"], unit.task["url"]))
+        suggestion = (await cur.fetchone())["id"]
+        if self.bandit is not None:
+            await self.bandit.on_sent(found, now, kind)(conn, suggestion)
+        return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
+                              asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"))
 
     async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
         """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way."""
@@ -308,6 +328,9 @@ class Questions:
         chore = _chore(q)
         if a.option == "doing":
             return await self._start(conn, q, chore, now)
+        if a.option == "another":
+            await self._respond(conn, q, "rerolled", "rerolled", now)
+            return await self.free(conn, now, "another")
         if a.option == "snooze":
             key = "snooze_minutes" if q["snoozes_left"] == 2 else "second_snooze_minutes"
             until = at + await self._time(conn, key)
