@@ -228,6 +228,22 @@ async def test_google_down_for_a_while(world, status):
     assert len(world.google.pushes) == 1 and world.replies() == []
 
 
+@pytest.mark.parametrize("why", ["quiet", "rest"])
+async def test_a_nudge_google_missed_is_not_pushed_once_you_want_quiet(world, why):
+    await connect(world)
+    await ask(world)
+    world.google.status = 503
+    await world.tick(seconds=30)
+    world.google.status = 200
+    async with world.pool.connection() as c:
+        if why == "quiet":
+            await settings.put(c, "quiet_hours", {"start": "00:00", "end": "23:59"})
+        else:
+            await settings.put(c, "rest_until", (world.clock.now + timedelta(hours=2)).isoformat())
+    await world.tick(minutes=5)
+    assert world.google.pushes == []
+
+
 async def test_answered_while_google_was_down(world):
     await connect(world)
     id = await ask(world)
