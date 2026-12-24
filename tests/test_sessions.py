@@ -12,7 +12,7 @@ from assistant import keys, watcher
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_new_day import put
-from tests.test_questions import UTC, Phone, add_tasks, check_shape, ids, labels, nudge, rows
+from tests.test_questions import DAY, UTC, Phone, add_tasks, check_shape, ids, labels, nudge, rows
 from tests.test_reminders import connect
 
 NOON = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)   # Saturday 12:00 in Chicago
@@ -829,6 +829,27 @@ async def test_the_watchers_settings(world):
             assert "python -m assistant.watcher add" in await watcher.run(c, wrong)
         assert await watcher.run(c, ["add", "blocked_words", "x" * 201]) == "That's too long."
     assert (await get("/v1/watcher/settings")).json() == first
+
+
+async def test_a_chore_that_runs_by_itself_is_done_while_you_play(world):
+    """The game's own questions and chores leave its reminder alone. Only your answer ends it."""
+    world.asana.add("9", "Bread machine (10)", due_on=DAY)
+    await world.sync()
+    doing = await world.phone.answer(await nudge(world, "Bread machine"), "doing")
+    await world.phone.answer(doing, "running")
+    await world.tick(minutes=121)
+    _, reminder = await now(world)
+    assert reminder["text"] == "Bread machine should be done by now."
+    await reply(world, await asked(world), "60")
+    _, q = await now(world)
+    await reply(world, q, "task", task_gid="2")
+    await passes(world, 60)
+    _, q = await now(world)
+    _, doing = await reply(world, q, "doing")
+    assert doing["text"] == "Paused for Gym"
+    assert (await now(world))[1]["id"] == reminder["id"]
+    await reply(world, reminder, "completed")
+    assert (await now(world))[1]["id"] == doing["id"]
 
 
 # ---------- answers that arrive after the question ran out ----------

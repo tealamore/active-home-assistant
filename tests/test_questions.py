@@ -554,6 +554,28 @@ async def test_the_reminder_for_a_running_chore_waits_for_morning(world):
     assert (await world.phone.current())["text"] == "Bread machine should be done by now."
 
 
+async def test_the_reminder_for_a_running_chore_outlasts_another_chore(world):
+    """You start another chore while it shows. It's still there after that."""
+    world.asana.add("9", "Bread machine (10)", due_on=DAY)
+    await world.sync()
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running")
+    await world.tick(minutes=121)
+    reminder = await world.phone.current()
+    assert reminder["text"] == "Bread machine should be done by now."
+    doing = await world.phone.answer(await nudge(world, "Gym"), "doing")
+    await world.phone.answer(doing, "stop")
+    assert (await world.phone.current())["id"] == reminder["id"]
+
+
+async def test_starting_a_running_chore_again_ends_its_reminder(world):
+    world.asana.add("9", "Bread machine (10)", due_on=DAY)
+    await world.sync()
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running")
+    await world.tick(minutes=121)
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running")
+    assert await rows(world, "SELECT status FROM questions WHERE reminder ORDER BY show_at") == [("replaced",), ("open",)]
+
+
 async def test_a_restart_changes_nothing(world):
     q = await blocked(world)
     await world.phone.answer(q, "hungry")
