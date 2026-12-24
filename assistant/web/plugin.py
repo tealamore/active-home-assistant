@@ -125,10 +125,10 @@ class Plugin:
         else:
             raise bad_field("Only completed, due_on or notes can be changed.")
         copied = await self._copied(request, gid)
-        if not copied and gid not in self.listed:
+        if not copied:
             await self.service.sync_once(request.app.state.now())   # it may be newer than our copy
             copied = await self._copied(request, gid)
-            if not copied:
+            if not copied and gid not in self.listed:
                 raise ApiError(404, "not_found", "There's no such task on your list.")
         try:
             await step(request, asana, gid, copied, *args)
@@ -142,11 +142,18 @@ class Plugin:
             return await cur.fetchone() is not None
 
     async def _complete(self, request: Request, asana: AsanaClient, gid: str, copied: bool) -> None:
-        if not copied:
-            return await asana.complete_task(gid)   # nothing here to save it on
+        if copied and (await self._save(request, gid)
+                       # We thought it was done, but it may have been reopened in Asana since our copy.
+                       or await self.service.refresh(request.app.state.now()) and await self._save(request, gid)):
+            return
+        await asana.complete_task(gid)   # nothing here to save it on, so Asana has to say yes itself
+
+    async def _save(self, request: Request, gid: str) -> bool:
+        """Whether Asana will hear of it from us: now saved, or waiting to be sent already."""
         now = request.app.state.now()
         async with request.app.state.pool.connection() as conn:
-            await completion.save(conn, id=uuid4(), via="plugin", gid=gid, completed_at=now, now=now)
+            saved = await completion.save(conn, id=uuid4(), via="plugin", gid=gid, completed_at=now, now=now)
+            return saved != completion.ALREADY or await completion.is_waiting(conn, gid)
 
     async def _undo(self, request: Request, asana: AsanaClient, gid: str, copied: bool) -> None:
         async with request.app.state.pool.connection() as conn:
@@ -156,7 +163,9 @@ class Plugin:
                 "  ORDER BY c.received_at DESC LIMIT 1) AS id"
                 " FROM tasks t WHERE t.source = 'asana' AND t.external_id = %s", (gid,))
             row = await cur.fetchone()
-            if row is None or row["completed_at"] is None:
+            if row is None:
+                raise ApiError(409, "too_late", "Asana may already have that. Reopen it there.")
+            if row["completed_at"] is None:
                 return   # it's open already
             try:
                 if row["id"] is None:   # completed in Asana itself

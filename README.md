@@ -49,8 +49,9 @@ which exist. The app has no calls of its own yet.
 
 **Obsidian:** in the Asana Today plugin's settings, set **API base URL** to
 `http://127.0.0.1:8420/asana` and put the plugin's key where the Asana token
-was. Completing a task is saved here first, so you get 30 seconds to undo it
-(`undo_seconds` in the settings table) and it counts even while Asana is down.
+was. Completing a task is saved here first, so it counts even while Asana is down,
+and goes to Asana after 30 seconds (`undo_seconds` in the settings table). The
+plugin has no undo itself: reopen the task in Asana.
 Bumps and description edits go straight on to Asana. The list doesn't load
 while the assistant is off. To go back, restore the two old settings.
 
