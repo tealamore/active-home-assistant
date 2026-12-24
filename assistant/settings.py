@@ -46,6 +46,7 @@ NUMBERS = {
     "check_in_minutes": 90,              # without a plan, or after Not today
     "heads_up_minutes": 10,
     "ring_minutes": 5,                   # ringing unanswered this long counts as a snooze
+    "ignored_rings": 3,                  # so many in a row without an answer, and it stops for that game
     "ring_again_minutes": 15,            # once the snoozes are used up
     "closed_seconds": 20,                # another program in front this long: the game is closed
     "session_gap_minutes": 10,           # a break shorter than this is still the same session

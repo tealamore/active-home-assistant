@@ -203,6 +203,48 @@ async def test_an_ignored_ring_counts_as_a_snooze(world):
     assert pushed(world) == ["session"]   # so that the phone sets its alarm
 
 
+async def rings(world, minutes: int) -> int:
+    """How often it starts ringing in this time."""
+    before, stop = set(), world.clock.now + timedelta(minutes=minutes)
+    while world.clock.now < stop:
+        await passes(world, 1)
+        _, q = await now(world)
+        if q is not None and q["kind"] == "time_up":
+            before.add(q["id"])
+    return len(before)
+
+
+async def test_nobody_answers(world):
+    """Asleep on the sofa in the afternoon, with the game open."""
+    session, _ = await reply(world, await asked(world), "60")
+    assert await rings(world, 180) == 3
+    session, q = await now(world)
+    assert (session["state"], session["ring_at"], q) == ("playing", None, None)
+    await world.pc.close()   # and nothing about it when the game closes
+    await passes(world, 12)
+    assert (await now(world), await nudges(world)) == ((None, None), [])
+    assert (await asked(world))["kind"] == "how_long"   # the next game asks again
+
+
+async def test_an_answer_starts_the_count_again(world):
+    q = await ringing(world)
+    await passes(world, 21)   # one ignored, and the next is ringing
+    session, _ = await reply(world, (await now(world))[1], "snooze")
+    assert await rings(world, 180) == 3 and session["ring_at"] is not None
+
+
+@pytest.mark.parametrize("why", ["quiet hours", "rest"])
+async def test_asleep_at_night_with_the_game_open(world, why):
+    """The time you picked still rings, but only that once."""
+    await reply(world, await asked(world), "120")
+    if why == "rest":
+        assert (await world.phone.http.put("/v1/rest", json={"minutes": 600})).status_code == 200
+    else:
+        await put(world, "quiet_hours", {"start": "13:00", "end": "22:00"})
+    assert await rings(world, 400) == 1
+    assert (await now(world))[0]["ring_at"] is None
+
+
 async def test_how_long_ignored(world):
     q = await asked(world)
     begun = world.clock.now
