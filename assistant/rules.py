@@ -19,8 +19,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
 from . import pick, scheduler, settings, tasks
+from .asana.parse import display_name
+from .chore import Chore
 from .notify import Button, SendError
 from .timeutil import is_quiet, quiet_end
+from .workflows import STALE
 
 log = logging.getLogger(__name__)
 
@@ -150,7 +153,7 @@ async def r5_stale(conn, now, tz) -> list[Candidate]:
     cur = await conn.execute(
         "SELECT * FROM workflows WHERE closed_at IS NULL AND started_at < %s", (now - STALE_AFTER,))
     return [Candidate("r5", f"workflow:{w['id']}:stale",
-                      f"Your {w['kind']} has been open for over a day. Still going?", task_buttons=False)
+                      f"Your {w['kind']} has been open for over a day. Still going?", task_buttons=False, extra={"workflow": w})
             for w in await cur.fetchall()]
 
 
@@ -230,7 +233,22 @@ def buttons_for(c: Candidate, sid: int) -> list[list[Button]] | None:
     return rows or None
 
 
-async def send(conn, notifier, c: Candidate, now, on_sent=None) -> bool:
+async def _deliver(conn, notifier, app, c: Candidate, sid: int, now) -> None:
+    """To the app if it can show this kind of reminder, and to Telegram if not. Never both."""
+    if c.family == "r1" and app is not None and await app.shown_by_app(conn, "deadline"):
+        chore = Chore(c.task["external_id"], display_name(c.task["name"]))
+        await app.ask(conn, "deadline", chore, c.text.replace(c.task["name"], chore.name), now,
+                      suggestion_id=sid, lasts=timedelta(days=1))
+    elif c.family == "r5" and app is not None and await app.shown_by_app(conn, "workflow"):
+        wf = c.extra["workflow"]
+        await app.ask(conn, "workflow", None, c.text, now, suggestion_id=sid, workflow_id=wf["id"],
+                      workflow_seq=wf["data"]["seq"], workflow_state=STALE)
+    else:
+        msg_id = await notifier.send(c.text, buttons_for(c, sid))
+        await conn.execute("UPDATE suggestions SET tg_message_id = %s WHERE id = %s", (msg_id, sid))
+
+
+async def send(conn, notifier, c: Candidate, now, on_sent=None, app=None) -> bool:
     """Record and send one nudge. Returns False (and records nothing) if Telegram is down.
     on_sent(conn, suggestion_id) runs in the same transaction after the send (the learned
     engine's log); it handles its own errors."""
@@ -242,8 +260,7 @@ async def send(conn, notifier, c: Candidate, now, on_sent=None) -> bool:
                 (c.rule, c.subject_key, c.critical, now, c.text, (c.task or {}).get("id"),
                  (c.task or {}).get("url")))
             sid = (await cur.fetchone())["id"]
-            msg_id = await notifier.send(c.text, buttons_for(c, sid))
-            await conn.execute("UPDATE suggestions SET tg_message_id = %s WHERE id = %s", (msg_id, sid))
+            await _deliver(conn, notifier, app, c, sid, now)
             if on_sent is not None:
                 await on_sent(conn, sid)
     except SendError as e:
@@ -266,8 +283,8 @@ async def _r4(conn, now, tz, rng, bandit) -> list[Candidate]:
 
 
 async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = None, rng=None,
-                   bandit=None, suggest: bool = True) -> Candidate | None:
-    """`suggest` is whether R4 may: "Got a few minutes?"."""
+                   bandit=None, suggest: bool = True, app=None) -> Candidate | None:
+    """`suggest` is whether R4 may: "Got a few minutes?". `app` is the app's questions."""
     cands = (await r1_deadlines(conn, now, tz) + await r2_digest(conn, now, tz)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz)
              + (await _r4(conn, now, tz, rng, bandit) if suggest else []))
@@ -277,7 +294,7 @@ async def run_once(conn, notifier, now, tz, workflow_lines: list[str] | None = N
         if not await bandit.guarded(conn, "deciding the timing", bandit.timing_gate(conn, chosen, now)):
             return None
     on_sent = bandit.on_sent(chosen, now, "r4") if bandit is not None and chosen and chosen.family == "r4" else None
-    if chosen and await send(conn, notifier, chosen, now, on_sent):
+    if chosen and await send(conn, notifier, chosen, now, on_sent, app):
         return chosen
     return None
 
@@ -343,7 +360,7 @@ async def pick_another(conn, notifier, sid: int, now, tz, rng=None, bandit=None)
     return f"Skipped: {s['text']}" + (f"\n{result}" if result else "")
 
 
-def nudge_again_handler(notifier):
+def nudge_again_handler(notifier, app=None):
     """Snoozed nudges come back as a fresh message with the same buttons."""
     async def handle(conn, ev, late, now):
         cur = await conn.execute("SELECT * FROM suggestions WHERE id = %s", (ev["payload"]["suggestion_id"],))
@@ -361,6 +378,5 @@ def nudge_again_handler(notifier):
             " VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
             (s["rule"], s["subject_key"], s["critical"], now, s["text"], s["task_id"], s["url"]))
         sid = (await cur.fetchone())["id"]
-        msg_id = await notifier.send(s["text"], buttons_for(c, sid))  # SendError -> scheduler retries
-        await conn.execute("UPDATE suggestions SET tg_message_id = %s WHERE id = %s", (msg_id, sid))
+        await _deliver(conn, notifier, app, c, sid, now)   # SendError -> scheduler retries
     return handle

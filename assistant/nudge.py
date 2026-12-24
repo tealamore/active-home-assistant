@@ -111,7 +111,7 @@ class Nudger:
     async def run(self, now: datetime) -> bool:
         """Decide, if it's time to. True if it nudged."""
         async with self.pool.connection() as conn:
-            if not await self.pusher.connected(conn) or await self._due(conn, now) is None:
+            if not await self.pusher.shows(conn, "nudge") or await self._due(conn, now) is None:
                 return False
         # You may have just crossed something off in Asana itself.
         await self.copy_asana(now)

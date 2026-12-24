@@ -139,7 +139,7 @@ class Morning:
     async def _time_to(self, conn, now: datetime, day) -> bool:
         first, last = [datetime.combine(day, time(await settings.number(conn, key)), tzinfo=self.tz)
                        for key in ("add_up_hour", "add_up_until_hour")]
-        if not first <= now < last or not await self.pusher.connected(conn):
+        if not first <= now < last or not await self.pusher.shows(conn, "morning"):
             return False
         cur = await conn.execute("SELECT added_up_at, bumped_at FROM new_days WHERE day = %s", (day,))
         today = await cur.fetchone()

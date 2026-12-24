@@ -332,7 +332,7 @@ async def test_without_firebase_the_app_still_works(conn, monkeypatch):
         await w.tick(seconds=30)
         assert (await w.phone.current())["kind"] == "nudge"
         async with w.pool.connection() as c:
-            assert not await w.parts.service.pusher.connected(c)
+            assert not await w.parts.service.pusher.shows(c, "nudge")
 
 
 @pytest.mark.parametrize("answer", [httpx.ConnectError("no route to 142.0.0.1"), httpx.Response(200, text="<html>"),
