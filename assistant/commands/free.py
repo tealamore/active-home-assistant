@@ -30,6 +30,15 @@ async def _cb_pick_another(update, context, sid: int):
     await update.callback_query.edit_message_text(text)
 
 
+@callback("srun")
+async def _cb_running(update, context, sid: int):
+    async with context.bot_data["pool"].connection() as conn:
+        async with conn.transaction():
+            text = await rules.running(conn, context.bot_data["workflows"], sid, now_utc(), context.bot_data["tz"],
+                                       bandit=context.bot_data.get("bandit"))
+    await update.callback_query.edit_message_text(text)
+
+
 callback("sdone")(_nudge_response("done"))
 callback("ssnz")(_nudge_response("snooze"))
 callback("sdis")(_nudge_response("dismiss"))

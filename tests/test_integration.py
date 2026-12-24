@@ -480,3 +480,57 @@ async def test_a_pomodoro_finished_in_obsidian_shows_as_crossed_off(world):
     await world.say("/laundry")
     await world.say("/status")
     assert "Last crossed off: laundry: started, 0m ago" in world.replies()[-1]
+
+
+# ---------- chores that run by themselves ----------
+
+async def suggested(world) -> str:
+    await world.say("/free")
+    return world.telegram.texts()[-1]
+
+
+async def test_the_dishwasher_is_left_alone_while_it_runs(world):
+    day = world.clock.now.date().isoformat()
+    world.asana.tasks.clear()
+    world.asana.add("51", "Dishes (15)", due_on=day)
+    world.asana.add("52", "Unload dishwasher (5)", due_on=day)
+    world.asana.add("53", "Load dishwasher (5)", due_on=day)
+    world.asana.add("54", "Gym (60)", due_on=day)
+    await world.sync()
+    assert await suggested(world) in ("Got a few minutes? Dishes (15)", "Got a few minutes? Load dishwasher (5)")
+    await world.tap_label("It's running")
+    assert world.telegram.edits[-1]["text"].startswith("Got it. I'll leave the dishwasher alone until 17:00.")
+    assert await suggested(world) == "Got a few minutes? Gym (60)"   # not even for another task about it
+    assert "It's running" not in world.telegram.buttons(world.telegram.sent[-1])
+    world.clock.advance(hours=2)
+    assert await suggested(world) != "Got a few minutes? Gym (60)"
+    await world.say("/status")
+    assert "Last crossed off: dishwasher: started, 2h ago" in world.telegram.texts()[-1]
+
+
+async def test_a_load_of_laundry_from_a_suggestion_to_folding(world):
+    day = world.clock.now.date().isoformat()
+    world.asana.tasks.clear()
+    world.asana.add("61", "Laundry (35)", "Subtasks:\n- [ ] wash (10)\n- [ ] switch (5)\n- [ ] fold (20)", due_on=day)
+    await world.sync()
+    assert await suggested(world) == "Got a few minutes? Laundry (35) › wash (10)"
+    await world.tap_label("It's running")
+    assert world.telegram.edits[-1]["text"].startswith("Started. Laundry: Washing, next step at")
+    assert await suggested(world) == "Nothing to suggest right now. Enjoy the free time!"   # not "switch" yet
+    await world.tick(minutes=2)
+    assert await suggested(world) == "Got a few minutes? Laundry (35) › switch (5)"
+    await world.tap_label("Moved to dryer")
+    assert await suggested(world) == "Nothing to suggest right now. Enjoy the free time!"
+    await world.tick(minutes=2)
+    assert await suggested(world) == "Got a few minutes? Laundry (35) › fold (20)"
+
+
+async def test_its_running_for_a_task_that_is_gone(world):
+    day = world.clock.now.date().isoformat()
+    world.asana.add("71", "Dishes (15)", due_on=day)
+    await world.sync()
+    await suggested(world)
+    async with world.pool.connection() as c:
+        await c.execute("DELETE FROM tasks")
+    await world.tap_label("It's running")
+    assert world.telegram.edits[-1]["text"] == "That nudge is gone."

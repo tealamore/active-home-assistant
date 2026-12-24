@@ -258,7 +258,7 @@ def test_unit_context():
             datetime(2026, 12, 11).date(), "subtasks": [sub("a", 5, done=True), sub("b", 5)]}
     raw = unit_context(Unit(task, "x", 12.0, 5), datetime(2026, 12, 12).date(), getting_ahead=False)
     assert raw == {"category": "home", "trackable": False, "has_subtasks": True, "getting_ahead": False,
-                   "overdue": True, "rerolled": False, "minutes": 5}
+                   "overdue": True, "rerolled": False, "minutes": 5, "self_running": False}
     raw = unit_context(Unit({**task, "subtasks": []}, "x", 1.0), datetime(2026, 12, 11).date(), True, True)
     assert "minutes" not in raw and raw["overdue"] is False and raw["has_subtasks"] is False
 

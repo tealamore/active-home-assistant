@@ -18,9 +18,10 @@ import random
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from . import pick, scheduler, settings, tasks
+from . import crossed, pick, scheduler, settings, tasks
 from .notify import Button, SendError
 from .timeutil import is_quiet, quiet_end
+from .workflows import WORKFLOWS
 
 log = logging.getLogger(__name__)
 
@@ -134,14 +135,14 @@ async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False, chooser=None)
         return []
     live = None
     if chooser is not None:
-        unit, live = await chooser(units, ahead)
+        unit, live = await chooser(pick.first_choice(units), ahead)
     else:
         unit = pick.choose(units, rng)
     text = f"Got a few minutes? {unit.label}"
     if ahead:
         text += f"\nGetting ahead: due {unit.task['due_on']:%a}."
     # What the learned engine needs to log this pick (see bandit/shadow.py).
-    extra = {"unit": unit, "getting_ahead": ahead, "live": live,
+    extra = {"unit": unit, "getting_ahead": ahead, "live": live, "options": pick.chances(units),
              "propensity": live["propensity"] if live else pick.chance(units, unit)}
     return [Candidate("r4", unit.subject_key, text, task=unit.task, pick_another=True, extra=extra)]
 
@@ -227,6 +228,9 @@ def buttons_for(c: Candidate, sid: int) -> list[list[Button]] | None:
         extra.append(("Open in Asana", {"url": url}))
     if extra:
         rows.append(extra)
+    unit = c.extra.get("unit")
+    if unit is not None and unit.self_running and not unit.later_step:
+        rows.append([("It's running", f"srun:{sid}")])
     return rows or None
 
 
@@ -322,6 +326,33 @@ async def respond(conn, sid: int, action: str, now, tz, bandit=None) -> str:
     await _set_response(conn, sid, "snoozed", now, until)
     await scheduler.schedule(conn, "nudge_again", until, {"suggestion_id": sid, "follow_up": True})
     return f"Snoozed until {until.astimezone(tz):%H:%M}.\n{s['text']}"
+
+
+async def running(conn, engine, sid: int, now, tz, bandit=None) -> str:
+    """You started a chore that runs by itself. A workflow follows it if there is one, and otherwise
+    nothing on that machine is suggested until it should be done."""
+    cur = await conn.execute("SELECT * FROM suggestions WHERE id = %s FOR UPDATE", (sid,))
+    s = await cur.fetchone()
+    cur = await conn.execute("SELECT * FROM task_list WHERE id = %s", (s and s["task_id"],))
+    task, machines = await cur.fetchone(), await pick.Machines.load(conn, now)
+    # The suggestion ends with what it's about: "Got a few minutes? Dishes (15)".
+    machine = task and next((machines.of(u) for u in pick.units(task, s["sent_at"].astimezone(tz).date())
+                             if u.label in s["text"]), None)
+    if machine is None:
+        return "That nudge is gone."
+    if bandit is not None:
+        await bandit.resolve_suggestion(conn, sid, "done", now)
+    if machine in WORKFLOWS:
+        # Not marked done: the same task can hold the later steps, like folding.
+        await _set_response(conn, sid, "snoozed", now, now)
+        text, _ = await engine.start(conn, machine, now)
+        return text
+    await _set_response(conn, sid, "done", now)
+    until = now + timedelta(minutes=await settings.number(conn, "running_minutes"))
+    await conn.execute("INSERT INTO running_machines VALUES (%s, %s, %s) ON CONFLICT (machine)"
+                       " DO UPDATE SET started_at = EXCLUDED.started_at, until = EXCLUDED.until", (machine, now, until))
+    await crossed.record_step(conn, machine, f"{machine}: started", now)
+    return f"Got it. I'll leave the {machine} alone until {until.astimezone(tz):%H:%M}.\n{s['text']}"
 
 
 async def _set_response(conn, sid, response, now, snooze_until=None):
