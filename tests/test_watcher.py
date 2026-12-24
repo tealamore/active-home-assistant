@@ -12,6 +12,7 @@ import pytest
 
 from assistant import keys, watcher
 from assistant.watcher import Report
+from assistant.web import fields
 from tests.conftest import TEST_DB
 from tests.live import live_world
 
@@ -206,3 +207,39 @@ async def test_the_command_saves_what_it_says(conn, monkeypatch, capsys):
     await asyncio.to_thread(runpy.run_path, watcher.__file__, run_name="__main__")
     assert capsys.readouterr().out == "Added to blocked_words: payslip\n"
     assert (await watcher.lists(conn))["blocked_words"] == ["payslip"]
+
+
+@pytest.mark.parametrize("name,entry", [
+    ("blocked_sites", "mybank.com chase.com"), ("blocked_sites", "mybank.com,chase.com"), ("video_sites", "*"),
+    ("video_sites", "https://youtube.com/watch"), ("blocked_sites", "a..com"), ("blocked_sites", "."), ("blocked_sites", "bank.1"),
+    ("blocked_programs", "a.exe,b.exe"), ("blocked_programs", "a.exe b.exe"), ("ignored_programs", "*"),
+    ("game_programs", ".exe"), ("game_programs", "a.exe/b.exe"), ("game_programs", "c:\\games\\a.exe"),
+    ("blocked_words", "a\x1bb"), ("blocked_programs", "a\x00b.exe"),
+])
+async def test_an_entry_the_watcher_cannot_use_is_refused(conn, name, entry):
+    assert (await watcher.run(conn, ["add", name, *entry.split(" ")])).startswith("Not added.")
+    assert (await watcher.lists(conn))[name] == (["youtube.com"] if name == "video_sites" else [])
+
+
+@pytest.mark.parametrize("name,entry", [
+    ("blocked_sites", "mybank.com"), ("blocked_sites", "mybank"), ("blocked_sites", "m\u00fcnchen.de"),
+    ("video_sites", "10.0.0.5"), ("blocked_programs", "signal"), ("game_programs", "game (2).exe"),
+    ("game_programs", "tom's game.exe"), ("blocked_words", "two words, and more"), ("blocked_words", "*"),
+])
+async def test_an_entry_it_can_use_is_kept(conn, name, entry):
+    assert await watcher.run(conn, ["add", name, *entry.split(" ")]) == f"Added to {name}: {entry}"
+    assert entry in (await watcher.lists(conn))[name]
+
+
+async def test_a_bad_entry_from_before_can_be_removed(conn):
+    await conn.execute("INSERT INTO watcher_lists VALUES ('blocked_sites', 'mybank.com chase.com')")
+    assert (await watcher.run(conn, ["remove", "blocked_sites", "mybank.com", "chase.com"])).startswith("Removed")
+    assert (await watcher.lists(conn))["blocked_sites"] == []
+
+
+@pytest.mark.parametrize("sent,kept", [
+    ("The \x1b[31mWitcher\x07 3", "The [31mWitcher 3"), ("a\u202egnp.exe", "a gnp.exe"),
+    ("\x00\x01\x9f", None), ("Pok\u00e9mon\u2122 \U0001f468\u200d\U0001f469", "Pok\u00e9mon\u2122 \U0001f468\u200d\U0001f469"),
+])
+def test_names_lose_what_cannot_be_seen(sent, kept):
+    assert fields.typed(sent, "front.name") == kept

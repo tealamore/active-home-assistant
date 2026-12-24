@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import zlib
 from dataclasses import dataclass
@@ -25,6 +26,10 @@ import psycopg
 from psycopg.rows import dict_row
 
 LISTS = ("game_programs", "ignored_programs", "video_sites", "blocked_sites", "blocked_programs", "blocked_words")
+# Each entry is one thing. A watcher refuses all of its settings over one entry that it can't use,
+# so that one is refused here.
+SITE = re.compile(r"\d+(\.\d+){3}|(?!.*\.\d+$)([^\W_]|-){1,63}(\.([^\W_]|-){1,63})*")   # mybank.com, mybank or 10.0.0.5
+PROGRAM = re.compile(r"(?!.*\.exe.)(?!\.exe$)[^<>:\"|?*,;/\\]+")   # witcher3.exe, not a.exe,b.exe
 KINDS = ("game", "browser", "other", "blocked", "none")
 POLL_SECONDS, REPORT_SECONDS = 5, 30
 LONGEST = timedelta(hours=24)   # a game can't have been in front longer than this
@@ -78,6 +83,12 @@ async def run(conn, args: list[str]) -> str:
             if len(entry) > 200:
                 return "That's too long."
             if command == "add":
+                if name.endswith("_sites") and not SITE.fullmatch(entry):
+                    return "Not added. Give one site at a time, such as example.com."
+                if name.endswith("_programs") and not PROGRAM.fullmatch(entry):
+                    return "Not added. Give one program at a time, by its file name, such as game.exe."
+                if not entry.isprintable():
+                    return "Not added. It has characters that can't be shown."
                 await conn.execute("INSERT INTO watcher_lists VALUES (%s, %s) ON CONFLICT DO NOTHING", (name, entry))
                 return f"Added to {name}: {entry}"
             cur = await conn.execute("DELETE FROM watcher_lists WHERE list = %s AND entry = %s RETURNING 1", (name, entry))
