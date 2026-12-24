@@ -171,6 +171,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.handlers.update({
         "timer": timer.timer_handler(notifier),
         completion.KIND: completion.handler(asana, notifier),
+        completion.SEND: completion.send_handler(asana, notifier),
         "nudge_again": rules.nudge_again_handler(notifier),
         **engine.handlers(),
     })

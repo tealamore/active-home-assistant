@@ -1,4 +1,4 @@
-"""Minimal Asana API client: read tasks, complete one.
+"""Minimal Asana API client: read tasks, complete one, rewrite one's description.
 
 Requests only ever go to Asana's API, with the token in the Authorization
 header. Task gids are checked to be numeric before being put in a URL.
@@ -96,9 +96,19 @@ class AsanaClient:
         return await self._paged("/tasks", {**common, "assignee": "me", "workspace": ws})
 
     async def complete_task(self, gid: str) -> None:
+        await self._put(gid, {"completed": True})
+
+    async def get_notes(self, gid: str) -> str:
+        body = await self._get(f"/tasks/{check_gid(gid)}", {"opt_fields": "notes"})
+        return body.get("data", {}).get("notes") or ""
+
+    async def set_notes(self, gid: str, notes: str) -> None:
+        await self._put(gid, {"notes": notes})
+
+    async def _put(self, gid: str, data: dict) -> None:
         gid = check_gid(gid)
         try:
-            r = await self._http.put(f"/tasks/{gid}", json={"data": {"completed": True}})
+            r = await self._http.put(f"/tasks/{gid}", json={"data": data})
         except httpx.HTTPError as e:
             raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
         if r.status_code != 200:

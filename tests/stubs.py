@@ -100,11 +100,12 @@ class StubTelegram:
 
 
 class StubAsana:
-    """A tiny Asana: tasks in a dict, the two endpoints the app uses, and switchable outages."""
+    """A tiny Asana: tasks in a dict, the endpoints the app uses, and switchable outages."""
 
     def __init__(self):
         self.tasks: dict[str, dict] = {}
         self.completed: list[str] = []
+        self.writes: list[tuple[str, dict]] = []   # every PUT, in order
         self.status = 200        # set to 503 or 429 to simulate an outage
         self.requests: list[httpx.Request] = []
 
@@ -123,11 +124,16 @@ class StubAsana:
         path = request.url.path
         if request.method == "GET" and path.endswith("/tasks"):
             return httpx.Response(200, json={"data": list(self.tasks.values()), "next_page": None})
+        if "/tasks/" in path and path.rsplit("/", 1)[-1] not in self.tasks:
+            return httpx.Response(404, json={"errors": [{"message": "Not Found"}]})
+        if request.method == "GET" and "/tasks/" in path:
+            return httpx.Response(200, json={"data": self.tasks[path.rsplit("/", 1)[-1]]})
         if request.method == "PUT" and "/tasks/" in path:
             gid = path.rsplit("/", 1)[-1]
-            if gid not in self.tasks:
-                return httpx.Response(404, json={"errors": [{"message": "Not Found"}]})
-            self.tasks[gid]["completed"] = True
-            self.completed.append(gid)
+            change = json.loads(request.content)["data"]
+            self.tasks[gid].update(change)
+            self.writes.append((gid, change))
+            if change.get("completed"):
+                self.completed.append(gid)
             return httpx.Response(200, json={"data": self.tasks[gid]})
         return httpx.Response(400, json={"errors": [{"message": f"stub: {request.method} {path}"}]})
