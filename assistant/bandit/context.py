@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from .. import settings, weather
+from .. import crossed, settings, weather
 from .sun import daylight
 
 ENGINE_RULES = ("r1", "r2", "r3", "r4", "r5")  # same families as rules.ENGINE_RULES
@@ -45,6 +45,10 @@ async def base_context(conn, now: datetime, tz, location: tuple[float, float] | 
     if row["last"] is not None and row["last"] >= day_start:
         raw["minutes_since_nudge"] = (now - row["last"]).total_seconds() / 60
 
+    last = await crossed.last(conn)
+    if last is not None:   # logged for later, like self_running
+        raw["minutes_since_crossed_off"] = max((now - last["crossed_at"]).total_seconds() / 60, 0)
+
     outlook = await weather.outlook(conn, now)
     raw["forecast_fresh"] = outlook.fresh
     if outlook.fresh:
@@ -72,4 +76,5 @@ def unit_context(unit, day: date, getting_ahead: bool, rerolled: bool = False) -
     }
     if unit.minutes:
         raw["minutes"] = unit.minutes
+    raw["self_running"] = unit.self_running   # logged for later: the encoder doesn't read it yet
     return raw
