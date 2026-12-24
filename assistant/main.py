@@ -105,8 +105,9 @@ class Service:
         async with self.pool.connection() as conn:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
             # Once your phone is connected, the app suggests tasks instead (nudge.py).
-            suggest = self.pusher is None or not await self.pusher.connected(conn)
-            return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit, suggest=suggest)
+            suggest = self.pusher is None or not await self.pusher.shows(conn, "nudge")
+            return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit, suggest=suggest,
+                                        app=self.questions)
 
     async def _start_day(self, now: datetime) -> None:
         """Before anything is sent, so that no list or nudge shows yesterday's tasks. A bug in it is
@@ -212,28 +213,29 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     notifier = Notifier(app.bot, config.telegram_chat_id)
     reporter.notifier = notifier
     service = Service(pool, asana, notifier, config.tz, reporter=reporter)
-    engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
+    questions = service.questions = Questions(config.tz)
+    engine = questions.workflows = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
     service.handlers.update({
         "timer": timer.timer_handler(notifier),
         completion.KIND: completion.handler(asana, notifier),
         completion.SEND: completion.send_handler(asana),
         completion.MESSAGE: completion.message_handler(notifier),
-        "nudge_again": rules.nudge_again_handler(notifier),
+        "nudge_again": rules.nudge_again_handler(notifier, questions),
         **engine.handlers(),
     })
     service.on_failed = completion.failed_hook(notifier)
     service.workflows = engine
     service.weather = make_weather(config, weather_transport)
     location = (config.latitude, config.longitude) if config.has_location else None
-    service.bandit = Bandit(config.tz, location, reporter)
+    service.bandit = questions.bandit = Bandit(config.tz, location, reporter)
     service.handlers[shadow.EVENT] = service.bandit.reward_handler()
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana, bandit=service.bandit)
-    service.questions = Questions(config.tz, engine, service.bandit)
     firebase = None
     if config.firebase_key is not None:
         firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
-    service.pusher = push.Pusher(firebase, pool, service.questions, notifier)
+    engine.app = questions
+    service.pusher = questions.pusher = push.Pusher(firebase, pool, service.questions, notifier)
     service.new_day = NewDay(pool, asana, config.tz, service.refresh, service.sync_lock)
     service.morning = service.questions.morning = Morning(
         pool, config.tz, service.questions, service.pusher, service.new_day, asana, service.sync_once, service.sync_lock)

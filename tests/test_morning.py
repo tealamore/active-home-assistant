@@ -13,7 +13,7 @@ from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import complete, connect
 from tests.test_new_day import put
-from tests.test_questions import Phone, ids, nudge
+from tests.test_questions import Phone, ids, nudge, rows
 
 CHI = ZoneInfo("America/Chicago")
 SAT, SUN, MON = "2026-12-12", "2026-12-13", "2026-12-14"
@@ -321,3 +321,10 @@ async def test_late_tasks_you_moved_yourself_before_eleven(world):
         await c.execute("INSERT INTO new_days (day, bumped_at, too_many) VALUES (%s, now(), true)", (SUN,))
         message = await morning.compose(c, world.clock.now, world.parts.service.tz)
     assert message.text.startswith("Today adds up to")
+
+
+async def test_two_loops_at_eleven_ask_once(world):
+    world.clock.now += timedelta(hours=1)
+    ask = world.parts.service.morning.run
+    await asyncio.gather(ask(world.clock.now), ask(world.clock.now))
+    assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'morning'") == [(1,)]

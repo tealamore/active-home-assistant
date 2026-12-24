@@ -108,7 +108,10 @@ device needs a GitHub key.
 | `GET /v1/tasks` | `{"day", "tasks"}`: what's due today, once for each part you can pick, chores that run by themselves first |
 | `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed` |
 | `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
-| `PUT /v1/device` | Where to wake the phone: `push_token` and `app_version`. The last phone to call it gets the pushes. |
+| `PUT /v1/device` | Where to wake the phone: `push_token`, `app_version` and `kinds`, the question kinds this version can show. The last phone to call it gets the pushes. |
+| `GET /v1/questions?status=open` | `{"questions"}`: the open ones, newest first. With `status=recent`, the last 50. |
+| `POST /v1/workflows` | `{"kind": "laundry"}` starts a load: `{"started", "workflow"}`, or `false` with the one that's going |
+| `GET /v1/activity` | `{"workflows", "timers"}`: what's running now |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
   a reply comes. An answer to an old question gets `ignored`, and only
@@ -124,6 +127,8 @@ device needs a GitHub key.
 - A `morning` question stays open after `move`, `bump` or `undo`: the reply holds
   its new version under a new id. A 503 `asana_down` means part of it may be done
   already. Send the same answer again, and it carries on.
+- A reminder of a kind the app didn't name in `kinds` goes to Telegram instead.
+  Each one arrives in one place.
 - `subtask` is matched exactly as written. After finishing one of
   `study (30x2)`, the next is `study (30)`, so read `/v1/tasks` again.
 

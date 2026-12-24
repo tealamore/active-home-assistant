@@ -20,6 +20,8 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from .chore import NUDGES
+
 log = logging.getLogger(__name__)
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -104,11 +106,19 @@ class Firebase:
             raise PushError(type(e).__name__, transient=True) from None
 
 
-async def connect(conn, push_token: str, app_version: str | None, now: datetime) -> None:
+# What an app shows that doesn't say which kinds it can.
+FIRST_KINDS = ("how_long", "pick_chore", "time_up", "nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress",
+               "morning")
+
+
+async def connect(conn, push_token: str, app_version: str | None, now: datetime,
+                  kinds: tuple[str, ...] = FIRST_KINDS) -> None:
     await conn.execute(
         "INSERT INTO phone (push_token, app_version, seen_at) VALUES (%s, %s, %s) ON CONFLICT (only_one)"
         " DO UPDATE SET push_token = EXCLUDED.push_token, app_version = EXCLUDED.app_version, seen_at = EXCLUDED.seen_at",
         (push_token, app_version, now))
+    await conn.execute("DELETE FROM phone_kinds")
+    await conn.execute("INSERT INTO phone_kinds SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING", (list(kinds),))
 
 
 class Pusher:
@@ -119,9 +129,12 @@ class Pusher:
         self.firebase, self.pool, self.questions, self.notifier = firebase, pool, questions, notifier
         self._one_at_a_time = asyncio.Lock()
 
-    async def connected(self, conn) -> bool:
-        """Whether a nudge can reach the phone."""
-        return self.firebase is not None and await self._phone(conn) is not None
+    async def shows(self, conn, kind: str) -> bool:
+        """Whether this kind of question can reach the phone, and its app can show it."""
+        if self.firebase is None:
+            return False
+        cur = await conn.execute("SELECT 1 FROM phone, phone_kinds WHERE kind = %s", (kind,))
+        return await cur.fetchone() is not None
 
     async def _phone(self, conn) -> str | None:
         cur = await conn.execute("SELECT push_token FROM phone")
@@ -129,29 +142,47 @@ class Pusher:
         return row and row["push_token"]
 
     async def run(self, now: datetime) -> None:
+        """Push everything the app doesn't know about yet."""
         if self.firebase is None:
             return
         async with self._one_at_a_time:
-            async with self.pool.connection() as conn:
-                q = await self.questions.untold(conn, now)
-                phone = await self._phone(conn) if q is not None else None
-            if phone is None:
-                return
-            failed = None
-            try:   # with no connection held, since Google can take a while
-                await self.firebase.send(phone, {"type": "question", "id": str(q["id"])}, urgent=q["alert"] != "silent")
-            except PushError as e:
-                failed = e
-            if failed is not None and failed.transient:
-                log.warning("push not sent, trying again soon: %s", failed)
-                return
-            async with self.pool.connection() as conn:
-                if failed is not None and failed.gone:
-                    # Unless the app has given a new address meanwhile.
-                    await conn.execute("DELETE FROM phone WHERE push_token = %s", (phone,))
-                else:
-                    await self.questions.told(conn, q["id"], now)
+            for _ in range(20):   # more can wait half a minute
+                if not await self._push_one(now):
+                    return
+
+    async def _push_one(self, now: datetime) -> bool:
+        """True if one was sent and there may be more."""
+        async with self.pool.connection() as conn:
+            q = await self.questions.untold(conn, now)
+            phone = await self._phone(conn) if q is not None else None
+        if phone is None:
+            return False
+        failed = None
+        try:   # with no connection held, since Google can take a while
+            await self.firebase.send(phone, {"type": "question", "id": str(q["id"])}, urgent=q["alert"] != "silent")
+        except PushError as e:
+            failed = e
+        if failed is not None and failed.transient:
+            log.warning("push not sent, trying again soon: %s", failed)
+            return False
         if failed is not None and failed.gone:
-            await self.notifier.send("I can't reach the app on your phone any more. Open it once to connect it again.")
-        elif failed is not None:
+            await self._gone(phone, now)
+            return False
+        async with self.pool.connection() as conn:
+            await self.questions.told(conn, q["id"], now)
+        if failed is not None:
             raise failed   # the Firebase settings are wrong, which only you can fix. Reported once a question.
+        return True
+
+    async def _gone(self, phone: str, now: datetime) -> None:
+        """The app was removed, say. Reminders it hasn't seen go to Telegram, so that none is lost."""
+        async with self.pool.connection() as conn:
+            # Unless the app has given a new address meanwhile.
+            cur = await conn.execute("DELETE FROM phone WHERE push_token = %s RETURNING 1", (phone,))
+            if await cur.fetchone() is None:
+                return
+            cur = await conn.execute("SELECT text FROM questions WHERE status = 'open' AND told_at IS NULL"
+                                     " AND kind <> ALL(%s) AND show_at <= %s ORDER BY show_at", (NUDGES, now))
+            waiting = [r["text"] for r in await cur.fetchall()]
+        await self.notifier.send("\n".join(["I can't reach the app on your phone any more. Open it once to connect it again.",
+                                            *waiting]))

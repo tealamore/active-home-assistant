@@ -29,6 +29,7 @@ def _task(unit: Unit, worked: dict[str, int]) -> dict:
             "minutes_done": worked.get(t["external_id"], 0),
             "due_on": t["due_on"] and t["due_on"].isoformat(),
             "first_due_on": (t["first_due_on"] or t["due_on"]) and (t["first_due_on"] or t["due_on"]).isoformat(),
+            "url": t["url"] if (t["url"] or "").startswith("https://app.asana.com/") else None,
             "self_running": unit.self_running, "subtasks": [s["text"] for s in open_subtasks(t["subtasks"])],
             "pick": {"label": unit.name, "minutes": unit.minutes, "subtask": unit.subtask,
                      "block_minutes": unit.block_minutes}}

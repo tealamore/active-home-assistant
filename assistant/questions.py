@@ -15,14 +15,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from . import completion, crossed, morning, pick, settings, tasks, views
+from . import completion, crossed, morning, pick, rules, settings, tasks, views, workflows
+from .chore import NUDGES, Chore
 from .timeutil import is_quiet, quiet_end
 from .workflows import WORKFLOWS
 
-# One of these shows at a time: a new one takes the place of the last.
-NUDGES = ["nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress"]
+ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:], "deadline"]   # these go away once their task is done
 LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
 LABELS = {
     "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this"},
@@ -31,21 +32,9 @@ LABELS = {
     "after_blocker": {"now": "Now", "60": "In 1 hour", "120": "In 2 hours"},
     "tiny_task": {"doing": "Doing it", "no": "No thanks"},
     "morning": {"move": "Move to tomorrow", "bump": "Move them to today", "undo": "Undo", "keep": "Keep the plan"},
+    "deadline": {"completed": "Completed", "snooze": "Snooze 1 hour", "dismiss": "Dismiss"},
     "in_progress": {"completed": "Completed", "stop": "Stop for now", "running": "It's running", "done": "Done"},
 }
-
-
-@dataclass(frozen=True)
-class Chore:
-    """What a question is about: a task, a part of one, or something you typed (no gid)."""
-    gid: str | None
-    name: str
-    subtask: str | None = None
-    block_minutes: int | None = None
-
-    @classmethod
-    def of(cls, unit: pick.Unit) -> Chore:
-        return cls(unit.task["external_id"], unit.name, unit.subtask, unit.block_minutes)
 
 
 @dataclass(frozen=True)
@@ -68,9 +57,15 @@ class NoQuestion(Exception):
     pass
 
 
+def labels(q: dict) -> dict[str, str]:
+    if q["kind"] == "workflow":   # each step has its own
+        return workflows.choices(q["workflow_state"])
+    return LABELS[q["kind"]]
+
+
 def options(q: dict) -> list[str]:
     """What can be answered. A morning question's depend on the day, so `view` narrows them down."""
-    ids = list(LABELS[q["kind"]])
+    ids = list(labels(q))
     if q["kind"] == "nudge" and not q["snoozes_left"]:
         ids.remove("snooze")
     if q["kind"] == "in_progress":
@@ -89,8 +84,9 @@ def _chore(q: dict, prefix: str = "") -> Chore | None:
 
 
 class Questions:
-    def __init__(self, tz, workflows=None, bandit=None):
-        self.tz, self.workflows, self.bandit = tz, workflows, bandit
+    def __init__(self, tz, engine=None, bandit=None):
+        self.tz, self.workflows, self.bandit = tz, engine, bandit
+        self.pusher = None    # knows which kinds your phone can show
         self.morning = None   # does what you answer to the morning question
 
     @asynccontextmanager
@@ -102,23 +98,29 @@ class Questions:
 
     # ---------- asking ----------
 
+    async def shown_by_app(self, conn, kind: str) -> bool:
+        """Whether a question of this kind goes to the app. If not, a reminder goes to Telegram."""
+        return self.pusher is not None and await self.pusher.shows(conn, kind)
+
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
-                  snoozes_left: int = 0, asked_already: bool = False, reminder: bool = False,
-                  suggestion_id: int | None = None, reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = ()) -> UUID:
-        """Open a question. One that shows now takes the place of the one of its kind that was showing."""
+                  reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (), **more) -> UUID:
+        """Open a question. One that shows now takes the place of an earlier one about the same thing.
+        `more` is for columns that only some kinds use."""
         id, show_at = uuid4(), show_at or now
-        if show_at <= now:
-            await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id IS NULL"
-                               " AND kind = ANY(%s) AND show_at <= %s", (NUDGES if kind in NUDGES else [kind], now))
         chore, after = chore or Chore(None, ""), then or Chore(None, None)
-        await conn.execute(
-            "INSERT INTO questions (id, kind, alert, text, created_at, show_at, expires_at, snoozes_left, asked_already,"
-            " reminder, suggestion_id, gid, name, subtask, block_minutes, then_gid, then_name, then_subtask, then_block)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (id, kind, alert, text, now, show_at, show_at + lasts if lasts else None, snoozes_left, asked_already,
-             reminder, suggestion_id, chore.gid, chore.name, chore.subtask, chore.block_minutes,
-             after.gid, after.name, after.subtask, after.block_minutes))
+        row = {"id": id, "kind": kind, "alert": alert, "text": text, "created_at": now, "show_at": show_at,
+               "expires_at": show_at + lasts if lasts else None, **more,
+               "gid": chore.gid, "name": chore.name, "subtask": chore.subtask, "block_minutes": chore.block_minutes,
+               "then_gid": after.gid, "then_name": after.name, "then_subtask": after.subtask, "then_block": after.block_minutes}
+        if show_at <= now:
+            await conn.execute(
+                "UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id IS NULL AND show_at <= %(now)s"
+                " AND kind = ANY(%(kinds)s) AND workflow_id IS NOT DISTINCT FROM %(workflow)s"
+                " AND (kind <> 'deadline' OR gid = %(gid)s)",
+                {"now": now, "kinds": NUDGES if kind in NUDGES else [kind], "workflow": more.get("workflow_id"), "gid": chore.gid})
+        await conn.execute(sql.SQL("INSERT INTO questions ({}) VALUES ({})").format(
+            sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join(map(sql.Placeholder, row))), row)
         for i, reason in enumerate(reasons):
             await conn.execute("INSERT INTO question_reasons VALUES (%s, %s, %s)", (id, i, reason))
         for i, gid in enumerate(task_gids):
@@ -173,6 +175,19 @@ class Questions:
             raise NoQuestion
         return await self.view(conn, q, now)
 
+    async def listing(self, conn, now: datetime, recent: bool) -> list[dict]:
+        """The open ones that are due, or the last 50 whatever became of them, newest first."""
+        cur = await conn.execute("SELECT * FROM questions WHERE show_at <= %s AND (%s OR status = 'open')"
+                                 " ORDER BY show_at DESC, created_at DESC LIMIT 50", (now, recent))
+        return [await self.view(conn, q, now) for q in await cur.fetchall()]
+
+    async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
+        """The open question about this workflow, if any."""
+        cur = await conn.execute("SELECT id FROM questions WHERE workflow_id = %s AND status = 'open'"
+                                 " ORDER BY show_at DESC LIMIT 1", (workflow_id,))
+        row = await cur.fetchone()
+        return row and row["id"]
+
     async def view(self, conn, q: dict, now: datetime) -> dict:
         """A question as the app gets it. It needs no push after this."""
         await self.told(conn, q["id"], now)
@@ -190,7 +205,7 @@ class Questions:
             shown = await views.one(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes)
         return {"id": str(q["id"]), "kind": q["kind"], "status": q["status"], "session_id": None,
                 "alert": q["alert"], "text": q["text"],
-                "options": [{"id": o, "label": LABELS[q["kind"]][o]} for o in offered],
+                "options": [{"id": o, "label": labels(q)[o]} for o in offered],
                 "tasks": shown, "changes": changed, "allow_text": q["kind"] == "blocked_by", "reasons": reasons,
                 "created_at": views.utc(q["created_at"]), "expires_at": views.utc(q["expires_at"])}
 
@@ -225,7 +240,7 @@ class Questions:
             before = await cur.fetchone()
             if before is not None:
                 return before["reply"]
-            if a.option not in LABELS[q["kind"]]:
+            if a.option not in labels(q):
                 raise BadAnswer(f"{q['kind']} has no such option.")
             # Your phone may have been offline: what counts is when you tapped.
             at = min(max(a.answered_at, q["show_at"]), now)
@@ -241,7 +256,7 @@ class Questions:
                 accepted = True
             else:
                 named = next_id = None
-                accepted = q["kind"] == "in_progress" and a.option == "completed" and q["gid"] is not None
+                accepted = q["kind"] in ("in_progress", "deadline") and a.option == "completed" and q["gid"] is not None
                 if accepted:
                     await self._complete(conn, q, a, at, now)
             following = await self.get(conn, next_id, now) if next_id else None
@@ -374,7 +389,8 @@ class Questions:
         if task is not None:
             machines = await pick.Machines.load(conn, now)
             until = now + await self._time(conn, "running_minutes")
-            machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until)
+            machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until,
+                                           WORKFLOWS)
             if machine in WORKFLOWS and self.workflows is not None:
                 await self.workflows.start(conn, machine, now)   # its own reminders take it from here
             else:
@@ -387,6 +403,17 @@ class Questions:
             return None
         return await self.ask(conn, "nudge", Chore.of(needs_you), f"While that runs: {views.phrase(needs_you)}", now,
                               asked_already=True)
+
+    async def _on_workflow(self, conn, q, a, at, now, named) -> UUID | None:
+        """The step's own timers count from when you tapped."""
+        return await self.workflows.answer(conn, q, a.option, at, now)
+
+    async def _on_deadline(self, conn, q, a, at, now, named) -> None:
+        if a.option == "completed":
+            await self._complete(conn, q, a, at, now)
+            await self._respond(conn, q, "done", None, now)
+        else:
+            await rules.respond(conn, q["suggestion_id"], a.option, now, self.tz)
 
     async def _still_open(self, conn, chore: Chore) -> bool:
         if chore.gid is None:
@@ -407,17 +434,22 @@ class Questions:
             for q in await cur.fetchall():
                 if q["kind"] == "blocked_by":
                     await self._not_today(conn, q, q["expires_at"], now)
+            await conn.execute(   # answered in Telegram, or moved on some other way
+                "UPDATE questions q SET status = 'expired' FROM workflows w WHERE q.status = 'open' AND w.id = q.workflow_id"
+                " AND (w.closed_at IS NOT NULL OR (w.data->>'seq')::int <> q.workflow_seq)")
             cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"
                                      " ORDER BY show_at", (now,))
             due = await cur.fetchall()
             later = await self._not_before(conn, now) if due else None
             for q in due:
                 came_back = q["show_at"] > q["created_at"]
-                if q["kind"] not in ("blocked_by", "morning") and not await self._still_open(conn, _chore(q)):
+                if q["kind"] in ABOUT_A_TASK and not await self._still_open(conn, _chore(q)):
                     # You crossed it off somewhere else.
                     await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
                     if q["kind"] == "in_progress":
                         await self._then(conn, q, now)
+                elif q["kind"] not in NUDGES:
+                    pass   # a reminder has its own times
                 elif came_back and later is not None:   # not in quiet hours or rest
                     await conn.execute("UPDATE questions SET show_at = %s, expires_at = expires_at + (%s - show_at)"
                                        " WHERE id = %s", (later, later, q["id"]))
