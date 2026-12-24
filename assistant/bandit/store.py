@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime, timezone
 
 import numpy as np
+from psycopg.types.json import Jsonb
 
 from .features import ENCODER_VERSION, Encoder
 from .model import LinearTS, ModelStateError
@@ -107,6 +108,18 @@ async def log_decision(conn, *, model: str, made_at: datetime, mode: str, action
                 " SELECT %s, n, v, t FROM unnest(%s::text[], %s::float8[], %s::text[]) AS u(n, v, t)",
                 (row["id"], list(names), list(nums), list(texts)))
     return row["id"]
+
+
+async def log_options(conn, decision_id: int, options: list) -> None:
+    """What a decision could have picked: (pick.Unit, chance) pairs."""
+    rows = [{"position": i, "task_id": u.task.get("id"), "chance": min(max(float(chance), 0.0), 1.0),
+             "minutes": u.minutes, "category": u.task.get("category") or u.task.get("guessed_category"),
+             "self_running": u.self_running, "trackable": bool(u.task.get("trackable")),
+             "has_subtasks": bool(u.subtask)} for i, (u, chance) in enumerate(options)]
+    await conn.execute(
+        "INSERT INTO bandit_options SELECT %s, x.* FROM jsonb_to_recordset(%s) AS x(position int, task_id bigint,"
+        " chance real, minutes int, category text, self_running boolean, trackable boolean, has_subtasks boolean)",
+        (decision_id, Jsonb(rows)))
 
 
 async def load_contexts(conn, decision_ids: list[int]) -> dict[int, dict]:

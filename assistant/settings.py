@@ -8,6 +8,20 @@ from psycopg.types.json import Jsonb
 
 from .timeutil import parse_clock
 
+# Every number that can be changed without touching code: a row in the settings table with
+# the same key replaces the default here.
+NUMBERS = {
+    "explore_percent": 10,               # how often the rules do something else on purpose
+}
+
+
+async def number(conn, key: str) -> int:
+    """A setting from NUMBERS. A value that isn't a sensible number counts as not set."""
+    value = await get(conn, key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1_000_000:
+        return NUMBERS[key]
+    return int(value)
+
 
 async def get(conn, key: str, default: Any = None) -> Any:
     cur = await conn.execute("SELECT value FROM settings WHERE key = %s", (key,))

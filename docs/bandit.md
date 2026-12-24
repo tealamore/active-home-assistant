@@ -392,6 +392,22 @@ names, no coordinates (weather is stored as derived values like "precipitation
 probability"). Nothing in it leaves the database, and it is covered by the
 existing backups.
 
+**Options.** `bandit_options` lists every unit a decision could have picked and how
+likely each was. The raw context also has `minutes_since_crossed_off` and
+`self_running`, which the encoder doesn't read yet: they're logged now so that
+adding them later starts with real history.
+
+**What a nudge adds.** The `nudge_log` view puts each decision to nudge or wait next to
+how much got crossed off in the 45 minutes after it.
+
+## The shared decide step
+
+[`assistant/decide.py`](../assistant/decide.py) answers one question for the app's
+nudges: given these tasks and this moment, nudge or wait, which task, and how likely
+was that choice? The rules or the models answer it, and the caller can't tell which.
+The rules do something else on purpose about 1 time in 10 (`explore_percent`), so the
+log has something to compare them with.
+
 ## Exploration safety
 
 The hard constraints above bound what exploration can do: at worst it sends

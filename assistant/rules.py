@@ -134,14 +134,14 @@ async def r4_suggest(conn, now, tz, rng=None, ignore_limits=False, chooser=None)
         return []
     live = None
     if chooser is not None:
-        unit, live = await chooser(units, ahead)
+        unit, live = await chooser(pick.first_choice(units), ahead)
     else:
         unit = pick.choose(units, rng)
     text = f"Got a few minutes? {unit.label}"
     if ahead:
         text += f"\nGetting ahead: due {unit.task['due_on']:%a}."
     # What the learned engine needs to log this pick (see bandit/shadow.py).
-    extra = {"unit": unit, "getting_ahead": ahead, "live": live,
+    extra = {"unit": unit, "getting_ahead": ahead, "live": live, "options": pick.chances(units),
              "propensity": live["propensity"] if live else pick.chance(units, unit)}
     return [Candidate("r4", unit.subject_key, text, task=unit.task, pick_another=True, extra=extra)]
 
