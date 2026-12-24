@@ -1,4 +1,4 @@
-"""Small stand-ins for Telegram and the connection pool."""
+"""Small stand-ins for sending messages and the connection pool."""
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -21,7 +21,7 @@ class FakeNotifier:
 
     async def send(self, text, buttons=None):
         if self.down:
-            raise SendError("Telegram is down")
+            raise SendError("down")
         self.sent.append((text, buttons))
         return len(self.sent)
 
