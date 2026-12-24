@@ -503,6 +503,31 @@ async def test_run_starts_everything_and_stops_cleanly(conn, monkeypatch):
         pass   # the port was let go
 
 
+@pytest.mark.parametrize("new", [False, True])
+async def test_an_empty_database(conn, monkeypatch, new):
+    """Under another Docker project name your data seems gone. Starting over would hide that."""
+    await conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    await conn.commit()
+
+    class Started(Exception):
+        pass
+
+    def assemble(config, pool):
+        raise Started
+    monkeypatch.setattr(main, "assemble", assemble)
+    monkeypatch.setattr(main.Config, "from_env", lambda: Config(
+        telegram_token="t", telegram_chat_id=42, asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC"), new_database=new))
+    with pytest.raises(Started if new else SystemExit) as e:
+        await main.run()
+    assert new or "COMPOSE_PROJECT_NAME" in str(e.value)
+    assert await db.is_new(conn) is not new   # nothing was made in it, or everything
+    if new:   # and from then on it starts without being told
+        monkeypatch.setattr(main.Config, "from_env", lambda: Config(
+            telegram_token="t", telegram_chat_id=42, asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC")))
+        with pytest.raises(Started):
+            await main.run()
+
+
 async def test_the_assembled_app_answers_on_its_port(conn, monkeypatch):
     """Wired as in production: a taken port is reported, and it starts once the port is free."""
     await conn.commit()

@@ -2,11 +2,12 @@
 
 The updater, a program on this PC, checks what you merged and puts each build in UPDATES_DIR:
 
-    watcher/42/build.json   {"version": 42, "commit": "...", "needs_contract": 1}
+    watcher/42/build.json   {"version": 42, "commit": "...", "needs_contract": 1, "size": 81920, "sha256": "..."}
     watcher/42/watcher.zip  (app.apk for the app, addon.xpi for the add-on)
 
-It writes a build under another name first and renames the folder last, so a folder whose name is a
-number is complete. The assistant only reads them.
+It writes a build under another name, checks it, and renames the folder last, so a folder whose name
+is a number is complete. The assistant only reads them, and passes over a file that isn't the size
+or doesn't have the SHA-256 that its build.json gives.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ def _read(folder: Path) -> dict | None:
     try:
         build = json.loads((folder / "build.json").read_text("utf-8"))
         return build if number(build["version"]) and number(build["needs_contract"]) else None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
@@ -60,7 +61,7 @@ class Build:
 class Builds:
     def __init__(self, folder: Path):
         self.folder = folder
-        self._hashes: dict[tuple, str] = {}   # by file, size and time, so each is read once
+        self._hashes: dict[tuple, str] = {}   # by file and when it last changed, so each is read once
 
     def newest(self, part: str) -> Build | None:
         """The newest one that this assistant is new enough for."""
@@ -81,10 +82,16 @@ class Builds:
             return None
         try:
             found = file.stat()
-            key = (file, found.st_size, found.st_mtime_ns)
+            if found.st_size != about.get("size"):
+                log.warning("the %s build %s isn't the size it should be", part, version)
+                return None
+            key = (file, found.st_size, found.st_ino, found.st_mtime_ns, found.st_ctime_ns)
             if key not in self._hashes:
                 with file.open("rb") as f:
                     self._hashes[key] = hashlib.file_digest(f, "sha256").hexdigest()
+            if self._hashes[key] != about.get("sha256"):
+                log.warning("the %s build %s doesn't have its SHA-256", part, version)
+                return None
             return Build(version, file, found.st_size, self._hashes[key])
         except OSError as e:
             log.warning("can't read the %s build %s: %s", part, version, type(e).__name__)

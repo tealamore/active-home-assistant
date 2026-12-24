@@ -89,3 +89,7 @@ def test_bad_location_fails_without_echoing_it(lat, lon):
     message = str(caught.value)
     assert lat not in message or lat == "0"
     assert ("LATITUDE" in message) or ("LONGITUDE" in message)
+
+
+def test_a_new_database_has_to_be_asked_for():
+    assert not Config.from_env(BASE).new_database and Config.from_env({**BASE, "NEW_DATABASE": "true"}).new_database

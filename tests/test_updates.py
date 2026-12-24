@@ -25,7 +25,8 @@ def put(folder: Path, part: str, version: int, content: bytes = b"build", name: 
     draft = folder / part / f"{version}.new"
     draft.mkdir(parents=True)
     (draft / updates.FILES[part]).write_bytes(content)
-    (draft / "build.json").write_text(json.dumps({"version": version, "commit": "abc", "needs_contract": 1, **about}))
+    (draft / "build.json").write_text(json.dumps({"version": version, "commit": "abc", "needs_contract": 1, "size": len(content),
+                                                  "sha256": hashlib.sha256(content).hexdigest(), **about}))
     draft.rename(folder / part / (name or str(version)))
 
 
@@ -93,7 +94,26 @@ async def test_it_remembers_what_each_computer_has(world):
         ("watcher", "laptop", 40), ("watcher", "main", 42)]
 
 
-@pytest.mark.parametrize("have", ["", "x", "-1", "0", "1.5", "²", "99999999999", "2147483648", "1&have=x"])
+async def test_a_watcher_installed_by_hand_gets_its_first_update(world):
+    put(world.folder, "watcher", 1)
+    assert (await offer(world, "watcher", 0))["version"] == 1
+    assert await rows(world, "SELECT part, version FROM versions") == [("watcher", 0)]
+
+
+async def test_a_file_damaged_after_it_was_offered(world):
+    """Same size and same time, so only reading it again shows it."""
+    put(world.folder, "app", 41)
+    put(world.folder, "app", 42)
+    assert (await offer(world, "app"))["version"] == 42
+    file = world.folder / "app" / "42" / "app.apk"
+    before = file.stat()
+    file.write_bytes(b"BUILD")
+    os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+    await get(world, "app", "/v1/updates/app/42/file", 404)
+    assert (await offer(world, "app"))["version"] == 41
+
+
+@pytest.mark.parametrize("have", ["", "x", "-1", "00", "1.5", "²", "99999999999", "2147483648", "1&have=x"])
 async def test_a_version_that_is_not_one(world, have):
     r = await get(world, "app", f"/v1/updates/app?have={have}", 400)
     assert r.json()["error"]["code"] == "bad_field"
@@ -120,6 +140,10 @@ async def test_a_build_that_needs_a_newer_assistant_waits(world):
     lambda f: (f / "build.json").write_bytes(b"\xff\xfe"), lambda f: (f / "build.json").write_text('{"version": 42}'),
     lambda f: (f / "build.json").write_text('{"version": 41, "needs_contract": 1}'),   # another one's
     lambda f: (f / "build.json").write_text('{"version": 42, "needs_contract": true}'),
+    lambda f: (f / "build.json").write_text('{"version": 42, "needs_contract": 1}'),   # nothing to check the file by
+    lambda f: (f / "build.json").write_text("[" * 100_000),
+    lambda f: (f / "app.apk").write_bytes(b""), lambda f: (f / "app.apk").write_bytes(b"bui"),   # half-written
+    lambda f: (f / "app.apk").write_bytes(b"BUILD"),   # the right size
     lambda f: (f / "app.apk").unlink(), lambda f: f.rename(f.with_name("42.new"))])
 async def test_a_broken_build_is_passed_over(world, spoil):
     put(world.folder, "app", 41)
@@ -131,7 +155,8 @@ async def test_a_broken_build_is_passed_over(world, spoil):
 async def test_a_file_that_was_replaced_gets_a_new_hash(world):
     put(world.folder, "app", 42)
     before = await offer(world, "app")
-    (world.folder / "app" / "42" / "app.apk").write_bytes(b"other build")
+    (world.folder / "app" / "42").rename(world.folder / "app" / "old")
+    put(world.folder, "app", 42, b"other build")
     after = await offer(world, "app")
     assert before["sha256"] != after["sha256"] == hashlib.sha256(b"other build").hexdigest()
 

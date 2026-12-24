@@ -77,6 +77,9 @@ device needs a GitHub key.
 - Versions are whole numbers that only go up. Each build has a `build.json` with
   its `version`, `commit` and `needs_contract`. One that needs a newer assistant than
   this isn't offered.
+- `have` is 0 for a watcher that you installed by hand.
+- `build.json` also has the file's `size` and `sha256`. The updater writes them, and
+  a file that doesn't match is passed over.
 - Check the SHA-256 before installing.
 - The add-on's two calls need no key because Firefox can't send one. They show
   nothing of yours, and only what's on this PC or your Tailscale network can reach
