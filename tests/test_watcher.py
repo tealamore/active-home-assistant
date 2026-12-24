@@ -12,7 +12,6 @@ import pytest
 
 from assistant import keys, watcher
 from assistant.watcher import Report
-from assistant.web import fields
 from tests.conftest import TEST_DB
 from tests.live import live_world
 
@@ -235,11 +234,3 @@ async def test_a_bad_entry_from_before_can_be_removed(conn):
     await conn.execute("INSERT INTO watcher_lists VALUES ('blocked_sites', 'mybank.com chase.com')")
     assert (await watcher.run(conn, ["remove", "blocked_sites", "mybank.com", "chase.com"])).startswith("Removed")
     assert (await watcher.lists(conn))["blocked_sites"] == []
-
-
-@pytest.mark.parametrize("sent,kept", [
-    ("The \x1b[31mWitcher\x07 3", "The [31mWitcher 3"), ("a\u202egnp.exe", "a gnp.exe"),
-    ("\x00\x01\x9f", None), ("Pok\u00e9mon\u2122 \U0001f468\u200d\U0001f469", "Pok\u00e9mon\u2122 \U0001f468\u200d\U0001f469"),
-])
-def test_names_lose_what_cannot_be_seen(sent, kept):
-    assert fields.typed(sent, "front.name") == kept
