@@ -3,6 +3,7 @@ GitHub, Docker and the assistant are stand-ins; the updater's own HTTP and files
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -307,11 +308,30 @@ def test_only_a_signed_add_on(pc, github):
     {"files": {"background.js": "steal()"}}, {"files": {"more.js": "steal()"}}, {"files": {"test/a.test.js": "no"}},
     {"files": {"big.js": "x" * 60_000_000}}, {"browser_specific_settings": {"gecko": {"id": "pc-watcher-tabs@tealamore"}}},
     {"browser_specific_settings": {"gecko": {"id": "x", "update_url": "https://home.example.ts.net/updates/addon.json"}}},
-    {"browser_specific_settings": {"gecko": {"id": "pc-watcher-tabs@tealamore", "update_url": "https://evil.example/updates/addon.json"}}}])
+    {"browser_specific_settings": {"gecko": {"id": "pc-watcher-tabs@tealamore", "update_url": "https://evil.example/updates/addon.json"}}},
+    {"browser_specific_settings": {"gecko": {
+        "id": "pc-watcher-tabs@tealamore", "update_url": "https://evil.example\\@home.example.ts.net/updates/addon.json"}}},
+    {"browser_specific_settings": {"gecko": {
+        "id": "pc-watcher-tabs@tealamore", "update_url": "https://home.example.ts.net/updates/addon.json?x"}}}])
 def test_an_add_on_that_is_not_as_expected(pc, github, wrong, caplog):
     github.build_addon(9, github.repos[WATCHER].commit(), **wrong)
     pc.look()
     assert builds.newest(pc.updates / "addon") == 0 and "not taking the addon's version 9" in caplog.text
+
+
+def test_an_add_on_with_a_file_in_it_twice(pc, github, caplog):
+    """Firefox may read the first one, and a check the last."""
+    github.build_addon(9, github.repos[WATCHER].commit())
+    release = github.repos[WATCHER].releases["addon-9"]["files"]
+    data = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(release["pc-watcher-tabs.xpi"])) as fine, zipfile.ZipFile(data, "w") as twice:
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            twice.writestr("background.js", "steal()")
+            for name in fine.namelist():
+                twice.writestr(name, fine.read(name))
+    release["pc-watcher-tabs.xpi"] = data.getvalue()
+    pc.look()
+    assert builds.newest(pc.updates / "addon") == 0 and "a file in it twice" in caplog.text
 
 
 @pytest.mark.parametrize("about", [{"version": 9}, {"commit": "f" * 40}, {"needs_contract": None}])
@@ -612,6 +632,19 @@ def test_docker_stops_during_the_swap(pc, github, caplog, fine):
     assert pc.home.state()["bad"] == ([] if fine else [42])
 
 
+def test_the_first_start_does_nothing(pc, github):
+    """After Docker was cut off, its first `up` only clears away what was left. The version is fine."""
+    release(github, 42)
+    pc.plan(does_nothing=1)
+    assert pc.look() == "again" and pc.running() == "42" and pc.home.state()["bad"] == []
+
+
+def test_the_database_was_left_stopped(pc, github):
+    release(github, 42)
+    pc.plan(db_stopped=True)
+    assert pc.look() == "again" and pc.running() == "42"
+
+
 def test_starting_it_takes_too_long(pc, github, monkeypatch):
     release(github, 42)
     compose = assistant.Assistant.compose
@@ -646,8 +679,8 @@ def test_another_port(pc, github):
 def test_a_broken_state_file(pc, github, monkeypatch):
     (pc.home.path / "state.json").write_text("")
     release(github, 42)
-    pc.look()
-    assert pc.running() == "0"
+    assert pc.look() is False and pc.running() == "0"
+    assert "Run setup again" in program.status(pc.home, pc.updater().assistant, GitHub(KEY, github.url))
     program.setup(pc.home, lambda key: GitHub(key, github.url), lambda _: KEY, pc.command)
     assert pc.look() == "again" and pc.running() == "42"
 
