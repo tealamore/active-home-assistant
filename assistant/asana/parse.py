@@ -69,18 +69,26 @@ def parse_subtask_estimate(text: str) -> tuple[int | None, int]:
     return m and _number(m[1], MAX_MINUTES) or None, 1
 
 
+def display_name(name: str) -> str:
+    """A task's name without its estimate, for showing: `Mow back (20)` -> `Mow back`."""
+    return " ".join(_ESTIMATE.sub("", _TRACKABLE.sub("", name, count=1), count=1).split())
+
+
+def subtask_display_name(text: str) -> str:
+    """The same for a subtask, which can repeat: `Study (30x2)` -> `Study`."""
+    if _REPEAT.search(text):
+        return " ".join(_REPEAT.sub("", text, count=1).split())
+    return display_name(text)
+
+
 def subtask_name(text: str) -> str:
     """A subtask's name without its estimate, to recognize it in a later copy."""
-    return _key(_REPEAT.sub("", text, count=1)) if _REPEAT.search(text) else base_name(text)
+    return subtask_display_name(text).casefold()
 
 
 def base_name(name: str) -> str:
     """The name without its estimate, for matching repeats (Gap:) and top-level categories."""
-    return _key(_ESTIMATE.sub("", _TRACKABLE.sub("", name, count=1), count=1))
-
-
-def _key(name: str) -> str:
-    return " ".join(name.split()).casefold()
+    return display_name(name).casefold()
 
 
 def chunks(minutes: int) -> list[int]:

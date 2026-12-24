@@ -83,7 +83,13 @@ buttons.
 
 A task with open subtasks is never suggested itself, only its subtasks that
 have an estimate, as in the plugin. `study (30x2)` is a 30-minute subtask to
-do twice, so it also comes up twice as often.
+do twice, so it also comes up twice as often. A task that others are filed
+under (Research, when something has `Category: research`) isn't suggested
+itself either.
+
+Chores that run by themselves come first: laundry, wash, dishes and dishwasher,
+unless they're already running. Any task with one of those words in its name
+counts, so rename a "Wash car", or remove the word from the `self_running` table.
 
 A task with no `Category:` gets the category last seen on a task with the same
 name (ignoring case and the estimate) and is marked "(category guessed)" in

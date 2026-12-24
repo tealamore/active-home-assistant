@@ -26,11 +26,12 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-from .. import scheduler, settings, tasks
+from .. import pick, scheduler, settings, tasks
+from ..decide import Decision
 from . import priors
 from .context import base_context, unit_context
 from .features import Encoder, build_vocabulary
-from .store import Learner, log_decision
+from .store import Learner, log_decision, log_options
 
 log = logging.getLogger(__name__)
 
@@ -140,7 +141,57 @@ class Bandit:
                                propensity=1.0 - p_send, sampled_score=sampled, mean_score=mean)
         return send
 
+    async def decide(self, conn, now: datetime, units: list, ahead: bool, extra: dict) -> Decision:
+        """Both choices by the learned models, for decide.decide."""
+        unit, live = await self.chooser(conn, now, "nudge")(pick.first_choice(units), ahead)
+        learners = await self.ensure_loaded(conn, now)
+        cost, scale = await knobs(conn)
+        model = learners["timing"].model
+        x = learners["timing"].encoder.encode(live["raw"])
+        send, sampled, mean = model.should_send(x, self.rng, threshold=cost, scale=scale)
+        p_send = model.send_propensity(x, self.rng, threshold=cost, scale=scale)
+        live["timing"] = {"sampled": sampled, "mean": mean}
+        # Only the chosen one's chance is known: working out all of them would take a draw for each.
+        options = [(u, live["propensity"] if u is unit else 0.0) for u in units]
+        return Decision(send, p_send if send else 1.0 - p_send, unit, options, ahead, live, extra)
+
     # ---------- logging and learning ----------
+
+    async def log_nudge(self, conn, decision: Decision, now: datetime, suggestion_id: int | None) -> None:
+        """Log a decision from decide.decide: a nudge with its suggestion, or a wait without one.
+        Its own savepoint, and errors are only reported: a nudge never fails because of its log."""
+        try:
+            async with conn.transaction():
+                await self._log_nudge(conn, decision, now, suggestion_id)
+        except Exception as e:
+            await self._report("logging a decision", e)
+
+    async def _log_nudge(self, conn, decision: Decision, now: datetime, suggestion_id: int | None) -> None:
+        if await engine(conn) == "rules":
+            return
+        learners = await self.ensure_loaded(conn, now)
+        live, unit = decision.live, decision.unit
+        if live is not None:
+            raw = dict(live["raw"])
+        else:
+            raw = await base_context(conn, now, self.tz, self.location, exclude_suggestion=suggestion_id)
+            raw.update(unit_context(unit, now.astimezone(self.tz).date(), decision.ahead))
+        raw.update(decision.extra)
+        x = learners["timing"].encoder.encode(raw)
+        common = dict(made_at=now, mode="shadow" if live is None else "live", raw=raw, task_id=unit.task.get("id"),
+                      suggestion_id=suggestion_id)
+        timing = await log_decision(
+            conn, model="timing", action="send" if decision.nudge else "wait", slot_start=slot_start(now),
+            propensity=decision.chance, sampled_score=live["timing"]["sampled"] if live else None,
+            mean_score=live["timing"]["mean"] if live else float(learners["timing"].model.mean() @ x), **common)
+        if timing is not None:
+            await log_options(conn, timing, decision.options)
+        if decision.nudge:
+            await log_decision(
+                conn, model="choice", action=unit.subject_key, propensity=decision.unit_chance,
+                sampled_score=live["sampled"] if live else None,
+                mean_score=live["mean"] if live else float(learners["choice"].model.mean() @ x), **common)
+            await scheduler.schedule(conn, EVENT, now + REWARD_WINDOW + SYNC_GRACE, {"suggestion_id": suggestion_id})
 
     async def _report(self, what: str, exc: Exception) -> None:
         log.warning("learned nudges: %s failed: %s", what, type(exc).__name__)
@@ -183,9 +234,10 @@ class Bandit:
             mode, sampled = "shadow", None
         x = learners["choice"].encoder.encode(raw)
         common = dict(made_at=now, mode=mode, raw=raw, task_id=unit.task.get("id"), suggestion_id=suggestion_id)
-        await log_decision(conn, model="choice", action=candidate.subject_key,
-                           propensity=candidate.extra.get("propensity"), sampled_score=sampled,
-                           mean_score=float(learners["choice"].model.mean() @ x), **common)
+        choice = await log_decision(conn, model="choice", action=candidate.subject_key,
+                                    propensity=candidate.extra.get("propensity"), sampled_score=sampled,
+                                    mean_score=float(learners["choice"].model.mean() @ x), **common)
+        await log_options(conn, choice, candidate.extra.get("options") or [])
         if kind == "r4":  # only the proactive suggestion had a timing decision; /free was asked for
             timing = candidate.extra.get("timing") or {"propensity": 1.0, "sampled": None,
                                                        "mean": float(learners["timing"].model.mean() @ x)}

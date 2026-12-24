@@ -96,3 +96,94 @@ async def test_getting_ahead_respects_early_and_gap(conn):
 
 async def test_nothing_at_all(conn):
     assert await pick.candidates(conn, NOW, CHI) == ([], False)
+
+
+# ---------- chores that run by themselves ----------
+
+def odds(units, explore=0.0):
+    return {u.label: round(c, 4) for u, c in pick.chances(units, explore)}
+
+
+async def test_self_running_chores_come_before_the_gym(conn):
+    await add_task(conn, "Gym (5)")          # very likely by its weight alone
+    await add_task(conn, "Laundry (60)")
+    await add_task(conn, "Do the DISHES (30)")
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert odds(units) == {"Gym (5)": 0, "Laundry (60)": 0.3333, "Do the DISHES (30)": 0.6667}
+    rng = random.Random(1)
+    assert "Gym (5)" not in {pick.choose(units, rng).label for _ in range(500)}
+    # Trying something else on purpose gives the rest a share, by weight among themselves.
+    assert odds(units, 0.1) == {"Gym (5)": 0.1, "Laundry (60)": 0.3, "Do the DISHES (30)": 0.6}
+
+
+async def test_only_whole_words_count(conn):
+    for name in ("Dishwashers research (5)", "Washington trip (5)", "Relaundrying (5)"):
+        await add_task(conn, name)
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert len(units) == 3 and not any(u.self_running for u in units)
+
+
+async def test_a_running_chore_makes_way_for_something_that_needs_you(conn):
+    await add_task(conn, "Laundry (60)")
+    await add_task(conn, "Dishwasher (5)")
+    await add_task(conn, "Gym (60)")
+    await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
+    await conn.execute("INSERT INTO running_chores VALUES ('dishwasher', %s, %s)", (NOW, NOW + timedelta(hours=1)))
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert labels(units) == ["Gym (60)"]
+    await conn.execute("UPDATE workflows SET closed_at = now()")
+    units, _ = await pick.candidates(conn, NOW + timedelta(hours=1), CHI)
+    assert labels(units) == ["Dishwasher (5)", "Gym (60)", "Laundry (60)"]
+
+
+async def test_a_chore_you_marked_counts_by_its_exact_name(conn):
+    await conn.execute("INSERT INTO self_running VALUES ('charge the vacuum', true, NULL)")
+    await add_task(conn, "Charge the  Vacuum (5)")
+    await add_task(conn, "Charge the vacuum bag supplier (5)")
+    await add_task(conn, "House (60)", subtasks=[sub("charge the vacuum (10)", 10), sub("mop (10)", 10)])
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert {u.label for u in units if u.self_running} == {"Charge the  Vacuum (5)", "House (60) › charge the vacuum (10)"}
+
+
+async def test_nothing_that_runs_by_itself_means_every_task_by_weight(conn):
+    await add_task(conn, "Five (5)")
+    await add_task(conn, "Sixty (60)")
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert odds(units, 0.5) == {"Five (5)": 0.9231, "Sixty (60)": 0.0769}   # nothing else to explore
+
+
+async def test_units_say_exactly_what_to_complete(conn):
+    await add_task(conn, "Research (120)", subtasks=[sub("Study (30x2)", 30, repeats=2)])
+    await add_task(conn, "Write (t 70)")
+    await add_task(conn, "Mow back (20)")
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert {(u.name, u.minutes, u.subtask, u.block_minutes) for u in units} == {
+        ("Study", 30, "Study (30x2)", None), ("Write", 30, None, 30), ("Mow back", 20, None, None)}
+
+
+async def test_a_task_with_others_filed_under_it_is_not_picked(conn):
+    """The plugin's example: paper and email are under research, so Research itself isn't something to do."""
+    await add_task(conn, "Research (t 100)")
+    await add_task(conn, "paper (60)", category="research", subtasks=[sub("outline (10)", 10)])
+    await add_task(conn, "email prof (15)", category="research")
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert labels(units) == ["email prof (15)", "paper (60) › outline (10)"]
+
+
+async def test_filed_tasks_that_cannot_be_done_do_not_hide_their_parent(conn):
+    await add_task(conn, "Research (60)")
+    await add_task(conn, "someday", category="research")                     # no estimate
+    await add_task(conn, "waiting (5)", category="research", blocked=True)
+    await add_task(conn, "next week (5)", category="research", due="2026-12-20")
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert labels(units) == ["Research (60)"]
+    # Its own category doesn't make it its own child, and two Researches are both real tasks.
+    await add_task(conn, "research (30)", category="research")
+    await add_task(conn, "paper (5)", category="research")
+    units, _ = await pick.candidates(conn, NOW, CHI)
+    assert labels(units) == ["Research (60)", "paper (5)", "research (30)"]
+
+
+async def test_late_tasks_wait_for_the_new_day_to_bump_them(conn):
+    await add_task(conn, "Yesterday (5)", due="2026-12-11")
+    assert await pick.candidates(conn, NOW, CHI) == ([], False)

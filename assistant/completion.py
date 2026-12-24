@@ -23,7 +23,6 @@ from .asana.parse import chunks, one_fewer, open_subtasks, parse_subtask_estimat
 log = logging.getLogger(__name__)
 KIND = "asana_complete"   # /today's retries
 SEND = "completion"       # sending a saved completion once it can't be undone any more
-UNDO_SECONDS = 30
 # A sync that was already reading from Asana when a completion got there can still show it open.
 SYNC_OVERLAP = timedelta(minutes=5)
 
@@ -161,7 +160,7 @@ async def save(conn, *, id: UUID, via: str, gid: str, completed_at: datetime, no
         else:
             record = await crossed.record(conn, "task", task, task["name"], task["minutes"], when, now)
             await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (when, task["id"]))
-        undo_until = now + timedelta(seconds=int(await settings.get(conn, "undo_seconds", UNDO_SECONDS)))
+        undo_until = now + timedelta(seconds=await settings.number(conn, "undo_seconds"))
         await conn.execute(
             "INSERT INTO completions (id, via, task_gid, name, subtask, block_minutes, completed_at, received_at,"
             " undo_until, state, crossed_off_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
