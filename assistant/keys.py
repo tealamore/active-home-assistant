@@ -22,8 +22,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 PARTS = ("app", "watcher", "plugin")
-_DEVICE = re.compile(r"[a-z0-9-]{1,30}\Z")   # like "laptop" or "pc-2"
-USAGE = __doc__.strip() + "\n\nPrograms: app, watcher, plugin. A device's name can have a to z, 0 to 9 and hyphens, up to 30."
+_DEVICE = re.compile(r"[a-z0-9][a-z0-9-]{0,29}\Z")   # like "laptop" or "pc-2"
+USAGE = __doc__.strip() + "\n\nPrograms: app, watcher, plugin. A device's name has a to z, 0 to 9 and hyphens, at most 30, and starts\nwith a letter or number."
 
 
 def _hash(key: str) -> bytes:
@@ -65,7 +65,7 @@ async def run(conn, args: list[str]) -> str:
             return "\n".join(f"{r['part']} on {r['device']}: made {r['created_at']:%Y-%m-%d}" for r in rows) or "No keys."
         case ["new" | "revoke" as command, part, *rest] if len(rest) < 2:
             device = rest[0].lower() if rest else "main"
-            if part not in PARTS or not _DEVICE.match(device):
+            if part not in PARTS or (command == "new" and not _DEVICE.match(device)):
                 return USAGE
             if command == "new":
                 old = " The old one just stopped working." if await revoke(conn, part, device) else ""

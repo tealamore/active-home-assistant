@@ -16,7 +16,7 @@ from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .notify import Notifier, SendError
-from .web import server
+from .web import server, watch
 
 log = logging.getLogger(__name__)
 
@@ -177,7 +177,7 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
     service.handlers[shadow.EVENT] = service.bandit.reward_handler()
     app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
                         workflows=engine, asana=asana, bandit=service.bandit)
-    api = server.build_api(pool, reporter, hosts=config.api_hosts)
+    api = server.build_api(pool, reporter, watch.routes(), hosts=config.api_hosts)
     return Assembly(app, service, engine, asana, reporter, notifier, api)
 
 
