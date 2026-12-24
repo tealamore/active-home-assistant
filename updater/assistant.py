@@ -2,7 +2,7 @@
 
 Each version is an image and a folder with that version's docker-compose.yml. Your .env and Docker
 project stay where they are, so the database and its password are the same for all of them. The
-database's own container is never touched.
+database's own container is never replaced, only started if it was stopped.
 """
 from __future__ import annotations
 
@@ -52,7 +52,10 @@ class Assistant:
 
     def compose(self, version: int, *args: str, **more) -> subprocess.CompletedProcess:
         """docker compose for that version. 0 is the one you built by hand, in your own folder."""
-        settings = Path(self.home.state()["settings"])
+        settings = self.home.state()["settings"]
+        if settings is None:
+            raise NotNow("Run setup again: state.json is gone or broken")
+        settings = Path(settings)
         if not version:
             return self._run("compose", *args, cwd=settings, **more)
         folder, own = self.home.versions / str(version), settings / "docker-compose.override.yml"
@@ -165,13 +168,16 @@ class Assistant:
 
     def start(self, version: int) -> bool:
         """Put this version's containers in place of the running ones. True once it answers."""
-        try:
-            if self.compose(version, "up", "-d", "--no-build", "--no-deps", *OURS).returncode:
+        for i in range(ANSWERS_WITHIN // 2):
+            try:
+                # Again every 10 seconds: after Docker was cut off, `up` can say that all is well and start nothing.
+                if i % 5 == 0:
+                    self.compose(version, "start", "db")   # that can leave it stopped. This changes nothing if it runs.
+                    if self.compose(version, "up", "-d", "--no-build", "--no-deps", *OURS).returncode:
+                        return False
+            except Refused as e:   # it took too long
+                log.warning("%s", e)
                 return False
-        except Refused as e:   # it took too long
-            log.warning("%s", e)
-            return False
-        for _ in range(ANSWERS_WITHIN // 2):
             if self.version() == version:
                 return True
             self._sleep(2)
