@@ -44,8 +44,8 @@ docker compose exec assistant python -m assistant.keys new updater pc
 The device can be any short name. The key is shown once and only a hash of it is
 stored. Making a new one for the same program and device, or `revoke watcher
 laptop`, stops the old one at once and leaves the others alone. `list` shows
-which exist. The app has no calls of its own yet.
-[docs/web-server.md](docs/web-server.md) says what the server protects against.
+which exist. [docs/web-server.md](docs/web-server.md) says what the server
+protects against.
 
 **Obsidian:** in the Asana Today plugin's settings, set **API base URL** to
 `http://127.0.0.1:8420/asana` and put the plugin's key where the Asana token
@@ -54,6 +54,12 @@ and goes to Asana after 30 seconds (`undo_seconds` in the settings table). The
 plugin has no undo itself: reopen the task in Asana.
 Bumps and description edits go straight on to Asana. The list doesn't load
 while the assistant is off. To go back, restore the two old settings.
+
+**Your phone:** to be woken for a nudge, it needs a free Firebase project. In
+the Firebase console, open **Project settings**, then **Service accounts**, and
+generate a new private key. Copy `project_id`, `client_email` and `private_key`
+from the file it gives you into `.env`, run `docker compose up -d`, and delete the
+file. Without this, the app only shows questions while it's open.
 
 A program on another device, like your phone or laptop, can't use `127.0.0.1`. It
 reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in

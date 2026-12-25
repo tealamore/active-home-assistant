@@ -17,7 +17,7 @@ from assistant.errors import ErrorReporter
 from assistant.web import gateway, server
 from tests.conftest import TEST_DB
 from tests.fakes import FakeNotifier, FakePool
-from tests.stubs import StubAsana, StubTelegram
+from tests.stubs import StubAsana, StubFirebase, StubTelegram
 from tests.test_integration import ENV
 
 
@@ -494,12 +494,13 @@ async def test_run_starts_everything_and_stops_cleanly(conn, monkeypatch):
     """main.run() itself, with only Telegram's and Asana's HTTP replaced."""
     await conn.commit()
     port = free_port()
-    telegram, assemble = StubTelegram(), main.assemble
+    telegram, assemble, google = StubTelegram(), main.assemble, StubFirebase()
     monkeypatch.setattr(main.Config, "from_env", lambda: Config(
         telegram_token=ENV["TELEGRAM_TOKEN"], telegram_chat_id=42, asana_pat="pat", asana_workspace_gid="1",
-        database_url=TEST_DB, tz=ZoneInfo("America/Chicago"), api_port=port))
+        database_url=TEST_DB, tz=ZoneInfo("America/Chicago"), api_port=port, firebase_project="fake-project",
+        firebase_email="bot@fake-project.example", firebase_key=google.env["FIREBASE_PRIVATE_KEY"]))
     monkeypatch.setattr(main, "assemble", lambda config, pool: assemble(
-        config, pool, telegram.request(), StubAsana().transport()))
+        config, pool, telegram.request(), StubAsana().transport(), firebase_transport=google.transport()))
     running = asyncio.create_task(main.run())
     try:
         assert (await get_health(port)).json() == {"ok": True, "version": 0}

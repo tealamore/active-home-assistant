@@ -626,3 +626,11 @@ async def test_a_later_laundry_step_is_put_plainly(world):
         await c.execute("UPDATE tasks SET name = 'Switch laundry (5)', minutes = 5 WHERE external_id = '1'")
         (unit,) = [u for u in await pick.due_today(c, world.clock.now, world.parts.service.tz) if u.self_running]
         assert views.phrase(unit) == "Switch laundry?"
+
+
+async def test_a_question_about_a_task_that_left_asana(world):
+    question = await nudge(world)
+    async with world.pool.connection() as c:
+        await c.execute("DELETE FROM tasks WHERE external_id = %s", (question["tasks"][0]["gid"],))
+        q = await world.parts.service.questions.get(c, UUID(question["id"]), world.clock.now)
+    assert q["tasks"] == [] and q["text"] == question["text"]
