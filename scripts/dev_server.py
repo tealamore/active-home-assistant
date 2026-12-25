@@ -43,7 +43,7 @@ class Dev:
                          firebase_key=self.google.env["FIREBASE_PRIVATE_KEY"])
         self.parts = main.assemble(config, pool, self.telegram.request(), self.asana.transport(),
                                    firebase_transport=self.google.transport())
-        self.parts.api.state.now = self.now
+        self.parts.api.state.now = self.parts.service.messenger.now = self.now
         self.parts.api.router.routes += [server.route("GET", "/_dev", None, self.show),
                                          server.route("PUT", "/_dev/asana", None, self.set_asana),
                                          server.route("PUT", "/_dev/nudge", None, self.nudge),

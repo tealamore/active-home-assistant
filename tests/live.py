@@ -26,7 +26,7 @@ async def live_world(conn, monkeypatch, add_tasks, start=START, env=ENV, firebas
     add_tasks(w.asana)
     await w.sync()
     w.port = free_port()
-    w.parts.api.state.now = lambda: w.clock.now
+    w.parts.api.state.now = w.parts.service.messenger.now = lambda: w.clock.now
     serving = asyncio.create_task(server.serve(w.parts.api, "127.0.0.1", w.port))
     await get_health(w.port)
     w.http = {}

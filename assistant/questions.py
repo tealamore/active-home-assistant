@@ -24,6 +24,7 @@ from .chore import NUDGES, Chore
 from .timeutil import is_quiet, quiet_end
 from .workflows import WORKFLOWS
 
+MESSAGES = ["timer", "notice"]   # each of these stands by itself: a new one never replaces another
 ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:], "deadline"]   # these go away once their task is done
 LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
 LABELS = {
@@ -34,6 +35,7 @@ LABELS = {
     "tiny_task": {"doing": "Doing it", "no": "No thanks"},
     "morning": {"move": "Move to tomorrow", "bump": "Move them to today", "undo": "Undo", "keep": "Keep the plan"},
     "deadline": {"completed": "Completed", "snooze": "Snooze 1 hour", "dismiss": "Dismiss"},
+    "timer": {"ok": "OK"}, "brief": {"ok": "OK"}, "notice": {"ok": "OK"},
     "in_progress": {"completed": "Completed", "stop": "Stop for now", "running": "It's running", "done": "Done"},
 }
 
@@ -114,7 +116,7 @@ class Questions:
                "expires_at": show_at + lasts if lasts else None, **more,
                "gid": chore.gid, "name": chore.name, "subtask": chore.subtask, "block_minutes": chore.block_minutes,
                "then_gid": after.gid, "then_name": after.name, "then_subtask": after.subtask, "then_block": after.block_minutes}
-        if show_at <= now:
+        if show_at <= now and kind not in MESSAGES:
             await conn.execute(
                 "UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id IS NULL AND show_at <= %(now)s"
                 " AND kind = ANY(%(kinds)s) AND workflow_id IS NOT DISTINCT FROM %(workflow)s"
@@ -201,6 +203,8 @@ class Questions:
             day = q["created_at"].astimezone(self.tz).date()
             shown, changed = await self._asked_about(conn, q["id"], now), await morning.changes(conn, day)
             offered = morning.offered(offered, shown, changed, day)
+        elif q["kind"] == "brief":
+            shown = await self._asked_about(conn, q["id"], now)
         elif q["kind"] == "blocked_by":   # the ones that could have to come first
             shown = [t for t in await views.choices(conn, now, self.tz)
                      if (t["gid"], t["pick"]["subtask"]) != (chore.gid, chore.subtask)]
@@ -422,6 +426,11 @@ class Questions:
     async def _on_workflow(self, conn, q, a, at, now, named) -> UUID | None:
         """The step's own timers count from when you tapped."""
         return await self.workflows.answer(conn, q, a.option, at, now)
+
+    async def _on_message(self, conn, q, a, at, now, named) -> None:
+        """OK: you've seen it."""
+
+    _on_timer = _on_brief = _on_notice = _on_message
 
     async def _on_deadline(self, conn, q, a, at, now, named) -> None:
         if a.option == "completed":
