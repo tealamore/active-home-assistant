@@ -101,6 +101,15 @@ async def test_undo_what_an_answer_completed(world):
     assert world.asana.writes == []
 
 
+async def test_a_subtask_that_is_not_there_any_more(world):
+    """Renamed in Asana while the phone was offline: it isn't done, and the app has to know."""
+    for name in ("read chapter 9 (30)", "studying (30x2)"):
+        r = await complete(world, task_gid="3", subtask=name)
+        assert (r.status_code, r.json()) == (200, {"status": "not_found", "undo_until": None})
+    await world.tick(minutes=1)
+    assert world.asana.writes == []
+
+
 async def test_a_pomodoro_and_a_block(world):
     world.asana.add("9", "Write (t 100)", due_on=DAY)
     await world.sync()

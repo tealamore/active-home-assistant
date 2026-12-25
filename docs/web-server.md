@@ -111,7 +111,7 @@ device needs a GitHub key.
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 
 | `GET /v1/tasks` | `{"day", "tasks"}`: what's due today, once for each part you can pick, chores that run by themselves first |
-| `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed` |
+| `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed`. `not_found` means that the subtask was renamed or taken off the list, so nothing was completed. |
 | `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
 | `PUT /v1/device` | Where to wake the phone: `push_token`, `app_version` and `kinds`, the question kinds this version can show. The last phone to call it gets the pushes. |
 | `GET /v1/questions?status=open` | `{"questions"}`: the open ones, newest first. With `status=recent`, the last 50. |
@@ -125,8 +125,8 @@ device needs a GitHub key.
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
-  a reply comes. An answer to an old question gets `ignored`, and only
-  `completed` still counts then.
+  a reply comes. An answer to an old question gets `ignored`. `completed` still counts
+  then, and so does a step of the laundry until it moves on.
 - `answered_at` is when you tapped. Snoozes and waits count from it, so answers
   sent late still come out right. A time in the future counts as now.
 - A chore that comes back (after a snooze, eating or a shower) is a new `nudge`

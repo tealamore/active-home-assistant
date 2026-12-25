@@ -426,6 +426,15 @@ async def test_undoing_a_bump(world):
     assert await rows(world, "SELECT first_due_on FROM tasks WHERE external_id IN ('2', '3')") == [(None,), (None,)]
 
 
+async def test_undoing_a_bump_after_you_planned_it_again(world):
+    await midnight(world)
+    await world.http["plugin"].put("/asana/tasks/3", json={"data": {"due_on": "2026-12-25"}})
+    n = len(world.asana.writes)
+    assert await undo(world, "Taxes") == "Taxes has another date by now, so it stays there."
+    assert due(world)["3"] == "2026-12-25" and len(world.asana.writes) == n
+    assert await undo(world, "Taxes") is None
+
+
 async def test_undoing_a_finish_is_for_good(world):
     await pomodoros(world, "part a (30x2)", "part a (30)", "part b (30x2)")
     await midnight(world)

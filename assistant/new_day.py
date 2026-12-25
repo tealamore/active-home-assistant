@@ -26,6 +26,7 @@ from psycopg.rows import dict_row
 
 from . import crossed, settings, tasks
 from .asana.client import AsanaError
+from .asana.parse import display_name
 
 log = logging.getLogger(__name__)
 STARTS = time(0, 1)
@@ -209,11 +210,16 @@ class NewDay:
                 if await cur.fetchone() is not None:
                     told = f"Asana has already made the next {change['name']}. That copy is yours to delete."
             else:
-                if change["from_at"] is None:
+                cur = await conn.execute("SELECT due_on FROM tasks WHERE source = 'asana' AND external_id = %s", (gid,))
+                task = await cur.fetchone()
+                if task is not None and task["due_on"] != change["to_on"]:   # you've planned it again since
+                    told = f"{display_name(change['name'])} has another date by now, so it stays there."
+                elif change["from_at"] is None:
                     await self.asana.set_due_on(gid, change["from_on"].isoformat())
                 else:
                     await self.asana.set_due_at(gid, change["from_at"].astimezone(timezone.utc).isoformat())
-                await tasks.moved(conn, gid, change["from_on"], change["from_at"], now.astimezone(self.tz).date())
+                if told is None:
+                    await tasks.moved(conn, gid, change["from_on"], change["from_at"], now.astimezone(self.tz).date())
             await conn.execute("UPDATE day_changes SET state = 'undone' WHERE id = %s", (id,))
             return told
 

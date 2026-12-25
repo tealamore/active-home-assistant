@@ -27,6 +27,20 @@ async def test_one_open_workflow_per_kind(conn):
     await conn.execute("INSERT INTO workflows (kind, state) VALUES ('laundry', 'washing')")
 
 
+async def test_more_laundry_words_when_you_marked_one_already(conn):
+    """"It's running" on "Washing" had put it on the list, as something on a machine of its own."""
+    words = ["do the wash", "do wash", "washing", "do the washing", "wash whites", "wash darks", "wash colors", "wash linens"]
+    await conn.execute("DELETE FROM self_running WHERE name = ANY(%s)", (words,))
+    await conn.execute("DELETE FROM schema_migrations WHERE name = '023_more_laundry_words.sql'")
+    await conn.execute("INSERT INTO self_running SELECT name, true, name FROM unnest(%s::text[]) name", (["clean oven", *words],))
+    await conn.commit()
+    assert await db.migrate(conn) == ["023_more_laundry_words.sql"]
+    cur = await conn.execute("SELECT name, whole, machine FROM self_running WHERE name = ANY(%s)", (["clean oven", *words],))
+    found = {r["name"]: (r["whole"], r["machine"]) for r in await cur.fetchall()}
+    assert found.pop("clean oven") == (True, "clean oven")
+    assert found == {**{name: (True, "laundry") for name in words[:4]}, **{name: (False, "laundry") for name in words[4:]}}
+
+
 async def test_task_unique_per_source(conn):
     q = "INSERT INTO tasks (source, external_id, name) VALUES (%s, %s, 'x')"
     await conn.execute(q, ("asana", "1"))
