@@ -20,20 +20,18 @@ from .timeutil import is_quiet, quiet_end
 log = logging.getLogger(__name__)
 
 class Retry(Exception):
-    """Raised by a handler when the failure is temporary (Telegram or Asana down)."""
+    """Raised by a handler when the failure is temporary, like Asana being down."""
 
 
 # Minutes to wait after each failed attempt; when the list runs out the event is failed.
 DEFAULT_BACKOFF = [1, 2, 5, 10]  # 5 attempts over ~18 minutes
 BACKOFF: dict[str, list[int]] = {
     # Asana writes back off exponentially for about a day before giving up.
-    "asana_complete": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
     "completion": [1, 2, 4, 8, 16, 32, 60, 120, 240, 480, 720],
-    "message": [1, 2, 5, 10, 30, 60],
 }
-# These are never given up on: something you completed, and news that you have to hear. Once the list
-# runs out they go on every hour, and `on_failed` hears of it once.
-KEEP_TRYING = ("completion", "message")
+# This is never given up on: something you completed. Once the list runs out it goes on every hour, and
+# `on_failed` hears of it once.
+KEEP_TRYING = ("completion",)
 HOURLY = timedelta(hours=1)
 # 5 minutes or more past due means the server was down: the loop ticks every 30s.
 LATE_AFTER = timedelta(minutes=5)

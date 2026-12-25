@@ -1,11 +1,9 @@
 """Small stand-ins for sending messages and the connection pool."""
 from contextlib import asynccontextmanager
 from dataclasses import fields
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from assistant import main
-from assistant.notify import SendError
 
 
 class FakePool:
@@ -17,19 +15,12 @@ class FakePool:
         yield self.conn
 
 
-class FakeNotifier:
+class FakeMessenger:
     def __init__(self):
         self.sent = []
-        self.down = False
 
-    async def send(self, text, buttons=None):
-        if self.down:
-            raise SendError("down")
-        self.sent.append((text, buttons))
-        return len(self.sent)
-
-    def last_buttons(self):
-        return {label: data for row in self.sent[-1][1] for label, data in row}
+    async def send(self, text):
+        self.sent.append(text)
 
 
 class Idle:
@@ -48,39 +39,8 @@ def make_service(conn, **parts) -> main.Service:
                            "weather": None, **parts})
 
 
-class FakeMessage:
-    def __init__(self, text=""):
-        self.text = text
-        self.replies = []
-
-    async def reply_text(self, text, reply_markup=None):
-        self.replies.append((text, reply_markup))
-
-
-class FakeQuery:
-    def __init__(self, data):
-        self.data = data
-        self.answered = False
-        self.edits = []
-
-    async def answer(self):
-        self.answered = True
-
-    async def edit_message_text(self, text, reply_markup=None):
-        self.edits.append((text, reply_markup))
-
-
-def make_update(text="", data=None, chat_id=42):
-    return SimpleNamespace(
-        effective_chat=SimpleNamespace(id=chat_id),
-        effective_message=FakeMessage(text),
-        callback_query=FakeQuery(data) if data is not None else None,
-    )
-
-
-def make_context(bot_data, args=None):
-    return SimpleNamespace(bot_data={"keyboard": None, "chat_id": 42, **bot_data}, chat_data={}, args=args or [])
-
-
-def replies(update):
-    return [t for t, _ in update.effective_message.replies]
+async def asked(conn, kind=None, status="open") -> list[str]:
+    """The texts of the questions in the app, oldest first."""
+    cur = await conn.execute("SELECT text FROM questions WHERE (%s::text IS NULL OR kind = %s) AND status = %s"
+                             " ORDER BY created_at, text", (kind, kind, status))
+    return [q["text"] for q in await cur.fetchall()]

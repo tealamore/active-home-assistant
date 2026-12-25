@@ -2,40 +2,56 @@
 
 A self-hosted, proactive personal assistant that talks to you in its own Android
 app. It reads tasks from Asana, runs durable timers and household workflows, and
-nudges you when something is worth doing. Until the app is connected, and for
-anything your version of it can't show, it uses Telegram. The spec lives in the
-project's "Proactive assistant MVP spec" doc.
+nudges you when something is worth doing. The app is the only way it can reach you,
+so [connect it](#connect-the-app-the-watcher-and-obsidian) right after the first start.
 
 ## Run it
 
-```sh
-cp .env.example .env   # fill in tokens, chat id and a database password
-docker compose up -d --build
-docker compose logs -f assistant
-```
+On Windows, in PowerShell:
 
-**Your time zone:** set `TZ` in `.env`, for example `America/New_York`. Quiet hours,
-the start of the day and every time you see go by it.
+1. **Install** [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
+   and [Git](https://git-scm.com/downloads/win), and start Docker Desktop. In its
+   **Settings > General**, turn on **Start Docker Desktop when you sign in to your
+   computer**, so that the assistant is back after a restart.
+2. **Get the code:**
+
+   ```powershell
+   git clone https://github.com/tealamore/active-home-assistant.git
+   cd active-home-assistant
+   cp .env.example .env
+   notepad .env
+   ```
+
+3. **Fill in `.env`** and save it:
+   - `ASANA_PAT`: a token from [Asana's developer page](https://app.asana.com/0/my-apps).
+   - `POSTGRES_PASSWORD`: what `[guid]::NewGuid().ToString("N")` prints. Use only letters and
+     digits. Don't change it later, because the database keeps the one from its first start.
+   - `TZ`: your time zone. Quiet hours, the start of the day and every time you see go by it.
+4. **Start it:**
+
+   ```powershell
+   docker compose up -d --build
+   docker compose logs -f assistant
+   ```
+
+   The log says `started` when it runs, and what's wrong if it doesn't. **Ctrl + C** closes
+   the log, not the assistant. <http://127.0.0.1:8420/v1/health> then shows `"ok":true`.
+5. **Take `NEW_DATABASE=true` out of `.env`** and run `docker compose up -d`. It lets the
+   assistant start on an empty database. If it ever stops with "The database is empty" later,
+   your data is under another Docker project name, and the message says how to get back to it.
+
+On Linux or a Mac it's the same, with your own editor and `openssl rand -hex 24` for the password.
 
 **After you change `.env`**, run `docker compose up -d`. Once you have the
 [updater](docs/updater.md), run `python -m updater restart` instead: the other one
 would start the version in this folder, which can be an old one.
-
-**After a restart of the PC** the containers start by themselves, but only once Docker
-runs. In Docker Desktop, open **Settings > General** and turn on **Start Docker Desktop
-when you sign in to your computer**.
-
-On an empty database it only starts with `NEW_DATABASE=true` in `.env`, which the
-example has. Take that out after the first start: if the assistant ever stops with
-"The database is empty" later, your data is under another Docker project name, and
-the message says how to get back to it.
 
 The stack is three containers: `assistant` (Python 3.12), `db` (Postgres 16,
 named volume `pgdata`) and `web`, which only passes port 8420 through to the
 assistant, on this PC only (`127.0.0.1`). The database port is not published.
 
 **If port 8420 is taken** by another program, `docker compose up` says "address
-already in use" and only `web` stays off: the assistant still runs Telegram and
+already in use" and only `web` stays off: the assistant still runs
 your timers, but the app, the watcher and Obsidian can't reach it. Docker
 doesn't try again by itself. Close the other program, or set another `API_PORT`
 in `.env` (and in each program that calls it).
@@ -70,14 +86,17 @@ while the assistant is off. To go back, restore the two old settings.
 **Your phone:** to be woken for a nudge, it needs a free Firebase project. In
 the Firebase console, open **Project settings**, then **Service accounts**, and
 generate a new private key. Copy `project_id`, `client_email` and `private_key`
-from the file it gives you into `.env`, and delete the file. Without this, your
-reminders and suggestions stay in Telegram. The app can still show your tasks, complete
-them and suggest something when you're free. If one of the three is wrong, you hear so
-in Telegram, and reminders keep coming there.
+from the file it gives you into `.env`, each without the comma after it, and delete the
+file. The app needs a file from the same project, and [its own
+guide](https://github.com/tealamore/nudge-android#pushes) says how. Without this, nothing
+nudges you, and you only see your reminders when you open the app. If one of the three
+is wrong, it's the same, and the app says so when you open it. `docker compose logs
+assistant` says so too.
 
 A program on another device, like your phone or laptop, can't use `127.0.0.1`. It
-reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in
-`.env`.
+reaches this PC through Tailscale: run `tailscale serve --bg 8420` here, and add this PC's
+Tailscale name to `API_HOSTS` in `.env`. [The app's
+guide](https://github.com/tealamore/nudge-android#connect-it-to-your-assistant) has every step.
 
 ## Updates by themselves
 
@@ -110,53 +129,45 @@ complete it, then reopen it, and look at the next copy each time.
 
 ## Use it
 
-In Telegram, everything is on the button keyboard (**Today · Laundry · I'm free · Rest ·
-Timers · Status**) and in the command menu next to the text box.
+Everything is in the app: today's tasks, laundry, timers, **I'm free**, rest, quiet
+hours and the status. [docs/web-server.md](docs/web-server.md#the-apps-calls) lists what
+it can ask for.
 
-| Command | Does |
-|---|---|
-| `/today` | Overdue and due-today tasks, laid out like the Asana Today plugin. Tap one to complete it in Asana (asks first). |
-| `/laundry` | Starts the laundry workflow, or shows where it's at |
-| `/free` | Suggests one task now (weighted toward short ones) |
-| `/timer 20m water the plants`, `/timers` | Persistent timers |
-| `/rest 2h`, `/rest tonight`, `/back` | Only urgent deadlines get through while resting |
-| `/quiet 23:00-08:00` | Quiet hours: no nudges, but your own timers still go off |
-| `/status` | Rest, quiet hours, nudges today, what you last crossed off, what's next, last Asana sync, weather, nudge engine |
-| `/nudges rules`, `/nudges shadow`, `/nudges learned` | How suggestions are picked: fixed rules, rules while the models learn (default), or the learned models ([docs/bandit.md](docs/bandit.md)) |
-| `/sync` | Sync Asana now (it also syncs every 10 minutes) |
+These come by themselves. They wait in the app until you've answered them, except that a
+deadline's reminder goes away after a day and the brief after 16 hours:
 
-Once your phone is connected, "Got a few minutes?" no longer comes in Telegram.
-The app nudges you instead, when nothing's been crossed off for 90 minutes: one
+- **The morning brief**, when quiet hours end.
+- **Deadlines:** a day, 3 hours and an hour before a set time. For a task with only a
+  date: at 7 PM the evening before, and at 9 AM and 6 PM on the day.
+- **Laundry and timers**, when they're done.
+- **Problems**, like Asana not answering for half an hour.
+
+When nothing's been crossed off for 90 minutes, the app nudges you: one
 task, at most 6 times a day, never in quiet hours, a rest or a chore you're
 doing, or for a while after you say you're hungry, tired or out. Every number is
 in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
 `settings` table with the same key changes it. For example, `nudges_a_day` set
-to 0 turns these nudges off.
+to 0 turns these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
+which nudges work.
 
 When the PC watcher sees a game, or you've watched a video for 15 minutes, the app
 asks how long instead. When that time is up it rings, and asks you to pause for one
 chore and come back. A video in the background while you work doesn't count
 ([docs/web-server.md](docs/web-server.md#the-watchers-calls)).
 
-Nudge buttons: **Done** only records it here and never changes Asana.
-**Snooze 1h** brings it back in an hour, **Dismiss** stops it for that due date.
-
-The bot reads Asana task names and descriptions the same way as the Obsidian
+The assistant reads Asana task names and descriptions the same way as the Obsidian
 plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
 `Pick one:`, the Static Day project), plus two markers for getting ahead:
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
 if a same-named task was done in the last 3 days).
 
-It writes to Asana only when you ask: completing a task in the app or in `/today`,
-and passing on what you do in Obsidian (above). If Asana is down, a
+It writes to Asana only when you ask: completing a task in the app, and passing on what you do in Obsidian (above). If Asana is down, a
 completion is kept and tried until it gets there. The start of each day writes there
 too, once you turn it on, and so does moving tasks to tomorrow when you ask for it.
 
-`/today` syncs with Asana before it answers, since Asana is the source of
-truth. If Asana can't be reached it shows the last sync and says so. Setting
-`ASANA_ENABLED=false` turns the whole Asana integration off: no client is
-created, nothing calls Asana, and `/today` shows local tasks without Complete
-buttons.
+It copies Asana every 10 minutes, right before a nudge, and when you ask for it in the
+app. Setting `ASANA_ENABLED=false` turns the whole Asana integration off: no client is
+created and nothing calls Asana.
 
 A task with open subtasks is never suggested itself, only its subtasks that
 have an estimate, as in the plugin. `study (30x2)` is a 30-minute subtask to
@@ -173,11 +184,11 @@ two hours (`running_minutes`). The words are in the `self_running` table.
 The steps after that are only suggested when it's time for them: "Switch laundry"
 once the washer is done, "Fold laundry" once it's dry, and "Unload dishwasher" once
 it isn't running. A load the assistant doesn't know about has no steps, so start it
-with **It's running** or `/laundry`. The words are in the `machine_steps` table.
+with **It's running** or the laundry button. The words are in the `machine_steps` table.
 
 A task with no `Category:` gets the category last seen on a task with the same
-name (ignoring case and the estimate) and is marked "(category guessed)" in
-`/today`. The guess is only used for grouping here and is never written to Asana.
+name (ignoring case and the estimate). The guess is only used for learning here and
+is never written to Asana.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
@@ -186,10 +197,10 @@ in Asana or Obsidian is noticed by comparing each sync with the one before it.
 Nudges wait for a while after each one, and the start of the day counts the
 minutes from it.
 
-With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), the bot
+With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), it
 fetches an hourly rain forecast from Open-Meteo once an hour, for the learned
 suggestions in [docs/bandit.md](docs/bandit.md). The coordinates go only to
-Open-Meteo. `/status` shows when the forecast was last updated. A forecast more
+Open-Meteo. The status has when the forecast was last updated. A forecast more
 than 3 hours old counts as unknown, never as dry. Leave both empty to turn
 weather off.
 
@@ -239,9 +250,8 @@ TEST_DATABASE_URL=postgresql://postgres:test@localhost:5432/test pytest
 ```
 
 `tests/test_integration.py` runs the app end to end, wired exactly as in
-production (`main.assemble`), against Postgres. Only Telegram's and Asana's HTTP
-are replaced, by the stubs in `tests/stubs.py`. Those tests follow the spec's
-acceptance demo and also try to break it.
+production (`main.assemble`), against Postgres. Only the HTTP of
+Asana, Google and Open-Meteo is replaced, by the stubs in `tests/stubs.py`.
 
 Tests that need Postgres are skipped when `TEST_DATABASE_URL` is unset. CI
 runs everything against a Postgres 16 service container, with `scripts/test.sh`,
@@ -253,8 +263,7 @@ applied in order at startup.
 ## Security notes
 
 - `.env` holds every secret and is git- and docker-ignored. Config objects
-  never print secrets in `repr()`, and httpx request logging is turned down
-  because Telegram URLs contain the bot token.
+  never print secrets in `repr()`, and httpx request logging is turned down.
 - The web server is published on `127.0.0.1` only. Every call except
   `/v1/health` needs a key, and a key only opens its own program's calls.
 - The app's containers run as a non-root user with a read-only filesystem, no

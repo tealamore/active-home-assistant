@@ -9,9 +9,8 @@ import httpx
 import pytest
 
 from assistant import main, weather
-from assistant.commands import status
 from assistant.config import Config
-from tests.fakes import FakeNotifier, make_service
+from tests.fakes import FakeMessenger, make_service
 
 CHI = ZoneInfo("America/Chicago")
 NOW = datetime(2026, 12, 12, 18, 20, tzinfo=timezone.utc)
@@ -184,8 +183,8 @@ async def test_outlook_handles_other_time_zones(conn):
 # ---------- the service loop ----------
 
 async def test_weather_once_stores_and_survives_outages(conn, caplog):
-    n = FakeNotifier()
-    service = make_service(conn, notifier=n, messenger=n)
+    messenger = FakeMessenger()
+    service = make_service(conn, messenger=messenger)
     assert await service.weather_once(NOW) is False  # no location: nothing to do
 
     service.weather = client(Stub())
@@ -196,7 +195,7 @@ async def test_weather_once_stores_and_survives_outages(conn, caplog):
     with caplog.at_level(logging.WARNING):
         assert await service.weather_once(NOW + timedelta(hours=4)) is False
     assert "503" in caplog.text and "41.8" not in caplog.text
-    assert n.sent == []  # an outage doesn't bother the user
+    assert messenger.sent == []  # an outage doesn't bother the user
     assert not (await weather.outlook(conn, NOW + timedelta(hours=4))).fresh
 
 
@@ -210,7 +209,7 @@ async def test_weather_once_lets_bugs_reach_the_reporter(conn):
 
 
 async def test_weather_loop_only_with_a_location(conn):
-    env = {"TELEGRAM_TOKEN": "t", "TELEGRAM_CHAT_ID": "1", "ASANA_ENABLED": "false", "DATABASE_URL": "x"}
+    env = {"ASANA_ENABLED": "false", "DATABASE_URL": "x"}
     assert main.make_weather(Config.from_env(env)) is None
     w = main.make_weather(Config.from_env({**env, "LATITUDE": "41.88", "LONGITUDE": "-87.63"}))
     assert isinstance(w, weather.WeatherClient)
@@ -223,17 +222,3 @@ async def test_weather_loop_only_with_a_location(conn):
         assert len(loops) == expected
         for coro in loops:
             coro.close()
-
-
-# ---------- /status ----------
-
-async def test_status_weather_line(conn):
-    async def line(now, on=True):
-        return (await status.status(conn, now, CHI, None, 0, [], weather_on=on)).splitlines()[-2]
-
-    assert await line(NOW, on=False) == "Weather: off (no location set)"
-    assert await line(NOW) == "Weather: no forecast yet"
-    await weather.store(conn, weather.parse(forecast()), NOW)
-    assert await line(NOW + timedelta(seconds=30)) == "Weather: updated just now"
-    assert await line(NOW + timedelta(minutes=42)) == "Weather: updated 42m ago"
-    assert await line(NOW + timedelta(hours=4)) == "Weather: updated 4h ago (stale, ignored)"

@@ -15,7 +15,7 @@ from assistant.asana import parse
 from assistant.asana.client import AsanaClient, AsanaError
 from assistant.asana.sync import sync
 from assistant.completion import ALREADY, NotCompleted
-from tests.fakes import FakeNotifier
+from tests.fakes import asked
 from tests.stubs import StubAsana
 
 CHI = ZoneInfo("America/Chicago")
@@ -61,16 +61,17 @@ class Setup:
     """A synced database, a fake Asana, and a scheduler that sends."""
 
     def __init__(self, conn):
-        self.conn, self.asana, self.notifier = conn, StubAsana(), FakeNotifier()
+        self.conn, self.asana = conn, StubAsana()
         self.client = AsanaClient("tok", workspace_gid="1", transport=self.asana.transport())
 
     async def sync(self, now=NOW):
         await sync(self.conn, self.client, now)
 
     async def tick(self, now):
-        handlers = {completion.SEND: completion.send_handler(self.client),
-                    completion.MESSAGE: completion.message_handler(self.notifier)}
-        await scheduler.tick(self.conn, handlers, now, CHI, completion.failed_hook(self.notifier))
+        await scheduler.tick(self.conn, {completion.SEND: completion.send_handler(self.client)}, now, CHI, completion.on_failed)
+
+    async def told(self) -> list[str]:
+        return await asked(self.conn, "notice")
 
     async def save(self, gid="1", id=None, now=NOW, at=None, **kw):
         return await completion.save(self.conn, id=id or uuid4(), via="app", gid=gid, completed_at=at or now,
@@ -111,7 +112,7 @@ async def test_a_task_counts_at_once_and_reaches_asana_after_30_seconds(s):
     await s.tick(NOW + timedelta(seconds=29))
     assert s.asana.writes == []
     await s.tick(NOW + UNDO)
-    assert s.asana.writes == [("2", {"completed": True})] and s.notifier.sent == []
+    assert s.asana.writes == [("2", {"completed": True})] and await s.told() == []
     # Asana's time is when it heard; ours stays when you tapped.
     s.asana.tasks["2"]["completed_at"] = (NOW + UNDO).isoformat()
     await s.sync(NOW + timedelta(hours=1))
@@ -221,7 +222,7 @@ async def test_syncs_never_bring_it_back_while_asana_is_down(s):
     assert {gid for gid, _ in s.asana.writes} == {"1", "2"} and await s.states() == ["sent", "sent"]
     await s.sync(NOW + timedelta(hours=2, minutes=1))
     await s.sync(NOW + timedelta(hours=3))
-    assert len(await s.record()) == 2 and s.notifier.sent == []
+    assert len(await s.record()) == 2 and await s.told() == []
 
 
 async def test_a_sync_that_read_asana_just_before_we_wrote_does_not_undo_it(s):
@@ -239,29 +240,22 @@ async def test_a_sync_that_read_asana_just_before_we_wrote_does_not_undo_it(s):
 
 
 async def test_a_long_outage_loses_nothing(s):
-    """No internet for days: neither Asana nor Telegram. It stays done here, reaches Asana in the
-    end, and you hear about it once you can."""
+    """Asana is down for days. It stays done here, reaches Asana in the end, and you hear about it once."""
     await s.save("2")
-    s.asana.status, s.notifier.down = 503, True
+    s.asana.status = 503
     now = NOW + UNDO
     while now < NOW + timedelta(days=4):
         await s.tick(now)
         now += timedelta(minutes=10)
     assert (await s.task("2"))["completed_at"] is not None and await s.states() == ["waiting"]
-    assert s.notifier.sent == []
-    s.notifier.down = False
-    for _ in range(7):   # within the hour
-        now += timedelta(minutes=10)
-        await s.tick(now)
-    ((text, _),) = s.notifier.sent
-    assert text == ("I haven't been able to complete \"Dishes (15)\" in Asana for about a day. "
-                    "It's saved here, and I'll keep trying.")
+    said = ["I haven't been able to complete \"Dishes (15)\" in Asana for about a day. It's saved here, and I'll keep trying."]
+    assert await s.told() == said
     s.asana.status = 200
     for _ in range(7):
         now += timedelta(minutes=10)
         await s.tick(now)
     assert s.asana.writes == [("2", {"completed": True})] and await s.states() == ["sent"]
-    assert len(s.notifier.sent) == 1 and await scheduler.pending(s.conn) == []
+    assert await s.told() == said and await scheduler.pending(s.conn) == []
 
 
 @pytest.mark.parametrize("answer", ["<html>Log in to the hotel's Wi-Fi</html>", "[]", "{}", '{"data": null}', ""])
@@ -274,7 +268,7 @@ async def test_an_answer_that_is_not_asanas_is_tried_again(s, answer, subtask):
     assert await s.states() == ["waiting"]
     s.client._http = ours
     await s.tick(NOW + UNDO + timedelta(minutes=1))
-    assert await s.states() == ["sent"] and len(s.asana.writes) == 1 and s.notifier.sent == []
+    assert await s.states() == ["sent"] and len(s.asana.writes) == 1 and await s.told() == []
 
 
 async def test_a_mistake_of_ours_does_not_lose_it(s, monkeypatch):
@@ -292,13 +286,13 @@ async def test_a_mistake_of_ours_does_not_lose_it(s, monkeypatch):
 
 async def test_a_refusal_is_final(s):
     await s.save("2")
-    s.asana.status, s.notifier.down = 403, True
+    s.asana.status = 403
     await s.tick(NOW + UNDO)
-    assert await s.states() == ["failed"]   # that stands, even if you can't be told yet
-    s.asana.status, s.notifier.down = 200, False
-    for minutes in (0, 1):
-        await s.tick(NOW + UNDO + timedelta(minutes=minutes, seconds=1))
-    assert "refused to complete \"Dishes (15)\" (Asana returned 403)" in s.notifier.sent[0][0]
+    assert await s.states() == ["failed"]
+    s.asana.status = 200
+    await s.tick(NOW + UNDO + timedelta(minutes=1))
+    (text,) = await s.told()
+    assert "refused to complete \"Dishes (15)\" (Asana returned 403)" in text and s.asana.writes == []
     await s.sync(NOW + timedelta(minutes=10))
     assert (await s.task("2"))["completed_at"] is None and await s.record() == []   # back on your list
     assert await scheduler.pending(s.conn) == []
@@ -306,10 +300,9 @@ async def test_a_refusal_is_final(s):
 
 async def test_asana_turned_off_after_saving(s):
     await s.save("2")
-    handlers = {completion.SEND: completion.send_handler(None), completion.MESSAGE: completion.message_handler(s.notifier)}
     for _ in range(2):
-        await scheduler.tick(s.conn, handlers, NOW + UNDO, CHI)
-    assert "Asana is turned off" in s.notifier.sent[0][0] and await s.states() == ["failed"]
+        await scheduler.tick(s.conn, {completion.SEND: completion.send_handler(None)}, NOW + UNDO, CHI)
+    assert await s.told() == ["Asana is turned off, so \"Dishes (15)\" wasn't completed there."] and await s.states() == ["failed"]
 
 
 TWINS = "Subtasks:\n- [ ] set (10)\n- [ ] set (10)\n- [ ] set (10x2)"
@@ -474,28 +467,4 @@ async def test_a_sync_and_a_completion_at_once(s, other):
         assert not saving.done()
     assert (await saving).status == "completed"
     await s.sync(NOW + timedelta(seconds=5))
-    assert (await s.task("2"))["completed_at"] == NOW and len(await s.record()) == 1
-
-
-# ---------- alongside /today ----------
-
-async def test_completed_in_the_app_while_todays_retry_is_waiting(s):
-    s.asana.status = 503
-    await completion.complete(s.conn, s.client, await s.task("2"), NOW)
-    await s.save("2", now=NOW + timedelta(seconds=10))
-    s.asana.status = 200
-    handlers = {completion.KIND: completion.handler(s.client, s.notifier),
-                completion.SEND: completion.send_handler(s.client)}
-    await scheduler.tick(s.conn, handlers, NOW + timedelta(minutes=2), CHI)
-    assert (await s.task("2"))["completed_at"] == NOW + timedelta(seconds=10) and len(await s.record()) == 1
-
-
-async def test_a_completion_from_today_is_not_undone_by_a_stale_sync(s):
-    stale = [dict(t) for t in s.asana.tasks.values()]
-    await completion.complete(s.conn, s.client, await s.task("2"), NOW)
-
-    class Stale:
-        async def fetch_tasks(self, now):
-            return stale
-    await sync(s.conn, Stale(), NOW + timedelta(seconds=1))
     assert (await s.task("2"))["completed_at"] == NOW and len(await s.record()) == 1

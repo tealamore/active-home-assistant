@@ -2,7 +2,6 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from assistant import scheduler, settings
-from assistant.notify import SendError
 
 UTC = timezone.utc
 CHI = ZoneInfo("America/Chicago")
@@ -10,7 +9,7 @@ NOON = datetime(2026, 12, 12, 18, 0, tzinfo=UTC)  # 12:00 in Chicago
 
 
 class Recorder:
-    def __init__(self, fail_times=0, exc=SendError("NetworkError")):
+    def __init__(self, fail_times=0, exc=scheduler.Retry("NetworkError")):
         self.calls = []
         self.fail_times = fail_times
         self.exc = exc
@@ -69,11 +68,11 @@ async def test_send_failure_backs_off_then_fails(conn):
 
 async def test_asana_writes_use_longer_backoff(conn):
     rec = Recorder(fail_times=1, exc=scheduler.Retry("Asana returned 503"))
-    eid = await scheduler.schedule(conn, "asana_complete", NOON)
-    await scheduler.tick(conn, {"asana_complete": rec}, NOON, CHI)
+    eid = await scheduler.schedule(conn, "completion", NOON)
+    await scheduler.tick(conn, {"completion": rec}, NOON, CHI)
     assert (await status(conn, eid))["due_at"] == NOON + timedelta(minutes=1)
-    assert sum(scheduler.BACKOFF["asana_complete"]) >= 24 * 60  # keeps trying for about a day
-    await scheduler.tick(conn, {"asana_complete": rec}, NOON + timedelta(minutes=1), CHI)
+    assert sum(scheduler.BACKOFF["completion"]) >= 24 * 60  # keeps trying for about a day
+    await scheduler.tick(conn, {"completion": rec}, NOON + timedelta(minutes=1), CHI)
     assert (await status(conn, eid))["status"] == "done"
 
 

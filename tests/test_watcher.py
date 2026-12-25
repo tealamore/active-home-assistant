@@ -45,8 +45,8 @@ class Computer:
 
 
 @pytest.fixture
-async def world(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, lambda asana: None) as w:
+async def world(conn):
+    async with live_world(conn, lambda asana: None) as w:
         w.pc = Computer(w, w.http["watcher"])
         yield w
 

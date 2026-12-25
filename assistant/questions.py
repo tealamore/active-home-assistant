@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from . import completion, crossed, morning, pick, rules, settings, tasks, views, watcher, workflows
+from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
 from .sessions import Sessions
 from .timeutil import is_quiet, quiet_end
@@ -102,11 +102,7 @@ class Asker:
     """Puts a question in the app. The parts that only ask need no more than this."""
 
     def __init__(self, phone):
-        self.phone = phone   # knows which kinds it can show
-
-    async def shown_by_app(self, conn, kind: str) -> bool:
-        """Whether a question of this kind goes to the app. If not, a reminder goes to Telegram."""
-        return await self.phone.shows(conn, kind)
+        self.phone = phone
 
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
@@ -138,6 +134,11 @@ class Asker:
         for i, gid in enumerate(task_gids):
             await conn.execute("INSERT INTO question_tasks VALUES (%s, %s, %s)", (id, i, gid))
         return id
+
+    async def timer(self, conn, event: dict, late: bool, now: datetime) -> None:
+        """Scheduler handler: a timer went off."""
+        text = f"Timer: {event['payload'].get('label', 'Timer')}"
+        await self.ask(conn, "timer", None, (scheduler.LATE_PREFIX if late else "") + text, now)
 
     async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
         """The open question about this workflow, if any."""
@@ -184,7 +185,7 @@ class Questions(Asker):
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES ('free', %s, %s, %s, %s, %s)"
                 " RETURNING id", (found.subject_key, now, text, unit.task["id"], unit.task["url"]))
             suggestion = (await cur.fetchone())["id"]
-            await self.bandit.on_sent(found, now, kind)(conn, suggestion)
+            await self.bandit.log_choice(conn, found, suggestion, now, kind)
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
                                   asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"))
 
@@ -532,7 +533,7 @@ class Questions(Asker):
             machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until,
                                            WORKFLOWS)
             if machine in WORKFLOWS:
-                await self.workflows.start(conn, machine, now)   # its own reminders take it from here
+                await self.workflows.begin(conn, machine, now)   # its own reminders take it from here
             else:
                 await crossed.record_step(conn, q["gid"], f"{q['name']}: started", now)
                 await self.ask(conn, "in_progress", _chore(q), f"{q['name']} should be done by now.", now, show_at=until,
@@ -559,8 +560,12 @@ class Questions(Asker):
     async def _on_deadline(self, conn, q, a, at, now, named) -> None:
         if a.option == "completed":
             await self._respond(conn, q, "done", None, now)
+        elif a.option == "dismiss":
+            await self._respond(conn, q, "dismissed", None, now)
         else:
-            await rules.respond(conn, q["suggestion_id"], a.option, at, self.tz)
+            until = at + timedelta(hours=1)
+            await self._respond(conn, q, "snoozed", None, now, until)
+            await scheduler.schedule(conn, "nudge_again", until, {"suggestion_id": q["suggestion_id"], "follow_up": True})
 
     async def still_open(self, conn, chore: Chore) -> bool:
         if chore.gid is None:
@@ -591,7 +596,7 @@ class Questions(Asker):
                     await self._not_today(conn, q, q["expires_at"], now)
                 else:
                     await self.sessions.ran_out(conn, q, now)
-            await conn.execute(   # answered in Telegram, or moved on some other way
+            await conn.execute(   # it moved on some other way
                 "UPDATE questions q SET status = 'expired' FROM workflows w WHERE q.status = 'open' AND w.id = q.workflow_id"
                 " AND (w.closed_at IS NOT NULL OR (w.data->>'seq')::int <> q.workflow_seq)")
             cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"

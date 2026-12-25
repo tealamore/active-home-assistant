@@ -3,8 +3,7 @@
 A workflow is a dict of states. A state either waits (a timer) and then moves
 on, or prompts: it sends a message with buttons, and each button moves to
 another state, snoozes, or pushes the prompt to tomorrow. Adding a dishwasher
-is a copy of LAUNDRY with different words. Prompts go to the app if it can show
-them, and to Telegram if not.
+is a copy of LAUNDRY with different words.
 
 Every transition bumps `data.seq`. Buttons and timers carry the seq they were
 made for, so a stale button press or an old re-nudge does nothing.
@@ -17,7 +16,6 @@ from datetime import datetime, time, timedelta
 from psycopg.types.json import Jsonb
 
 from . import crossed, scheduler, settings, views
-from .notify import Button
 
 log = logging.getLogger(__name__)
 
@@ -66,10 +64,8 @@ def choices(state: str) -> dict[str, str]:
 
 
 class Engine:
-    def __init__(self, notifier, tz, overrides: dict[str, int | None] | None = None, app=None):
-        self.notifier = notifier
-        self.tz = tz
-        self.app = app   # asks in the app, if it can show these
+    def __init__(self, asker, tz, overrides: dict[str, int | None] | None = None):
+        self.asker, self.tz = asker, tz
         self.overrides = {k: v for k, v in (overrides or {}).items() if v}
 
     # ----- reading -----
@@ -102,12 +98,6 @@ class Engine:
         return f"{name}: {state.get('say', wf['state'])} (waiting for you)"
 
     # ----- changing -----
-
-    async def start(self, conn, kind: str, now: datetime) -> tuple[str, list[list[Button]] | None]:
-        """Open a workflow, or describe the one that's already open."""
-        started = await self.begin(conn, kind, now)
-        wf = await self.open_one(conn, kind)
-        return (f"Started. {self.describe(wf)}", None) if started else (self.describe(wf), self.buttons(wf))
 
     async def begin(self, conn, kind: str, now: datetime) -> bool:
         """Open a workflow. False if there's one open already: there can only be one of each kind."""
@@ -146,41 +136,32 @@ class Engine:
             await self.prompt(conn, wf, now, late=late)
         return wf
 
-    def buttons(self, wf: dict) -> list[list[Button]] | None:
-        spec = WORKFLOWS[wf["kind"]]["states"].get(wf["state"], {})
-        if "buttons" not in spec:
-            return None
-        seq = wf["data"]["seq"]
-        return [[(label, f"wf:{wf['id']}:{seq}:{i}")] for i, (_, label, _) in enumerate(spec["buttons"])]
-
     async def prompt(self, conn, wf: dict, now: datetime, count: int = 0, late: bool = False) -> None:
         spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
         text = spec["say"] if count == 0 else f"Reminder: {spec['say']}"
         if late:
             text = scheduler.LATE_PREFIX + text
-        if self.app is not None and await self.app.shown_by_app(conn, "workflow"):
-            await self.app.ask(conn, "workflow", None, text, now, workflow_id=wf["id"], workflow_seq=wf["data"]["seq"],
-                               workflow_state=wf["state"])
-        else:
-            await self.notifier.send(text, self.buttons(wf))
+        await self.asker.ask(conn, "workflow", None, text, now, workflow_id=wf["id"], workflow_seq=wf["data"]["seq"],
+                             workflow_state=wf["state"])
         if count < RENUDGE_MAX:
             await scheduler.schedule(conn, "wf_renudge", now + timedelta(minutes=RENUDGE_MINUTES), {
                 "workflow_id": wf["id"], "seq": wf["data"]["seq"], "count": count + 1, "follow_up": True,
             }, wf["id"])
 
-    async def press(self, conn, workflow_id: int, seq: int, index: int, now: datetime) -> str:
-        """A button press. Returns the text to replace the prompt message with."""
+    async def press(self, conn, workflow_id: int, seq: int, option: str, now: datetime) -> bool:
+        """An answer to a step's question. False if it's no longer waiting for that."""
         wf = await self.get(conn, workflow_id, lock=True)
         if wf is None or wf["closed_at"] is not None or wf["data"].get("seq") != seq:
-            return "That button is out of date."
-        buttons = WORKFLOWS[wf["kind"]]["states"].get(wf["state"], {}).get("buttons", [])
-        if not 0 <= index < len(buttons):
-            return "That button is out of date."
-        _, label, (action, arg) = buttons[index]
+            return False
+        buttons = WORKFLOWS[wf["kind"]]["states"][wf["state"]].get("buttons", [])
+        found = next(((label, *does) for id, label, does in buttons if id == option), None)
+        if found is None:
+            return False
+        label, action, arg = found
         if action == "go":
             await crossed.record_step(conn, wf["id"], f"{wf['kind']}: {label.lower()}", now)
-            wf = await self.enter(conn, wf, arg, now)
-            return f"{label}. " + ("All done!" if wf["state"] == "closed" else self.describe(wf))
+            await self.enter(conn, wf, arg, now)
+            return True
         if action == "snooze":
             due = now + timedelta(minutes=arg)
         else:  # tomorrow at HH:MM
@@ -191,19 +172,19 @@ class Engine:
         await conn.execute("UPDATE workflows SET data = data || %s, updated_at = %s WHERE id = %s",
                            (Jsonb({"seq": new_seq}), now, wf["id"]))
         await scheduler.schedule(conn, "wf_prompt", due, {"workflow_id": wf["id"], "seq": new_seq}, wf["id"])
-        return f"{label}. I'll ask again at {due.astimezone(self.tz):%a %H:%M}."
+        return True
 
     async def answer(self, conn, q: dict, option: str, at: datetime, now: datetime):
         """An answer in the app, given at `at`. Returns the next question's id, if there is one now."""
         if q["workflow_state"] != STALE:
-            await self.press(conn, q["workflow_id"], q["workflow_seq"], list(choices(q["workflow_state"])).index(option), at)
+            await self.press(conn, q["workflow_id"], q["workflow_seq"], option, at)
             return None
         wf = await self.get(conn, q["workflow_id"], lock=True)
         if option == "close":
             await self.enter(conn, wf, "closed", now)
         elif "say" in WORKFLOWS[wf["kind"]]["states"][wf["state"]]:   # ask what it was waiting for again
             await self.prompt(conn, wf, now, count=RENUDGE_MAX)
-            return await self.app.waiting_on(conn, wf["id"])
+            return await self.asker.waiting_on(conn, wf["id"])
         return None
 
     async def as_app(self, conn, wf: dict) -> dict:
@@ -212,7 +193,7 @@ class Engine:
         cur = await conn.execute(
             "SELECT min(due_at) AS at FROM scheduled_events WHERE workflow_id = %s AND status = 'pending'"
             " AND kind IN ('wf_step', 'wf_prompt') AND (payload->>'seq')::int = %s", (wf["id"], wf["data"]["seq"]))
-        waiting = await self.app.waiting_on(conn, wf["id"])
+        waiting = await self.asker.waiting_on(conn, wf["id"])
         return {"id": str(wf["id"]), "kind": wf["kind"], "text": spec.get("status") or spec["say"],
                 "due_at": views.utc((await cur.fetchone())["at"]), "question_id": waiting and str(waiting)}
 

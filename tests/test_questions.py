@@ -81,8 +81,8 @@ def labels(q: dict) -> list[str]:
 
 
 @pytest.fixture
-async def world(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, add_tasks) as w:
+async def world(conn):
+    async with live_world(conn, add_tasks) as w:
         w.phone = Phone(w)
         yield w
 

@@ -59,8 +59,8 @@ def add_tasks(asana):
 
 
 @pytest.fixture
-async def world(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, add_tasks) as w:
+async def world(conn):
+    async with live_world(conn, add_tasks) as w:
         w.plugin = PluginClient(w.port, w.http["plugin"].headers["Authorization"].removeprefix("Bearer "))
         w.other_key = w.http["app"].headers["Authorization"].removeprefix("Bearer ")
         yield w
@@ -168,8 +168,8 @@ async def test_a_description_is_passed_on_exactly(world):
 async def test_bumping_shows_everywhere(world):
     assert (await world.plugin.put("2", {"due_on": "2026-12-13"})).status_code == 200
     assert world.asana.writes == [("2", {"due_on": "2026-12-13"})]
-    await world.say("/today")
-    assert "Dishes" not in world.replies()[-1] and "Research" in world.replies()[-1]
+    listed = (await world.http["app"].get("/v1/tasks")).json()["tasks"]
+    assert "Research" in str(listed) and "Dishes" not in str(listed)
 
 
 async def test_an_edit_during_a_sync_is_not_put_back_or_counted_twice(world):
@@ -311,10 +311,10 @@ async def test_only_the_plugins_key(world):
     assert await record(world) == []
 
 
-async def test_asana_turned_off(conn, monkeypatch):
+async def test_asana_turned_off(conn):
     await conn.commit()
     pool = await db.open_pool(TEST_DB)
-    w = await World(pool, Clock(monkeypatch, START), {**ENV, "ASANA_ENABLED": "false"}).start()
+    w = await World(pool, Clock(START), {**ENV, "ASANA_ENABLED": "false"}).start()
     try:
         key = await keys.new(conn, "plugin")
         await conn.commit()
@@ -332,7 +332,7 @@ async def test_projects_mode_only_reaches_listed_tasks(conn, monkeypatch):
     """With ASANA_PROJECT_GIDS set we copy less than the plugin lists. Those tasks still work."""
     await conn.commit()
     pool = await db.open_pool(TEST_DB)
-    w = await World(pool, Clock(monkeypatch, START), {**ENV, "ASANA_PROJECT_GIDS": "5"}).start()
+    w = await World(pool, Clock(START), {**ENV, "ASANA_PROJECT_GIDS": "5"}).start()
     try:
         key = await keys.new(conn, "plugin")
         await conn.commit()

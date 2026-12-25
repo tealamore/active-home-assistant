@@ -1,7 +1,7 @@
 """Passes the port on your PC through to the assistant, in a container of its own.
 
 Docker won't start a container whose port is taken. With the port on the assistant itself,
-another program on it would keep Telegram and your timers off as well. This container has none
+another program on it would keep your timers off as well. This container has none
 of the assistant's settings or keys. It doesn't look at what it passes on: the assistant checks
 every call, and closes connections that go quiet.
 """

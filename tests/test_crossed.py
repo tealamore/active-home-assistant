@@ -2,6 +2,7 @@
 import asyncio
 import os
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -12,9 +13,8 @@ from assistant import completion, crossed, db
 from assistant.asana.client import AsanaClient
 from assistant.asana.parse import parse_description
 from assistant.asana.sync import sync
-from assistant.commands import status
+from assistant.questions import Asker
 from assistant.workflows import Engine
-from tests.fakes import FakeNotifier
 from tests.helpers import add_task
 from tests.stubs import StubAsana
 
@@ -160,13 +160,15 @@ async def test_the_record_outlives_the_task(conn, asana):
     assert [name for _, name, _, _ in await log(conn)] == ["Dishes (15)"]
 
 
+async def complete(conn, now):
+    return await completion.save(conn, id=uuid4(), via="app", gid="1", completed_at=now, now=now)
+
+
 async def test_completing_here_counts_at_once_and_only_once(conn, asana):
     asana.add("1", "Dishes (15)")
     await sync(conn, asana.client, NOW)
-    cur = await conn.execute("SELECT * FROM tasks")
-    task = await cur.fetchone()
     at = NOW + timedelta(minutes=1)
-    await completion.complete(conn, asana.client, task, at)
+    await complete(conn, at)
     assert await log(conn) == [("task", "Dishes (15)", 15, at)]
     asana.tasks["1"]["completed_at"] = (at + timedelta(seconds=1)).isoformat()   # Asana's own time
     await sync(conn, asana.client, NOW + timedelta(minutes=10))
@@ -189,21 +191,18 @@ async def test_a_failed_sync_records_nothing(conn, asana, monkeypatch):
 
 
 async def test_completing_during_a_sync_waits_and_is_not_lost(conn, asana):
-    """Two connections at once: a tap in Telegram while a sync is writing."""
+    """Two connections at once: a tap in the app while a sync is writing."""
     asana.add("1", "Dishes (15)")
     await sync(conn, asana.client, NOW)
-    await conn.commit()
-    cur = await conn.execute("SELECT * FROM tasks")
-    task = await cur.fetchone()
     await conn.commit()
     other = await psycopg.AsyncConnection.connect(os.environ["TEST_DATABASE_URL"], row_factory=dict_row)
     try:
         await crossed.last_copy(conn)   # the sync has begun and holds its rows
-        tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW + timedelta(minutes=1)))
+        tap = asyncio.create_task(complete(other, NOW + timedelta(minutes=1)))
         await asyncio.sleep(0.2)
         assert not tap.done()
         await conn.commit()
-        assert await tap == "Completed in Asana: Dishes (15)"
+        assert (await tap).status == "completed"
         await other.commit()
     finally:
         await other.close()
@@ -220,22 +219,21 @@ async def test_a_tap_and_a_sync_that_sees_it_do_not_block_each_other(conn, asana
     other = await psycopg.AsyncConnection.connect(os.environ["TEST_DATABASE_URL"], row_factory=dict_row)
     try:
         await crossed.notice(conn, await crossed.last_copy(conn), [], NOW)
-        tap = asyncio.create_task(completion.complete(other, asana.client, task, NOW))
+        tap = asyncio.create_task(complete(other, NOW))
         await asyncio.sleep(0.2)
         await crossed.record(conn, "task", task, task["name"], 15, NOW, NOW)   # what the sync writes next
         await conn.commit()
-        assert await tap == "Completed in Asana: Dishes (15)"
+        assert (await tap).status == "completed"
         await other.commit()
     finally:
         await other.close()
     assert [name for _, name, _, _ in await log(conn)] == ["Dishes (15)"]
 
 
-async def test_status_when_asanas_clock_is_ahead(conn, asana):
+async def test_when_asanas_clock_is_ahead(conn, asana):
     asana.add("1", "Dishes (15)", completed=True, completed_at=(NOW + timedelta(seconds=40)).isoformat())
     await sync(conn, asana.client, NOW)
-    text = await status.status(conn, NOW, CHI, NOW, 0, [])
-    assert "Last crossed off: Dishes (15), 0m ago" in text
+    assert (await crossed.last(conn))["name"] == "Dishes (15)"
 
 
 async def test_local_tasks_are_left_alone(conn, asana):
@@ -246,16 +244,14 @@ async def test_local_tasks_are_left_alone(conn, asana):
 
 
 async def test_laundry_steps_count_but_snoozing_does_not(conn):
-    n = FakeNotifier()
-    engine = Engine(n, CHI, {"wash_minutes": 2})
-    await engine.start(conn, "laundry", NOW)
-    await engine.start(conn, "laundry", NOW)   # already open: only shows where it's at
+    engine = Engine(Asker(None), CHI, {"wash_minutes": 2})
+    assert await engine.begin(conn, "laundry", NOW) and not await engine.begin(conn, "laundry", NOW)
     wf = await engine.open_one(conn, "laundry")
     wf = await engine.enter(conn, wf, "wash_done", NOW)
-    await engine.press(conn, wf["id"], wf["data"]["seq"], 2, NOW)            # Snooze 15m
+    await engine.press(conn, wf["id"], wf["data"]["seq"], "snooze", NOW)
     wf = await engine.open_one(conn, "laundry")
-    await engine.press(conn, wf["id"], wf["data"]["seq"], 0, NOW)            # Moved to dryer
-    await engine.press(conn, wf["id"], wf["data"]["seq"], 0, NOW)            # the same button, now stale
+    await engine.press(conn, wf["id"], wf["data"]["seq"], "dryer", NOW)
+    await engine.press(conn, wf["id"], wf["data"]["seq"], "dryer", NOW)   # the same tap again, now stale
     assert [(k, name) for k, name, _, _ in await log(conn)] == [
         ("step", "laundry: started"), ("step", "laundry: moved to dryer")]
 

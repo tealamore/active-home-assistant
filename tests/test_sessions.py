@@ -58,10 +58,10 @@ class Computer:
 
 
 @pytest.fixture
-async def world(conn, monkeypatch, google):
+async def world(conn, google):
     google.pushes.clear()
     google.status, google.good = 200, ""
-    async with live_world(conn, monkeypatch, add_tasks, start=NOON, firebase=google) as w:
+    async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
         await put(w, "nudges_a_day", 0)
@@ -631,11 +631,18 @@ async def test_an_app_that_cannot_show_it_yet(world):
     assert session is None and q["kind"] == "nudge"
 
 
-async def test_a_phone_that_is_gone_leaves_no_question_about_a_game_in_telegram(world, google):
+async def test_a_phone_that_is_gone_is_not_asked_about_the_next_game(world, google):
     google.status = 404
     await world.pc.open()
     await passes(world, 1)
-    assert world.replies() == ["I can't reach the app on your phone any more. Open it once to connect it again."]
+    assert await rows(world, "SELECT count(*) FROM phone") == [(0,)]
+    await passes(world, 5)   # that question runs out
+    await put(world, "session_gap_minutes", 0)
+    await world.pc.open("notepad.exe")
+    await passes(world, 2)
+    await world.pc.open()
+    await passes(world, 2)
+    assert await world.asked("how_long") == []
 
 
 async def test_a_restart_waits_for_the_ring(world):
@@ -656,7 +663,8 @@ async def test_an_error_while_pushing_does_not_reach_the_watcher(world, monkeypa
     monkeypatch.setattr(world.parts.service.pusher, "run", breaks)
     assert (await world.pc.report())["ok"] is True
     await asyncio.sleep(0.2)   # it's pushed after the reply
-    assert "RuntimeError" in "".join(world.replies()) and "boom" not in "".join(world.replies())
+    (said,) = await world.asked("notice")
+    assert "RuntimeError" in said and "boom" not in said
 
 
 # ---------- chores that change meanwhile ----------

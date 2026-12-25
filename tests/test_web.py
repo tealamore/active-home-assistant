@@ -16,8 +16,8 @@ from assistant.config import Config, ConfigError
 from assistant.errors import ErrorReporter
 from assistant.web import gateway, server
 from tests.conftest import TEST_DB
-from tests.fakes import FakeNotifier, FakePool
-from tests.stubs import StubAsana, StubFirebase, StubTelegram
+from tests.fakes import FakeMessenger, FakePool
+from tests.stubs import StubAsana, StubFirebase
 from tests.test_integration import ENV
 
 
@@ -49,8 +49,8 @@ class Client:
     """Calls the server in-process. `key` is sent as a bearer key."""
 
     def __init__(self, conn):
-        self.notifier = FakeNotifier()
-        self.api = server.build_api(FakePool(conn), ErrorReporter(self.notifier), ROUTES)
+        self.messenger = FakeMessenger()
+        self.api = server.build_api(FakePool(conn), ErrorReporter(self.messenger), ROUTES)
         self.http = httpx.AsyncClient(transport=httpx.ASGITransport(self.api), base_url="http://127.0.0.1:8420")
 
     async def __call__(self, method, path, key=None, **kw):
@@ -143,7 +143,7 @@ async def test_ordinary_text_and_numbers_come_through_unchanged(conn, call):
 
 async def test_an_answer_that_is_not_json_is_reported(conn, call):
     assert error(await call("GET", "/v1/date", await keys.new(conn, "app"))) == (500, "internal")
-    assert len(call.notifier.sent) == 1
+    assert len(call.messenger.sent) == 1
 
 
 async def test_the_size_limit_counts_what_arrives(conn, call):
@@ -221,7 +221,7 @@ def test_the_limiter_refills_and_keeps_programs_apart():
     assert sum(limiter.allow("app") for _ in range(100)) == 60
 
 
-async def test_a_runaway_program_is_stopped(conn, call, monkeypatch):
+async def test_a_runaway_program_is_stopped(conn, call):
     app, watcher = await keys.new(conn, "app"), await keys.new(conn, "watcher")
     call.api.state.calls = server.Limiter(3)
     codes = [(await call("PUT", "/v1/nothing", app)).status_code for _ in range(4)]
@@ -258,7 +258,7 @@ async def test_a_crash_is_reported_without_its_details(conn, call):
     key = await keys.new(conn, "app")
     r = await call("GET", "/v1/crash/private-id", key)
     assert error(r) == (500, "internal") and "pw@h" not in r.text
-    ((text, _),) = call.notifier.sent
+    (text,) = call.messenger.sent
     assert text.startswith("Unexpected error in the web call GET /v1/crash/{id}: RuntimeError")
 
 
@@ -267,7 +267,7 @@ async def test_no_database_is_a_500_so_clients_retry():
         def connection(self):
             raise OSError("no database")
 
-    api = server.build_api(Down(), ErrorReporter(FakeNotifier()), ROUTES)
+    api = server.build_api(Down(), ErrorReporter(FakeMessenger()), ROUTES)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(api), base_url="http://localhost") as http:
         r = await http.post("/v1/echo", headers={"Authorization": "Bearer x"}, json={})
         assert error(r) == (500, "internal")
@@ -285,7 +285,7 @@ async def test_a_client_that_hangs_up_is_not_an_error(conn, call):
 
     await call.api({"type": "http", "method": "POST", "path": "/v1/echo", "query_string": b"",
                     "headers": [(b"host", b"localhost"), (b"authorization", f"Bearer {key}".encode())]}, receive, send)
-    assert sent[0]["status"] == 400 and call.notifier.sent == []
+    assert sent[0]["status"] == 400 and call.messenger.sent == []
 
 
 async def test_the_key_command(conn):
@@ -385,7 +385,7 @@ async def live(conn, monkeypatch):
         await asyncio.sleep(request.app.state.takes)
         return {"slow": True}
 
-    api = server.build_api(FakePool(conn), ErrorReporter(FakeNotifier()),
+    api = server.build_api(FakePool(conn), ErrorReporter(FakeMessenger()),
                            [*ROUTES, server.route("GET", "/v1/slow", None, slow)])
     api.state.port, api.state.gateway = free_port(), free_port()
     running = [asyncio.create_task(server.serve(api, "127.0.0.1", api.state.port)),
@@ -463,7 +463,7 @@ async def test_a_connection_in_use_stays_open(live):
     assert await closed_after(reader) < 1
 
 
-async def test_the_gateway_while_the_assistant_is_off(live, monkeypatch):
+async def test_the_gateway_while_the_assistant_is_off(live):
     """The connection closes, which clients try again after, and it works as soon as it's back."""
     port, off = free_port(), free_port()
     running = asyncio.create_task(gateway.serve("127.0.0.1", port, "127.0.0.1", off))
@@ -491,20 +491,18 @@ async def test_large_bodies_and_many_calls_through_the_gateway(conn, live):
 
 
 async def test_run_starts_everything_and_stops_cleanly(conn, monkeypatch):
-    """main.run() itself, with only Telegram's and Asana's HTTP replaced."""
+    """main.run() itself, with only the HTTP of the services it calls replaced."""
     await conn.commit()
     port = free_port()
-    telegram, assemble, google = StubTelegram(), main.assemble, StubFirebase()
+    assemble, google = main.assemble, StubFirebase()
     monkeypatch.setattr(main.Config, "from_env", lambda: Config(
-        telegram_token=ENV["TELEGRAM_TOKEN"], telegram_chat_id=42, asana_pat="pat", asana_workspace_gid="1",
-        database_url=TEST_DB, tz=ZoneInfo("America/Chicago"), api_port=port, firebase_project="fake-project",
+        asana_pat="pat", asana_workspace_gid="1", database_url=TEST_DB, tz=ZoneInfo("America/Chicago"), api_port=port, firebase_project="fake-project",
         firebase_email="bot@fake-project.example", firebase_key=google.env["FIREBASE_PRIVATE_KEY"]))
     monkeypatch.setattr(main, "assemble", lambda config, pool: assemble(
-        config, pool, telegram.request(), StubAsana().transport(), firebase_transport=google.transport()))
+        config, pool, StubAsana().transport(), firebase_transport=google.transport()))
     running = asyncio.create_task(main.run())
     try:
         assert (await get_health(port)).json() == {"ok": True, "version": 0}
-        assert any(method == "setMyCommands" for method, _ in telegram.calls)
     finally:
         running.cancel()
         assert isinstance((await asyncio.gather(running, return_exceptions=True))[0], asyncio.CancelledError)
@@ -525,14 +523,14 @@ async def test_an_empty_database(conn, monkeypatch, new):
         raise Started
     monkeypatch.setattr(main, "assemble", assemble)
     monkeypatch.setattr(main.Config, "from_env", lambda: Config(
-        telegram_token="t", telegram_chat_id=42, asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC"), new_database=new))
+        asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC"), new_database=new))
     with pytest.raises(Started if new else SystemExit) as e:
         await main.run()
     assert new or "COMPOSE_PROJECT_NAME" in str(e.value)
     assert await db.is_new(conn) is not new   # nothing was made in it, or everything
     if new:   # and from then on it starts without being told
         monkeypatch.setattr(main.Config, "from_env", lambda: Config(
-            telegram_token="t", telegram_chat_id=42, asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC")))
+            asana_pat="p", database_url=TEST_DB, tz=ZoneInfo("UTC")))
         with pytest.raises(Started):
             await main.run()
 
@@ -554,13 +552,13 @@ async def test_the_assembled_app_answers_on_its_port(conn, monkeypatch):
     pool = await db.open_pool(TEST_DB)
     port = free_port()
     config = Config.from_env({**ENV, "API_PORT": str(port)})
-    parts = main.assemble(config, pool, StubTelegram().request(), StubAsana().transport())
-    parts.reporter.notifier = FakeNotifier()
+    parts = main.assemble(config, pool, StubAsana().transport())
+    parts.reporter.messenger = FakeMessenger()
     taken = socket.create_server(("127.0.0.1", port))
     loop = asyncio.create_task(main.web_loop(config, parts.api, parts.reporter))
     try:
         await asyncio.sleep(0.2)
-        assert [t for t, _ in parts.reporter.notifier.sent] == [
+        assert parts.reporter.messenger.sent == [
             "Unexpected error in the web server loop: OSError. Details are in docker compose logs."]
         taken.close()
         r = await get_health(port)

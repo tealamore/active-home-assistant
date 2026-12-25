@@ -1,23 +1,22 @@
 """The learned nudge engine, in two modes (the `nudge_engine` setting):
 
 - 'shadow' (the default): the rules decide every nudge and the models watch.
-- 'bandit': the choice model picks the task for R4, /free and Pick another, and
-  the timing model replaces R4's 13:00-21:00 window, 2-hour gap and 2 a day,
-  deciding once per 30-minute slot. Quiet hours, rest, the daily cap, the
-  45-minute spacing and dismiss/snooze history stay hard rules in rules.py.
+- 'bandit': the choice model picks the task for a nudge, I'm free and Something
+  else, and the timing model decides when to nudge. Quiet hours, rest and the
+  other limits in nudge.py stay hard rules.
 - 'rules': nothing is logged or learned.
 
-Each suggestion sent (R4, /free, Pick another) is logged as a decision with
-its raw context, and its outcome becomes a reward:
+Each suggestion is logged as a decision with its raw context, and its outcome
+becomes a reward:
 
-- a button (Done, Snooze, Dismiss, Pick another) resolves it at once;
+- an answer in the app resolves it at once;
 - otherwise a `bandit_reward` event at the end of the window checks whether
   the task was completed in time ('completed'), went away ('void'), or not
   ('ignored').
 
 Every entry point runs in a savepoint, and an error is reported and
 swallowed: logging can't lose a nudge, and a failure while live falls back to
-the rules' pick (or, for timing, to not sending this slot).
+the rules.
 """
 from __future__ import annotations
 
@@ -102,13 +101,8 @@ class Bandit:
             await self._report(what, e)
             return None
 
-    async def slot_decided(self, conn, now: datetime) -> bool:
-        cur = await conn.execute("SELECT 1 FROM bandit_decisions WHERE model = 'timing' AND slot_start = %s",
-                                 (slot_start(now),))
-        return await cur.fetchone() is not None
-
     def chooser(self, conn, now: datetime, kind: str):
-        """For rules.r4_suggest: Thompson-sample the choice model over the rules' pool."""
+        """Thompson-sample the choice model over the rules' pool."""
         async def choose(units, ahead):
             learners = await self.ensure_loaded(conn, now)
             _, scale = await knobs(conn)
@@ -122,24 +116,6 @@ class Bandit:
             return units[i], {"raw": raws[i], "propensity": propensity, "sampled": float(sampled[i]),
                               "mean": float(mean[i])}
         return choose
-
-    async def timing_gate(self, conn, candidate, now: datetime) -> bool:
-        """Send this suggestion now, or wait? Logs 'wait' at once; 'send' is logged with the
-        suggestion in on_sent. Either way the slot is decided."""
-        learners = await self.ensure_loaded(conn, now)
-        cost, scale = await knobs(conn)
-        live = candidate.extra["live"]
-        model = learners["timing"].model
-        x = learners["timing"].encoder.encode(live["raw"])
-        send, sampled, mean = model.should_send(x, self.rng, threshold=cost, scale=scale)
-        p_send = model.send_propensity(x, self.rng, threshold=cost, scale=scale)
-        candidate.extra["timing"] = {"propensity": p_send if send else 1.0 - p_send,
-                                     "sampled": sampled, "mean": mean}
-        if not send:
-            await log_decision(conn, model="timing", made_at=now, mode="live", action="wait",
-                               raw=live["raw"], slot_start=slot_start(now), task_id=candidate.task.get("id"),
-                               propensity=1.0 - p_send, sampled_score=sampled, mean_score=mean)
-        return send
 
     async def decide(self, conn, now: datetime, units: list, ahead: bool, extra: dict) -> Decision:
         """Both choices by the learned models, for decide.decide."""
@@ -208,42 +184,33 @@ class Bandit:
             self.learners = learners
         return self.learners
 
-    def on_sent(self, candidate, now: datetime, kind: str):
-        """A callback for rules.send: log the decision(s) for the suggestion that was just sent."""
-        async def record(conn, suggestion_id: int) -> None:
-            try:
-                async with conn.transaction():
-                    await self._record(conn, candidate, suggestion_id, now, kind)
-            except Exception as e:  # never let logging break a nudge that was already sent
-                await self._report("logging a nudge", e)
-        return record
+    async def log_choice(self, conn, candidate, suggestion_id: int, now: datetime, kind: str) -> None:
+        """Log what was suggested when you said you were free, or asked for something else. Never fails."""
+        try:
+            async with conn.transaction():
+                await self._record(conn, candidate, suggestion_id, now, kind)
+        except Exception as e:
+            await self._report("logging a nudge", e)
 
     async def _record(self, conn, candidate, suggestion_id: int, now: datetime, kind: str) -> None:
-        unit = candidate.extra.get("unit")
-        if unit is None or await engine(conn) == "rules":
+        if await engine(conn) == "rules":
             return
+        unit, live = candidate.extra["unit"], candidate.extra["live"]
         learners = await self.ensure_loaded(conn, now)
-        live = candidate.extra.get("live")
         if live is not None:  # the model chose: log exactly what it saw
             raw, mode, sampled = live["raw"], "live", live["sampled"]
         else:
             day = now.astimezone(self.tz).date()
             raw = await base_context(conn, now, self.tz, self.location, exclude_suggestion=suggestion_id)
-            raw.update(unit_context(unit, day, candidate.extra.get("getting_ahead", False),
+            raw.update(unit_context(unit, day, candidate.extra["getting_ahead"],
                                     rerolled=kind == "another"))
             mode, sampled = "shadow", None
         x = learners["choice"].encoder.encode(raw)
         common = dict(made_at=now, mode=mode, raw=raw, task_id=unit.task.get("id"), suggestion_id=suggestion_id)
         choice = await log_decision(conn, model="choice", action=candidate.subject_key,
-                                    propensity=candidate.extra.get("propensity"), sampled_score=sampled,
+                                    propensity=candidate.extra["propensity"], sampled_score=sampled,
                                     mean_score=float(learners["choice"].model.mean() @ x), **common)
-        await log_options(conn, choice, candidate.extra.get("options") or [])
-        if kind == "r4":  # only the proactive suggestion had a timing decision; /free was asked for
-            timing = candidate.extra.get("timing") or {"propensity": 1.0, "sampled": None,
-                                                       "mean": float(learners["timing"].model.mean() @ x)}
-            await log_decision(conn, model="timing", action="send", slot_start=slot_start(now),
-                               propensity=timing["propensity"], sampled_score=timing["sampled"],
-                               mean_score=timing["mean"], **common)
+        await log_options(conn, choice, candidate.extra["options"])
         await scheduler.schedule(conn, EVENT, now + REWARD_WINDOW + SYNC_GRACE, {"suggestion_id": suggestion_id})
 
     async def resolve_suggestion(self, conn, suggestion_id: int, outcome: str, now: datetime) -> int:

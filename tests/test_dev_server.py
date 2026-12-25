@@ -21,7 +21,7 @@ async def test_a_completion_and_a_nudge_through_the_dev_server(conn):
     async with pool.connection() as c:
         key, app_key = await keys.new(c, "plugin"), await keys.new(c, "app")
     try:
-        async with dev.parts.app, httpx.AsyncClient(
+        async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(dev.parts.api), base_url="http://localhost",
                 headers={"Authorization": f"Bearer {key}"}) as http:
             assert (await http.put("/_dev/asana", json={"tasks": [{"gid": "9", "name": "Vacuum (20)"}]})).status_code == 204
@@ -33,10 +33,10 @@ async def test_a_completion_and_a_nudge_through_the_dev_server(conn):
             app = {"Authorization": f"Bearer {app_key}"}
             assert (await http.put("/v1/device", json={"push_token": "x"}, headers=app)).status_code == 204
             await http.put("/_dev/clock", json={"advance_seconds": 1})
-            (pushed,) = (await http.get("/_dev")).json()["pushes"]
-            r = await http.get("/v1/current", headers=app)
-            assert pushed == {"type": "question", "id": r.json()["question"]["id"]}
-            assert (r.json()["question"]["kind"], r.json()["question"]["text"]) == ("nudge", "Move!")
+            pushed = (await http.get("/_dev")).json()["pushes"]   # the day's reminders are among them
+            asked = (await http.get("/v1/questions?status=open", headers=app)).json()["questions"]
+            (nudge,) = [q for q in asked if q["kind"] == "nudge"]
+            assert nudge["text"] == "Move!" and {"type": "question", "id": nudge["id"]} in pushed
             async with pool.connection() as c:
                 await c.execute("DELETE FROM tasks")
             assert (await http.put("/_dev/nudge", json={})).status_code == 409

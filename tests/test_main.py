@@ -8,7 +8,9 @@ import pytest
 from assistant import main, scheduler
 from assistant.asana.client import AsanaClient
 from assistant.errors import ErrorReporter
-from tests.fakes import FakeNotifier, FakePool, make_service
+from assistant.questions import Asker
+from assistant.workflows import Engine
+from tests.fakes import FakeMessenger, FakePool, asked, make_service
 
 CHI = ZoneInfo("America/Chicago")
 NOW = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
@@ -22,23 +24,23 @@ def asana(status=200, tasks=()):
     return AsanaClient("tok", workspace_gid="1", transport=httpx.MockTransport(handler))
 
 
-def asana_copy(conn, client, notifier=None):
-    notifier = notifier or FakeNotifier()
-    return main.AsanaCopy(FakePool(conn), client, notifier, ErrorReporter(notifier))
+def asana_copy(conn, client, messenger=None):
+    messenger = messenger or FakeMessenger()
+    return main.AsanaCopy(FakePool(conn), client, messenger, ErrorReporter(messenger))
 
 
 async def test_sync_once_success_and_failure_warning(conn):
-    n = FakeNotifier()
-    ok = asana_copy(conn, asana(tasks=[{"gid": "1", "name": "a (5)", "completed": False}]), n)
+    m = FakeMessenger()
+    ok = asana_copy(conn, asana(tasks=[{"gid": "1", "name": "a (5)", "completed": False}]), m)
     assert await ok.sync_once(NOW) == "Synced 1 tasks from Asana."
 
-    bad = asana_copy(conn, asana(status=503), n)
+    bad = asana_copy(conn, asana(status=503), m)
     for _ in range(3):
         assert (await bad.sync_once(NOW)).startswith("Asana sync failed: Asana returned 503")
-    assert len(n.sent) == 1 and "3 times" in n.sent[0][0]
+    assert len(m.sent) == 1 and "3 times" in m.sent[0]
     bad.asana = asana()
     await bad.sync_once(NOW)
-    assert n.sent[-1][0] == "Asana sync recovered."
+    assert m.sent[-1] == "Asana sync recovered."
 
 
 async def test_sync_failure_hides_unexpected_error_details(conn):
@@ -62,7 +64,7 @@ async def test_scheduler_once_runs_handlers(conn):
     assert fired == [{"label": "x"}]
 
 
-async def test_every_survives_errors(monkeypatch):
+async def test_every_survives_errors():
     calls = []
 
     async def flaky():
@@ -77,30 +79,16 @@ async def test_every_survives_errors(monkeypatch):
     assert len(calls) == 3
 
 
-async def test_try_send_swallows_send_errors():
-    from assistant.notify import SendError
-
-    class Down:
-        async def send(self, text, buttons=None):
-            raise SendError("NetworkError")
-
-    await main._try_send(Down(), "hi")  # no exception
-
-
-async def test_rules_once_sends_brief_with_workflows(conn):
-    from assistant.workflows import Engine
-
-    n = FakeNotifier()
-    s = make_service(conn, notifier=n, workflows=Engine(n, CHI, {"wash_minutes": 5}))
-    await s.workflows.start(conn, "laundry", NOW)
-    morning = datetime(2026, 12, 13, 8, 30, tzinfo=CHI)
-    c = await s.rules_once(morning)
-    assert c.rule == "r3" and "Laundry: Washing" in n.sent[-1][0]
-
+async def test_the_brief_mentions_open_workflows(conn):
+    asker = Asker(None)
+    s = make_service(conn, questions=asker, workflows=Engine(asker, CHI, {"wash_minutes": 5}))
+    await s.workflows.begin(conn, "laundry", NOW)
+    await s.rules_once(datetime(2026, 12, 13, 8, 30, tzinfo=CHI))
+    assert await asked(conn, "brief") == ["Good morning. Nothing is due today. Laundry: Washing, next step at 12:05."]
 
 
 async def test_every_reports_each_crash_immediately():
-    n = FakeNotifier()
+    m = FakeMessenger()
     calls = []
 
     async def flaky():
@@ -112,12 +100,12 @@ async def test_every_reports_each_crash_immediately():
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await main.every(0, flaky, "scheduler", ErrorReporter(n))
-    assert [t for t, _ in n.sent] == [
+        await main.every(0, flaky, "scheduler", ErrorReporter(m))
+    assert m.sent == [
         "Unexpected error in the scheduler loop: RuntimeError. Details are in docker compose logs.",
         "Unexpected error in the scheduler loop: KeyError. Details are in docker compose logs.",
     ]
-    assert "secret" not in str(n.sent)
+    assert "secret" not in str(m.sent)
 
 
 async def test_unexpected_sync_errors_are_reported_but_outages_wait(conn):
@@ -125,14 +113,14 @@ async def test_unexpected_sync_errors_are_reported_but_outages_wait(conn):
         async def fetch_tasks(self, now):
             raise RuntimeError("bug")
 
-    n = FakeNotifier()
-    s = asana_copy(conn, Broken(), n)
+    m = FakeMessenger()
+    s = asana_copy(conn, Broken(), m)
     await s.sync_once(NOW)
-    assert n.sent[0][0].startswith("Unexpected error in the Asana sync: RuntimeError")
-    n.sent.clear()
+    assert m.sent[0].startswith("Unexpected error in the Asana sync: RuntimeError")
+    m.sent.clear()
     s.asana = asana(status=503)
     await s.sync_once(NOW)
-    assert n.sent == []  # an Asana outage only warns after 3 in a row
+    assert m.sent == []  # an Asana outage only warns after 3 in a row
 
 
 async def test_asana_off_means_no_sync(conn):
@@ -142,8 +130,8 @@ async def test_asana_off_means_no_sync(conn):
 
 
 async def test_refresh_reports_success_and_failure(conn):
-    n = FakeNotifier()
-    s = asana_copy(conn, asana(tasks=[{"gid": "1", "name": "a (5)", "completed": False}]), n)
+    m = FakeMessenger()
+    s = asana_copy(conn, asana(tasks=[{"gid": "1", "name": "a (5)", "completed": False}]), m)
     assert await s.refresh(NOW) is True
     s.asana = asana(status=503)
     assert await s.refresh(NOW) is False
@@ -167,7 +155,7 @@ async def test_syncs_do_not_overlap(conn):
 
 async def test_feature_flag_controls_client_and_sync_loop(conn):
     from assistant.config import Config
-    env = {"TELEGRAM_TOKEN": "t", "TELEGRAM_CHAT_ID": "1", "ASANA_PAT": "p", "DATABASE_URL": "x"}
+    env = {"ASANA_PAT": "p", "DATABASE_URL": "x"}
     on = main.make_asana(Config.from_env(env))
     assert isinstance(on, AsanaClient)
     await on.aclose()
