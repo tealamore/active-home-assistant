@@ -16,7 +16,7 @@ DAY = "2026-12-12"
 UTC = "%Y-%m-%dT%H:%M:%SZ"
 QUESTION = {"id", "kind", "status", "session_id", "alert", "text", "options", "tasks", "changes", "allow_text",
             "reasons", "created_at", "expires_at"}
-TASK = {"gid", "name", "minutes", "minutes_done", "due_on", "first_due_on", "self_running", "subtasks", "pick"}
+TASK = {"gid", "name", "minutes", "minutes_done", "due_on", "first_due_on", "self_running", "subtasks", "pick", "url"}
 
 
 def add_tasks(asana):
@@ -122,7 +122,7 @@ async def test_a_nudge_as_the_app_reads_it(world):
     assert q["reasons"] == ["Nothing crossed off for 2 hours", "Laundry runs by itself"]
     assert q["tasks"] == [{
         "gid": "1", "name": "Laundry", "minutes": 20, "minutes_done": 0, "due_on": DAY, "first_due_on": DAY,
-        "self_running": True, "subtasks": [],
+        "self_running": True, "subtasks": [], "url": "https://app.asana.com/0/0/1",
         "pick": {"label": "Laundry", "minutes": 20, "subtask": None, "block_minutes": None}}]
 
 

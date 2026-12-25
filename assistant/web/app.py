@@ -7,6 +7,7 @@ from starlette.routing import Route
 from .. import completion, push, views
 from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, Questions
+from ..workflows import WORKFLOWS
 from . import fields
 from .server import ApiError, bad_field, read_json, route
 
@@ -90,7 +91,42 @@ class App:
             raise bad_field("push_token must be the phone's Firebase token.")
         version = fields.typed(data.get("app_version"), "app_version", 40)
         async with request.app.state.pool.connection() as conn:
-            await push.connect(conn, token, version, request.app.state.now())
+            await push.connect(conn, token, version, request.app.state.now(), *self._kinds(data.get("kinds")))
+
+    @staticmethod
+    def _kinds(value) -> list[tuple[str, ...]]:
+        """The kinds this version can show, or nothing if it doesn't say. Names we don't know are kept: they do no harm."""
+        if value is None:
+            return []
+        if not isinstance(value, list) or len(value) > 50:
+            raise bad_field("kinds must be a list of question kinds.")
+        kinds = [fields.exact(k, "kinds", 40) for k in value]
+        if None in kinds:
+            raise bad_field("kinds must be a list of question kinds.")
+        return [tuple(kinds)]
+
+    async def listing(self, request: Request):
+        status, now = request.query_params.get("status"), request.app.state.now()
+        if status not in ("open", "recent"):
+            raise bad_field("status must be open or recent.")
+        async with request.app.state.pool.connection() as conn:
+            await self.questions.settle(conn, now)
+            return {"questions": await self.questions.listing(conn, now, recent=status == "recent")}
+
+    async def start_workflow(self, request: Request):
+        kind, now = (await read_json(request)).get("kind"), request.app.state.now()
+        if not isinstance(kind, str) or kind not in WORKFLOWS:
+            raise bad_field(f"kind must be one of: {', '.join(WORKFLOWS)}.")
+        engine = self.questions.workflows
+        async with request.app.state.pool.connection() as conn:
+            started = await engine.begin(conn, kind, now)
+            return {"started": started, "workflow": await engine.as_app(conn, await engine.open_one(conn, kind))}
+
+    async def activity(self, request: Request):
+        engine = self.questions.workflows
+        async with request.app.state.pool.connection() as conn:
+            await self.questions.settle(conn, request.app.state.now())
+            return {"workflows": [await engine.as_app(conn, w) for w in await engine.open_all(conn)], "timers": []}
 
     @staticmethod
     async def _try(doing):
@@ -111,9 +147,12 @@ class App:
 def routes(questions: Questions) -> list[Route]:
     app = App(questions)
     return [route("GET", "/v1/current", "app", app.current),
+            route("GET", "/v1/questions", "app", app.listing),
             route("GET", "/v1/questions/{id}", "app", app.question),
             route("POST", "/v1/questions/{id}/answer", "app", app.answer),
             route("GET", "/v1/tasks", "app", app.tasks),
             route("POST", "/v1/completions", "app", app.complete),
             route("DELETE", "/v1/completions/{id}", "app", app.undo),
-            route("PUT", "/v1/device", "app", app.device)]
+            route("PUT", "/v1/device", "app", app.device),
+            route("POST", "/v1/workflows", "app", app.start_workflow),
+            route("GET", "/v1/activity", "app", app.activity)]

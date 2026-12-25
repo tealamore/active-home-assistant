@@ -20,7 +20,6 @@ from datetime import date, datetime, timedelta
 
 from .asana.parse import base_name, chunks, display_name, open_subtasks, subtask_display_name, subtask_name, weight
 from .tasks import daily_choice, is_pinned
-from .workflows import WORKFLOWS
 
 AHEAD_DAYS = 7
 
@@ -113,14 +112,14 @@ class Machines:
         unit.self_running = any(r["starts"] for r in steps) if steps else True
         return state in {r["state"] for r in steps} if steps else state == "idle"
 
-    async def start(self, conn, unit: Unit, now: datetime, until: datetime) -> str:
+    async def start(self, conn, unit: Unit, now: datetime, until: datetime, followed) -> str:
         """You said it's running: remember that this chore runs by itself. Returns the machine, which is
-        left alone until then, or for as long as a workflow follows it."""
+        left alone until then, or as long as its workflow takes if it's one of `followed`."""
         machine = self.of(unit)
         if machine is None:
             machine = subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])
             await conn.execute("INSERT INTO self_running VALUES (%s, true, %s)", (machine, machine))
-        if machine not in WORKFLOWS:
+        if machine not in followed:
             await conn.execute("INSERT INTO running_machines VALUES (%s, %s, %s) ON CONFLICT (machine)"
                                " DO UPDATE SET started_at = EXCLUDED.started_at, until = EXCLUDED.until",
                                (machine, now, until))
