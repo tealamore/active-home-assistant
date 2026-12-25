@@ -19,6 +19,8 @@ log = logging.getLogger(__name__)
 REPLY_SECONDS = 6                    # the app gives up on a reply after 10
 CLOCKS_APART = timedelta(hours=1)    # how far this PC's clock may be off from Asana's
 LONGEST_WAIT = 60                    # minutes between two tries, which start at 1 and double
+AT_ONCE = 3                          # in each round, so that a slow Asana doesn't hold up your timers
+REFUSED_FOR = timedelta(days=30)     # how long the app is told that Asana refused one
 
 
 class NotAdded(Exception):
@@ -26,15 +28,23 @@ class NotAdded(Exception):
 
 
 def asana_name(name: str, minutes: int | None) -> str:
-    """`Dishes` and 15 -> `Dishes (15)`. An estimate that's in the name already stays."""
-    return name if minutes is None or parse_estimate(name).minutes else f"{name} ({minutes})"
+    """`Dishes` and 15 -> `Dishes (15)`. An estimate that's in the name already stays, unless it's `(0)`."""
+    if minutes is None or parse_estimate(name).minutes:
+        return name
+    return f"{display_name(name) or name} ({minutes})"
 
 
-async def waiting(conn) -> list[dict]:
-    """What Asana doesn't have yet, for the app's list."""
-    cur = await conn.execute("SELECT id, name FROM added_tasks WHERE state = 'waiting' ORDER BY received_at, id")
-    return [{"id": str(r["id"]), "name": display_name(r["name"]), "minutes": parse_estimate(r["name"]).minutes}
-            for r in await cur.fetchall()]
+async def not_there(conn, now: datetime) -> dict[str, list[dict]]:
+    """For the app: `adding` is what Asana doesn't have yet, and `refused` what it won't have, so that
+    the app can keep it."""
+    cur = await conn.execute(
+        "SELECT id, name, state FROM added_tasks WHERE state = 'waiting' OR (state = 'failed' AND received_at >= %s)"
+        " ORDER BY received_at, id", (now - REFUSED_FOR,))
+    lists = {"adding": [], "refused": []}
+    for r in await cur.fetchall():
+        lists["adding" if r["state"] == "waiting" else "refused"].append(
+            {"id": str(r["id"]), "name": display_name(r["name"]), "minutes": parse_estimate(r["name"]).minutes})
+    return lists
 
 
 class Adder:
@@ -79,7 +89,7 @@ class Adder:
             return
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT id FROM added_tasks WHERE state = 'waiting' AND next_try_at <= %s"
-                                     " ORDER BY received_at, id", (now,))
+                                     " ORDER BY next_try_at, received_at, id LIMIT %s", (now, AT_ONCE))
             due = [r["id"] for r in await cur.fetchall()]
         for id in due:
             try:
@@ -115,7 +125,7 @@ class Adder:
                     async with self.pool.connection() as conn:
                         await conn.execute("UPDATE added_tasks SET state = 'failed' WHERE id = %s", (id,))
                         if tell:
-                            await notice(conn, f"Asana refused to add \"{row['name']}\" ({e}). Add it there yourself.", now)
+                            await notice(conn, f"Asana refused to add \"{row['name']}\" ({e}). The app keeps it on your phone.", now)
                     return
             async with self.pool.connection() as conn:
                 await store_new(conn, task, now)
@@ -125,10 +135,15 @@ class Adder:
     async def _made_before(self, row: dict) -> dict | None:
         """The task that Asana made the last time it was asked, if the answer to that got lost."""
         since = row["asked_at"] - CLOCKS_APART
-        found = await self.asana.my_tasks_since(since)
+        found = await self.asana.tasks_since(since)
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT task_gid FROM added_tasks WHERE task_gid IS NOT NULL")
             others = {r["task_gid"] for r in await cur.fetchall()}
-        same = [t for t in found if t["name"] == row["name"] and t["due_on"] == row["due_on"].isoformat()
+            # Moved since, by the start of the day or in Obsidian. A repeating task's next copy has the
+            # same name and another date too, but it was never due on this one.
+            cur = await conn.execute("SELECT external_id FROM tasks WHERE source = 'asana' AND first_due_on = %s", (row["due_on"],))
+            moved = {r["external_id"] for r in await cur.fetchall()}
+        same = [t for t in found if t["name"] == row["name"]
+                and (t["due_on"] == row["due_on"].isoformat() or str(t["gid"]) in moved)
                 and datetime.fromisoformat(t["created_at"]) >= since and str(t["gid"]) not in others]
         return max(same, key=lambda t: t["created_at"], default=None)

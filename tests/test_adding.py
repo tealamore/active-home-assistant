@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from assistant import adding
+from assistant import adding, settings
 from assistant.asana.client import AsanaClient, AsanaError
 from tests.live import live_world
 from tests.test_integration import ENV
@@ -68,6 +68,7 @@ async def test_without_minutes_its_on_the_list_but_never_suggested(world):
 @pytest.mark.parametrize("name, minutes, there", [
     ("Dishes", 15, "Dishes (15)"), ("Dishes", None, "Dishes"), ("Dishes (20)", 15, "Dishes (20)"),
     ("Read (t 90)", 30, "Read (t 90)"), ("  Fix \n the   sink ", 5, "Fix the sink (5)"), ("Call (mom)", 5, "Call (mom) (5)"),
+    ("Dishes (0)", 15, "Dishes (15)"), ("(t 0) Read", 15, "Read (15)"), ("(0)", 15, "(0) (15)"),
 ])
 async def test_how_the_estimate_is_written(world, name, minutes, there):
     assert (await add(world, name, minutes)).status_code == 200
@@ -118,6 +119,18 @@ async def test_it_never_gives_up_and_asks_less_and_less_often(world):
     assert len(named(world, "Vacuum (15)")) == 1
 
 
+async def test_a_few_at_a_time_so_the_timers_arent_held_up(world):
+    world.asana.status = 503
+    for n in range(8):
+        await add(world, f"Chore {n}")
+    world.asana.status = 200
+    await world.tick(minutes=1)
+    assert len(world.asana.writes) == 3
+    for _ in range(2):
+        await world.tick(seconds=30)
+    assert len(world.asana.writes) == 8 and (await listing(world))["adding"] == []
+
+
 async def test_its_due_on_the_day_it_gets_there(world):
     """Obsidian shows only what's due today, so one that waited overnight would otherwise be hidden there."""
     world.asana.status = 503
@@ -157,6 +170,48 @@ async def test_two_with_the_same_name_and_both_answers_lost(world):
     await world.tick(minutes=1)
     assert len(named(world, "Vacuum (15)")) == 2
     assert len({gid for gid, in await rows(world, "SELECT task_gid FROM added_tasks WHERE state = 'sent'")}) == 2
+
+
+@pytest.mark.parametrize("asana_down", [True, False])
+async def test_the_start_of_the_day_moves_one_whose_answer_got_lost(world, asana_down):
+    """Late in the evening the answer gets lost, and nothing is tried until the next morning."""
+    async with world.pool.connection() as c:
+        await settings.put(c, "new_day", 1)
+    await world.tick()
+    world.asana.lost_answers = {len(world.asana.writes)}
+    await add(world)
+    if asana_down:
+        world.asana.status = 503
+        await world.tick(hours=8)
+        world.asana.status = 200
+    await world.tick(hours=10)
+    await world.tick(hours=1)
+    assert [t["due_on"] for t in named(world, "Vacuum (15)")] == ["2026-12-13"]
+    assert (await listing(world))["adding"] == []
+
+
+async def test_moved_in_obsidian_before_the_next_try(world):
+    world.asana.lost_answers = {0}
+    await add(world)
+    (task,) = named(world, "Vacuum (15)")
+    await world.sync()
+    r = await world.http["plugin"].put(f"/asana/tasks/{task['gid']}", json={"data": {"due_on": "2026-12-13"}})
+    assert r.status_code == 200
+    await world.tick(minutes=1)
+    assert [t["due_on"] for t in named(world, "Vacuum (15)")] == ["2026-12-13"] and (await listing(world))["adding"] == []
+
+
+async def test_the_next_copy_of_a_repeating_task_isnt_taken_for_it(world):
+    world.asana.add("50", "Vacuum (15)", due_on=DAY, repeats_daily=True)
+    await world.sync()
+    world.asana.status = 503
+    await add(world)
+    world.asana.status = 200
+    await world.parts.asana.complete_task("50")
+    world.asana.tasks["500"]["created_at"] = world.clock.now.isoformat(timespec="milliseconds")
+    await world.sync()
+    await world.tick(minutes=1)
+    assert sorted(t["due_on"] for t in named(world, "Vacuum (15)") if not t["completed"]) == [DAY, "2026-12-13"]
 
 
 async def test_an_older_task_with_the_same_name_isnt_taken_for_it(world):
@@ -238,10 +293,14 @@ async def test_asana_refuses_it_later(world):
     await add(world, "Call mom", None)
     world.asana.status, world.asana.refuses = 200, {"Vacuum (15)": 400}
     await world.tick(minutes=1)
-    assert await world.asked("notice") == ['Asana refused to add "Vacuum (15)" (Asana returned 400). Add it there yourself.']
+    assert await world.asked("notice") == ['Asana refused to add "Vacuum (15)" (Asana returned 400). The app keeps it on your phone.']
+    listed = await listing(world)
+    assert [(r["name"], r["minutes"]) for r in listed["refused"]] == [("Vacuum", 15)] and listed["adding"] == []
     assert len(named(world, "Call mom")) == 1, "one that's refused doesn't hold up the next"
     await world.tick(hours=2)
     assert len(await world.asked("notice")) == 1
+    await world.tick(days=30)
+    assert (await listing(world))["refused"] == []
 
 
 async def test_with_asana_turned_off(conn):
@@ -293,6 +352,16 @@ async def test_with_only_some_projects_copied_it_goes_into_the_first(conn):
     async with live_world(conn, lambda asana: None, env={**ENV, "ASANA_PROJECT_GIDS": "77,78"}) as w:
         assert (await add(w)).json() == {"status": "added"}
         assert w.asana.writes[0][1] == {"name": "Vacuum (15)", "due_on": DAY, "assignee": "me", "projects": ["77"]}
+
+
+async def test_with_projects_and_several_workspaces_a_lost_answer_is_still_found(conn):
+    env = {**{k: v for k, v in ENV.items() if k != "ASANA_WORKSPACE_GID"}, "ASANA_PROJECT_GIDS": "77,78"}
+    async with live_world(conn, lambda asana: None, env=env) as w:
+        w.asana.workspaces = [{"gid": "1", "name": "Home"}, {"gid": "2", "name": "Work"}]
+        w.asana.lost_answers = {0}
+        await add(w)
+        await w.tick(minutes=1)
+        assert len(named(w, "Vacuum (15)")) == 1 and (await listing(w))["adding"] == []
 
 
 async def test_a_login_page_isnt_a_new_task():

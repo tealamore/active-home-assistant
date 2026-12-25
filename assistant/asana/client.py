@@ -124,10 +124,12 @@ class AsanaClient:
                                  {"opt_fields": TASK_FIELDS})
         return body["data"]
 
-    async def my_tasks_since(self, since: datetime) -> list[dict]:
-        """The tasks assigned to you that are open, or were completed after `since`."""
-        return await self._paged("/tasks", {"assignee": "me", "workspace": await self.resolve_workspace(),
-                                            "completed_since": since.isoformat(), "opt_fields": f"{TASK_FIELDS},created_at"})
+    async def tasks_since(self, since: datetime) -> list[dict]:
+        """The tasks where `create_task` puts them that are open, or were completed after `since`."""
+        params = {"completed_since": since.isoformat(), "opt_fields": f"{TASK_FIELDS},created_at"}
+        if self.project_gids:
+            return await self._paged(f"/projects/{self.project_gids[0]}/tasks", params)
+        return await self._paged("/tasks", {**params, "assignee": "me", "workspace": await self.resolve_workspace()})
 
     async def complete_task(self, gid: str) -> None:
         await self._put(gid, {"completed": True})

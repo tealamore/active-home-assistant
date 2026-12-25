@@ -71,7 +71,7 @@ class App:
         async with request.app.state.pool.connection() as conn:
             listed = await views.choices(conn, now, tz, running=True)
             return {"day": now.astimezone(tz).date().isoformat(), "tasks": listed,
-                    "others": await views.others(conn, now, tz, listed), "adding": await adding.waiting(conn)}
+                    "others": await views.others(conn, now, tz, listed), **await adding.not_there(conn, now)}
 
     async def add_task(self, request: Request):
         data, now = await read_json(request), request.app.state.now()
