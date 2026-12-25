@@ -2,7 +2,8 @@
 
 A watcher runs on each of your computers, with its own key, and the key's device says which one a
 report is about. It says what kind of program is in front, and names it
-only if it's a game. Only its last report is kept.
+only if it's a game. It also says which video site is playing, and how long ago you last
+typed or clicked. Only its last report is kept.
 
     docker compose exec assistant python -m assistant.watcher                                  # show the lists
     docker compose exec assistant python -m assistant.watcher add game_programs emulator.exe
@@ -25,6 +26,8 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
+from . import settings
+
 LISTS = ("game_programs", "ignored_programs", "video_sites", "blocked_sites", "blocked_programs", "blocked_words")
 # Each entry is one thing. A watcher refuses all of its settings over one entry that it can't use,
 # so that one is refused here.
@@ -37,6 +40,13 @@ LONGEST = timedelta(hours=24)   # a game can't have been in front longer than th
 
 
 @dataclass(frozen=True)
+class Video:
+    site: str
+    in_front: bool   # it's the active tab, and Firefox is in front
+    since: datetime
+
+
+@dataclass(frozen=True)
 class Report:
     run_id: UUID
     seq: int
@@ -45,41 +55,75 @@ class Report:
     kind: str
     game: str | None = None          # only for a game
     since: datetime | None = None    # when it came to the front
+    videos: tuple[Video, ...] = ()   # the sites with sound, on any screen
+    idle_seconds: int = 0            # since you last typed or clicked
 
 
 async def save(conn, device: str, r: Report, now: datetime) -> bool:
     """Keep this report, unless a newer one from the same run came first."""
     # That computer's clock may be off, so count back from now by how long it's been in front.
-    since = r.since and now - min(max(r.sent_at - r.since, timedelta()), LONGEST)
+    def here(since: datetime | None) -> datetime | None:
+        return since and now - min(max(r.sent_at - since, timedelta()), LONGEST)
+
+    # The one in front, or else the one that's been on the longest. Any other site is dropped.
+    sites = (await lists(conn))["video_sites"] if r.videos else []
+    video = min((v for v in r.videos if v.site in sites), key=lambda v: (not v.in_front, v.since), default=None)
+    playing = (video.site, video.in_front, here(video.since)) if video else (None, None, None)
     cur = await conn.execute(
-        "INSERT INTO watchers (device, run_id, seq, received_at, stopping, front_kind, game, game_since)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (device) DO UPDATE SET run_id = EXCLUDED.run_id,"
-        " seq = EXCLUDED.seq, received_at = EXCLUDED.received_at, stopping = EXCLUDED.stopping,"
-        " front_kind = EXCLUDED.front_kind, game = EXCLUDED.game, game_since = EXCLUDED.game_since"
+        "INSERT INTO watchers (device, run_id, seq, received_at, stopping, front_kind, game, game_since,"
+        " video, video_in_front, video_since, idle_seconds)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (device) DO UPDATE SET"
+        " run_id = EXCLUDED.run_id, seq = EXCLUDED.seq, received_at = EXCLUDED.received_at, stopping = EXCLUDED.stopping,"
+        " front_kind = EXCLUDED.front_kind, game = EXCLUDED.game, game_since = EXCLUDED.game_since, video = EXCLUDED.video,"
+        " video_in_front = EXCLUDED.video_in_front, video_since = EXCLUDED.video_since, idle_seconds = EXCLUDED.idle_seconds"
         " WHERE watchers.run_id <> EXCLUDED.run_id OR watchers.seq < EXCLUDED.seq RETURNING 1",
-        (device, r.run_id, r.seq, now, r.stopping, r.kind, r.game, since))
+        (device, r.run_id, r.seq, now, r.stopping, r.kind, r.game, here(r.since), *playing, r.idle_seconds))
     return await cur.fetchone() is not None
 
 
 @dataclass(frozen=True)
 class Seen:
     """What all your computers show together."""
-    watching: bool                  # at least one watcher is there to say
-    game: str | None = None
-    since: datetime | None = None   # None if no game is in front
-    at: datetime | None = None      # when that was reported
+    heard: bool                       # at least one watcher is there to say
+    kind: str | None = None           # 'game', 'video' if you're watching one, or None
+    name: str | None = None
+    since: datetime | None = None
+    at: datetime | None = None        # when that was reported
+    background: bool = False          # a video is on, but you're doing something else
+    used_at: datetime | None = None   # with a video on: when you last typed or clicked
 
 
 async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
-    """`last_words` is a watcher that just said it's stopping: what it saw still counts this once."""
+    """A game comes first, whatever else is playing. `last_words` is a watcher that just said it's
+    stopping: what it saw still counts this once."""
     cur = await conn.execute("SELECT * FROM watchers WHERE received_at > %s AND (NOT stopping OR device = %s)",
                              (now - FRESH, last_words))
     seen = await cur.fetchall()
     games = [w for w in seen if w["front_kind"] == "game"]
-    if not games:
+    if games:
+        first = min(games, key=lambda w: w["game_since"])
+        return Seen(True, "game", first["game"], first["game_since"], max(w["received_at"] for w in games))
+    videos = [w for w in seen if w["video"]]
+    if not videos:
         return Seen(bool(seen))
-    first = min(games, key=lambda w: w["game_since"])
-    return Seen(True, first["game"], first["game_since"], max(w["received_at"] for w in games))
+    used_at = max(_used_at(w) for w in seen)
+    long_ago = timedelta(minutes=await settings.number(conn, "video_idle_minutes"))
+    watched = [w for w in videos if _watching(w, seen, long_ago)]
+    if not watched:
+        return Seen(True, background=True, used_at=used_at)
+    first = min(watched, key=lambda w: w["video_since"])
+    return Seen(True, "video", first["video"], max(first["video_since"], used_at),
+                max(w["received_at"] for w in watched), used_at=used_at)
+
+
+def _used_at(w: dict) -> datetime:
+    return w["received_at"] - timedelta(seconds=w["idle_seconds"] or 0)
+
+
+def _watching(w: dict, everything: list[dict], long_ago: timedelta) -> bool:
+    """Whether you're watching what plays on this computer, or it's in the background. If you're in its
+    tab, only typing on another computer says that you're not. On another screen, any typing does."""
+    return all(o["received_at"] - _used_at(o) >= long_ago for o in everything if not (o is w and w["video_in_front"]))
 
 
 async def lists(conn) -> dict[str, list[str]]:

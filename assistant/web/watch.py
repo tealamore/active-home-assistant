@@ -13,6 +13,17 @@ from . import fields
 from .server import bad_field, read_json, route
 
 
+def _videos(playing) -> tuple[watcher.Video, ...]:
+    if playing is None:
+        return ()
+    if not isinstance(playing, list) or len(playing) > 50 or not all(isinstance(p, dict) for p in playing):
+        raise bad_field("playing must be a list of video sites.")
+    if not all(isinstance(p.get("in_front"), bool) for p in playing):
+        raise bad_field("playing.in_front must be true or false.")
+    return tuple(watcher.Video(fields.exact(p.get("site"), "playing.site", 253), p["in_front"],
+                               fields.moment(p.get("since"), "playing.since")) for p in playing)
+
+
 def _report(data: dict) -> watcher.Report:
     front = data.get("front")
     if not isinstance(front, dict) or front.get("kind") not in watcher.KINDS:
@@ -22,7 +33,9 @@ def _report(data: dict) -> watcher.Report:
     if not isinstance(stopping := data.get("stopping", False), bool):
         raise bad_field("stopping must be true or false.")
     report = watcher.Report(run_id=fields.uuid(data.get("run_id"), "run_id"), seq=seq,
-                            sent_at=fields.moment(data.get("sent_at"), "sent_at"), stopping=stopping, kind=front["kind"])
+                            sent_at=fields.moment(data.get("sent_at"), "sent_at"), stopping=stopping, kind=front["kind"],
+                            videos=_videos(data.get("playing")),
+                            idle_seconds=fields.whole(data.get("idle_seconds"), "idle_seconds", 0, 2**31 - 1) or 0)
     if report.kind != "game":
         return report   # any name that came with it is dropped here
     return replace(report, game=fields.typed(front.get("name"), "front.name"),
@@ -34,7 +47,6 @@ class Watch:
         self.service = service
 
     async def state(self, request: Request):
-        """`playing` and `idle_seconds` are for videos, which come later."""
         report, now = _report(await read_json(request)), request.app.state.now()
         async with request.app.state.pool.connection() as conn:
             # The key says which computer it is.

@@ -48,14 +48,29 @@ The key's device says which computer a report is about, so the report itself
 doesn't have to, and one computer's reports never change another's. A report whose
 `seq` isn't higher than the last one of the same `run_id` is ignored.
 
-Only the newest report is kept, and only a game's name. Anything else is just
-`browser`, `other`, `blocked` or `none`, and a name sent with those is dropped.
-`playing` and `idle_seconds` are ignored for now.
+Only the newest report is kept, and only the name of a game or of a site in
+`video_sites`. Anything else is just `browser`, `other`, `blocked` or `none`, and a
+name sent with those is dropped. `idle_seconds` is how long ago you last typed or
+clicked, never what.
 
 A game in front for 20 seconds starts a session, on whichever computer
 ([`assistant/sessions.py`](../assistant/sessions.py)). The app then asks how long you'll
 play, and rings when the time is up. A break of up to 10 minutes is still the same
 session. A watcher that sends nothing for 90 seconds counts as gone.
+
+A video is a session too, and it's asked about after 15 minutes of watching.
+You're watching if it has sound and
+
+- it's the tab you're in, and you're not typing on another computer, or
+- you haven't typed or clicked anywhere for 5 minutes, whichever screen it's on.
+
+With a video on while you type somewhere else, you're working: that never starts a
+question, and nudges still come. Watching ends after 5 minutes of that, or 10
+minutes without the video. A game wins over a video. In place of No plan, the
+question offers `working` ("I'm working"), which keeps videos quiet for an hour.
+Games still ask, and nudges come again after 30 minutes. A video that you fell
+asleep with leaves the morning alone until you type or click. The times are in
+[`assistant/settings.py`](../assistant/settings.py).
 
 The lists of games, programs and sites are the same for every computer. See and
 change them with:

@@ -14,7 +14,7 @@ from datetime import datetime, time, timedelta
 from . import crossed, pick, settings, views
 from .decide import decide
 from .pick import Unit
-from .timeutil import is_quiet
+from .timeutil import is_quiet, last_quiet_end
 
 RULE = "nudge"   # in the suggestions table
 
@@ -38,12 +38,10 @@ async def clock(conn, now: datetime, tz) -> Clock:
     done = min(last["crossed_at"], now) if last else None
     cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
     nudged = (await cur.fetchone())["at"]
-    start, end = await settings.quiet_hours(conn)
-    woke = datetime.combine(now.astimezone(tz).date(), end, tzinfo=tz)
-    if woke > now:
-        woke -= timedelta(days=1)
+    woke = last_quiet_end(now, (await settings.quiet_hours(conn))[1], tz)
     rested = await settings.rest_until(conn)
-    cur = await conn.execute("SELECT max(ended_at) AS at FROM sessions")   # a game ends
+    cur = await conn.execute(   # a game ends, or a video that was long enough to ask about
+        "SELECT max(ended_at) AS at FROM sessions WHERE kind = 'game' OR ((asked OR version > 0) AND NOT background)")
     played = (await cur.fetchone())["at"]
     starts = [t for t in (done, nudged, woke, rested, played) if t is not None and t <= now]
     started = max(starts)
@@ -58,7 +56,9 @@ async def held_back(conn, now: datetime, tz) -> bool:
     until = await settings.held_until(conn)   # hungry, tired, out or Not today
     if until is not None and until > now:
         return True
-    # A game has its own questions, if your app can show them.
+    if await settings.said_working(conn, now, "working_nudge_minutes"):
+        return True
+    # A game or a video has its own questions, if your app can show them.
     cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
     if await cur.fetchone() is not None:
         return True

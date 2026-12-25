@@ -1,9 +1,12 @@
-"""Games: "How long?", a ring when the time is up, and one chore before you go on.
+"""Games and videos: "How long?", a ring when the time is up, and one chore before you go on.
 
 A session is one time you sat down to play. After 20 seconds the app asks how long. When that time
 is up it rings until you answer: do the chore and come back, snooze, or say what's in the way.
 Without a plan it checks in after 90 minutes. After the chore it asks how long again. Three rings in
 a row without an answer, or one at night, and it stays quiet for the rest of that game.
+
+A video is the same, but it's asked about after 15 minutes of watching. With one in the background while
+you do something else, you aren't watching (watcher.py), and "I'm working" keeps videos quiet for an hour.
 
 `check` compares the watchers' last reports with the session. It runs when a report arrives and
 with the 30-second loop, always holding the questions' lock, so everything here survives a restart.
@@ -18,7 +21,7 @@ from psycopg import sql
 
 from . import pick, settings, views, watcher
 from .chore import Chore
-from .timeutil import is_quiet, quiet_end
+from .timeutil import is_quiet, last_quiet_end, quiet_end
 
 OFF = timedelta(minutes=5)            # not looked at for this long: the assistant itself was off
 NO_CHORE = Chore(None, "a break")     # nothing on your list
@@ -34,6 +37,9 @@ class Sessions:
 
     async def _minutes(self, conn, key: str) -> timedelta:
         return timedelta(minutes=await settings.number(conn, key))
+
+    async def _seconds(self, conn, key: str) -> timedelta:
+        return timedelta(seconds=await settings.number(conn, key))
 
     async def _set(self, conn, s: dict, **columns) -> None:
         """Change the session, here and in the database."""
@@ -88,45 +94,84 @@ class Sessions:
     # ---------- comparing with what the watchers see ----------
 
     async def check(self, conn, now: datetime, last_words: str | None = None) -> None:
-        seen, s = await watcher.look(conn, now, last_words), await self._open(conn)
+        seen, s = await self._look(conn, now, last_words), await self._open(conn)
         gap = await self._minutes(conn, "session_gap_minutes")
+        if await self._left_on(conn, seen, now):
+            seen = watcher.Seen(True)
+            if s is not None and s["kind"] == "video" and not s["paused"]:
+                await self._end(conn, s, now, mention=False)
+                s = None
         if s is not None:
             off, was = now - s["checked_at"] > OFF, s["checked_at"]
             await self._set(conn, s, checked_at=max(now, was))
-            if now - s["seen_at"] > gap and not s["paused"]:
+            if (now - s["seen_at"] > gap or await self._in_background(conn, s, seen)) and not s["paused"]:
                 # With the assistant off, a mention now would come out of nowhere.
                 await self._end(conn, s, now, mention=not off)
                 s = None
-        if s is None:
-            # A report from before you said you'd stopped doesn't start another.
-            cur = await conn.execute("SELECT 1 FROM sessions WHERE ended_at >= %s LIMIT 1", (seen.at,))
-            if seen.since is None or await cur.fetchone() is not None:
+        if s is not None and (s["kind"], seen.kind) == ("video", "game") and not s["paused"]:
+            if now - seen.since < await self._seconds(conn, "game_seconds"):
                 return
-            s = {"id": uuid4(), "kind": "game", "name": seen.game, "started_at": seen.since, "seen_at": seen.at, "checked_at": now}
+            await self._end(conn, s, now, mention=False)   # the game asks instead
+            s = None
+        if s is None:
+            cur = await conn.execute(
+                "SELECT max(ended_at) FILTER (WHERE kind = %s) AS ended,"
+                " max(CASE kind WHEN 'game' THEN seen_at ELSE ended_at END) AS before FROM sessions", (seen.kind,))
+            last = await cur.fetchone()
+            # A report from before you said you'd stopped doesn't start another.
+            if seen.kind is None or (last["ended"] is not None and last["ended"] >= seen.at):
+                return
+            # A video counts from the end of the one before, and from when you left your last game.
+            since = max(seen.since, last["before"]) if last["before"] is not None and seen.kind == "video" else seen.since
+            s = {"id": uuid4(), "kind": seen.kind, "name": seen.name, "started_at": since, "seen_at": since, "checked_at": now}
             cur = await conn.execute(
                 "INSERT INTO sessions (id, kind, name, started_at, seen_at, checked_at) VALUES (%(id)s, %(kind)s, %(name)s,"
                 " %(started_at)s, %(seen_at)s, %(checked_at)s) RETURNING *", s)
             s = await cur.fetchone()
-        if seen.since is not None:
-            await self._playing(conn, s, seen.at, now)
-        elif seen.watching:
-            await self._away(conn, s, now, sure=last_words is not None)
+        if seen.kind == s["kind"]:
+            await self._playing(conn, s, seen, now)
+        elif seen.heard:
+            await self._away(conn, s, now, sure=last_words is not None, background=seen.background)
 
-    async def _playing(self, conn, s: dict, seen_at: datetime, now: datetime) -> None:
+    async def _look(self, conn, now: datetime, last_words: str | None = None) -> watcher.Seen:
+        """What the watchers see. For an hour after "I'm working", no video counts."""
+        seen = await watcher.look(conn, now, last_words)
+        if seen.kind == "video" and await settings.said_working(conn, now, "working_minutes"):
+            return watcher.Seen(True)
+        return seen
+
+    async def _in_background(self, conn, s: dict, seen: watcher.Seen) -> bool:
+        """The video is still on, but you've been using something else for 5 minutes. One click isn't using it."""
+        return (s["kind"] == "video" and seen.background
+                and seen.used_at - s["seen_at"] >= await self._minutes(conn, "video_away_minutes"))
+
+    async def _left_on(self, conn, seen: watcher.Seen, now: datetime) -> bool:
+        """A video that you fell asleep with: nothing's been typed or clicked since quiet hours ended."""
+        if seen.kind != "video" or await settings.number(conn, "overnight_videos"):
+            return False
+        start, end = await settings.quiet_hours(conn)
+        return not is_quiet(now, start, end, self.tz) and seen.used_at < last_quiet_end(now, end, self.tz)
+
+    async def _playing(self, conn, s: dict, seen: watcher.Seen, now: datetime) -> None:
         back = s["closed"]
-        await self._set(conn, s, seen_at=max(seen_at, s["seen_at"]), away_since=None, closed=False)
+        # If you went away in between, or the PC slept, only what came after that counts as watching.
+        all_along = s["away_since"] is None and seen.at - s["seen_at"] < watcher.FRESH
+        since = s["seen_at"] if all_along else max(s["seen_at"], seen.since)
+        await self._set(conn, s, seen_at=max(seen.at, s["seen_at"]), away_since=None, closed=False,
+                        watched=s["watched"] + max(seen.at - since, timedelta()))
         if back:
             await self._come_back(conn, s, now)
         await self._ask_how_long(conn, s, now)
 
-    async def _away(self, conn, s: dict, now: datetime, sure: bool) -> None:
-        """Something else is in front. That's only news once it lasts, or at once if the PC is going off."""
+    async def _away(self, conn, s: dict, now: datetime, sure: bool, background: bool) -> None:
+        """Something else is in front, or the video stopped. That's only news once it lasts, or at once if the
+        PC is going off. A video that's still on in the background changes nothing for the first 5 minutes."""
         if s["away_since"] is None:
             await self._set(conn, s, away_since=now)
-        waited = now - s["away_since"] >= timedelta(seconds=await settings.number(conn, "closed_seconds"))
-        if s["closed"] or s["paused"] or not (waited or sure):
+        waited = now - s["away_since"] >= await self._seconds(conn, "closed_seconds")
+        if s["closed"] or s["paused"] or (background and s["kind"] == "video") or not (waited or sure):
             return
-        # A phone that never heard of this game needs no push, here or when it ends.
+        # A phone that never heard of it needs no push, here or when it ends.
         await self._set(conn, s, closed=True, version=s["version"] + (s["asked"] or s["version"] > 0))
         gone_at = s["seen_at"] + await self._minutes(conn, "session_gap_minutes")
         # A ring still to come waits: it shows only if you're back by then.
@@ -149,7 +194,7 @@ class Sessions:
         cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (s["ring_question_id"],))
         ring = await cur.fetchone()
         if ring is None:   # it never got an answer to "How long?"
-            await self._set(conn, s, asked=s["muted"], version=s["version"] + 1)
+            await self._set(conn, s, asked=s["muted"], version=s["version"] + (s["asked"] or s["version"] > 0))
         elif ring["status"] == "open":
             at = max(s["ring_at"], now)
             await conn.execute("UPDATE questions SET show_at = %s, expires_at = %s WHERE id = %s",
@@ -160,7 +205,7 @@ class Sessions:
                             snoozes_left=ring["snoozes_left"])
 
     async def _end(self, conn, s: dict, now: datetime, mention: bool) -> None:
-        """You've stopped playing. If a chore was waiting for the break, mention it once, without ringing."""
+        """You've stopped. If a chore was waiting for the break, mention it once, without ringing."""
         cur = await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id = %s"
                                  " RETURNING kind, asked_already", (s["id"],))
         promised = any(q["kind"] == "time_up" and (s["planned"] or q["asked_already"]) for q in await cur.fetchall())
@@ -169,15 +214,18 @@ class Sessions:
         chore = self._chore(s)
         if mention and promised and chore != NO_CHORE:
             hold = await settings.held_until(conn)   # you were hungry, say
-            await self.questions.ask(conn, "nudge", chore, f"Done playing? Time for {chore.name}.", now, snoozes_left=2,
+            done = "Done watching" if s["kind"] == "video" else "Done playing"
+            await self.questions.ask(conn, "nudge", chore, f"{done}? Time for {chore.name}.", now, snoozes_left=2,
                                      show_at=max(hold or now, now), lasts=await self._minutes(conn, "nudge_lasts_minutes"))
 
     # ---------- asking ----------
 
     async def _ask_how_long(self, conn, s: dict, now: datetime) -> UUID | None:
         """Ask, unless it's too soon or something says to stay quiet. Then it's asked once that ends."""
-        if (s["asked"] or s["paused"] or s["muted"]
-                or now - s["started_at"] < timedelta(seconds=await settings.number(conn, "game_seconds"))
+        video = s["kind"] == "video"
+        early = (s["watched"] < await self._minutes(conn, "video_minutes") if video
+                 else now - s["started_at"] < await self._seconds(conn, "game_seconds"))
+        if (s["asked"] or s["paused"] or s["muted"] or early
                 or await self._quiet_until(conn, now) is not None or not await self.questions.shown_by_app(conn, "how_long")):
             return None
         hold = await settings.held_until(conn)
@@ -187,8 +235,9 @@ class Sessions:
             return None   # you're eating, or in the middle of a chore
         await self._set(conn, s, asked=True, planned=False, ring_at=None, heads_up_at=None, ring_question_id=None,
                         gid=None, chore=None, subtask=None, block_minutes=None)
-        text = f"Playing {s['name']}. How long?" if s["name"] else "How long will you play?"
-        return await self.questions.ask(conn, "how_long", None, text, now, session_id=s["id"],
+        doing = "Watching" if video else "Playing"
+        text = f"{doing} {s['name']}. How long?" if s["name"] else "How long will you play?"
+        return await self.questions.ask(conn, "how_long", None, text, now, session_id=s["id"], about_video=video,
                                         lasts=await self._minutes(conn, "how_long_lasts_minutes"))
 
     async def _quiet_until(self, conn, now: datetime) -> datetime | None:
@@ -240,6 +289,11 @@ class Sessions:
         return True
 
     async def how_long(self, conn, s: dict, option: str, at: datetime, now: datetime) -> UUID | None:
+        if option == "working":   # the video is only on in the background, whatever it looks like
+            await settings.put(conn, "working_since", at.isoformat())
+            await self._set(conn, s, background=True)
+            await self._end(conn, s, now, mention=False)
+            return None
         if option == "no_plan":
             await self._check_in(conn, s, at, now)
             return None
@@ -282,8 +336,8 @@ class Sessions:
         await self._set(conn, s, paused=False, asked=not ask, planned=False, ring_at=None, heads_up_at=None,
                         ring_question_id=None, gid=None, chore=None, subtask=None, block_minutes=None,
                         version=s["version"] + 1)
-        seen = await watcher.look(conn, now)
-        if seen.since is None:
+        seen = await self._look(conn, now)
+        if seen.kind != s["kind"]:
             return None   # `check` ends it if you don't come back
         await self._set(conn, s, seen_at=seen.at, away_since=None, closed=False)
         return await self._ask_how_long(conn, s, now)

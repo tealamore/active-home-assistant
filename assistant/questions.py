@@ -38,7 +38,7 @@ LABELS = {
     "morning": {"move": "Move to tomorrow", "bump": "Move them to today", "undo": "Undo", "keep": "Keep the plan"},
     "deadline": {"completed": "Completed", "snooze": "Snooze 1 hour", "dismiss": "Dismiss"},
     "timer": {"ok": "OK"}, "brief": {"ok": "OK"}, "notice": {"ok": "OK"},
-    "how_long": {"60": "1 hour", "120": "2 hours", "no_plan": "No plan"},
+    "how_long": {"60": "1 hour", "120": "2 hours", "no_plan": "No plan", "working": "I'm working"},
     "pick_chore": {"task": "This one"},
     # Your phone offers "stopped" by itself, when it rings and can't reach us.
     "time_up": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this", "stopped": "I've stopped"},
@@ -77,6 +77,8 @@ def options(q: dict) -> list[str]:
     ids = list(labels(q))
     if q["kind"] == "time_up":
         ids.remove("stopped")
+    if q["kind"] == "how_long":
+        ids.remove("no_plan" if q["about_video"] else "working")
     if q["kind"] in ("nudge", "time_up") and not q["snoozes_left"]:
         ids.remove("snooze")
     if q["kind"] == "nudge" and not q["asked_for"]:
@@ -151,7 +153,7 @@ class Questions(Asker):
     def __init__(self, tz, phone, engine, bandit, morning):
         super().__init__(phone)
         self.tz, self.workflows, self.bandit, self.morning = tz, engine, bandit, morning
-        self.sessions = Sessions(self, tz)   # games
+        self.sessions = Sessions(self, tz)   # games and videos
 
     @asynccontextmanager
     async def _alone(self, conn):
