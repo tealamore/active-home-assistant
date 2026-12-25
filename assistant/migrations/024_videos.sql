@@ -8,6 +8,8 @@ ALTER TABLE watchers
 
 ALTER TABLE sessions DROP CONSTRAINT sessions_kind_check;
 ALTER TABLE sessions ADD CONSTRAINT sessions_kind_check CHECK (kind IN ('game', 'video'));
-ALTER TABLE sessions ADD COLUMN watched interval NOT NULL DEFAULT '0';   -- how much of it you were watching
+ALTER TABLE sessions
+    ADD COLUMN watched     interval NOT NULL DEFAULT '0',      -- how much of it you were watching
+    ADD COLUMN background  boolean NOT NULL DEFAULT false;     -- you said "I'm working"
 
 ALTER TABLE questions ADD COLUMN about_video boolean NOT NULL DEFAULT false;   -- "How long?" offers "I'm working"

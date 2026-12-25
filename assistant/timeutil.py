@@ -82,6 +82,12 @@ def quiet_end(now: datetime, start: time, end: time, tz: ZoneInfo) -> datetime:
     return candidate
 
 
+def last_quiet_end(now: datetime, end: time, tz: ZoneInfo) -> datetime:
+    """The last time quiet hours ended, at or before `now`."""
+    today = datetime.combine(now.astimezone(tz).date(), end, tzinfo=tz)
+    return today if today <= now else datetime.combine(today.date() - timedelta(days=1), end, tzinfo=tz)
+
+
 def fmt_duration(d: timedelta) -> str:
     mins = int(d.total_seconds() // 60)
     h, m = divmod(mins, 60)

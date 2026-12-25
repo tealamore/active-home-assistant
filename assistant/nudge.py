@@ -14,7 +14,7 @@ from datetime import datetime, time, timedelta
 from . import crossed, pick, settings, views
 from .decide import decide
 from .pick import Unit
-from .timeutil import is_quiet
+from .timeutil import is_quiet, last_quiet_end
 
 RULE = "nudge"   # in the suggestions table
 
@@ -38,13 +38,10 @@ async def clock(conn, now: datetime, tz) -> Clock:
     done = min(last["crossed_at"], now) if last else None
     cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
     nudged = (await cur.fetchone())["at"]
-    start, end = await settings.quiet_hours(conn)
-    woke = datetime.combine(now.astimezone(tz).date(), end, tzinfo=tz)
-    if woke > now:
-        woke -= timedelta(days=1)
+    woke = last_quiet_end(now, (await settings.quiet_hours(conn))[1], tz)
     rested = await settings.rest_until(conn)
     cur = await conn.execute(   # a game ends, or a video that was long enough to ask about
-        "SELECT max(ended_at) AS at FROM sessions WHERE kind = 'game' OR asked OR version > 0")
+        "SELECT max(ended_at) AS at FROM sessions WHERE kind = 'game' OR ((asked OR version > 0) AND NOT background)")
     played = (await cur.fetchone())["at"]
     starts = [t for t in (done, nudged, woke, rested, played) if t is not None and t <= now]
     started = max(starts)

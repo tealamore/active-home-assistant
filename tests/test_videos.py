@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from tests.test_questions import UTC, ids, nudge, rows
-from tests.test_sessions import at, google, now, nudges, passes, pushed, reply, world   # noqa: F401  (fixtures too)
+from tests.test_sessions import NOON, at, google, now, nudges, passes, pushed, reply, world   # noqa: F401  (fixtures too)
 from tests.test_new_day import put
 from tests.test_watcher import laptop   # noqa: F401
 
@@ -191,6 +191,21 @@ async def test_a_game_ends_the_plan_for_a_video(world, pc):
     assert (await now(world))[0]["kind"] == "video"
 
 
+async def test_a_video_after_a_game_gets_its_own_15_minutes(world, pc):
+    """It was on the other screen all along, and with a controller nothing is typed."""
+    pc.play(in_front=False)
+    await world.pc.open()
+    await minutes(world, 1, pc)
+    await reply(world, (await now(world))[1], "120")
+    await minutes(world, 60, pc)
+    world.pc.game = None
+    await minutes(world, 14, pc)
+    session, q = await now(world)
+    assert session is None and (q is None or q["kind"] == "nudge")
+    await minutes(world, 2, pc)
+    assert (await now(world))[1]["text"] == "Watching youtube.com. How long?"
+
+
 async def test_a_game_that_opens_while_you_do_the_chore(world, pc):
     ring = await ringing(world, pc)
     _, doing = await reply(world, ring, "doing")
@@ -288,6 +303,23 @@ async def test_games_still_ask_while_youre_working(world, pc):
     assert (await now(world))[1]["text"] == "Playing The Witcher 3. How long?"
 
 
+async def test_nudges_still_come_when_you_say_it_every_hour(world, pc):
+    """One as soon as you've said it, since nothing's been crossed off today, and then every 90 minutes."""
+    await put(world, "nudges_a_day", 6)
+    await put(world, "explore_percent", 0)
+    pc.play(in_front=True)
+    said, nudged = [], []
+    for minute in range(1, 300):
+        await minutes(world, 1, pc)
+        _, q = await now(world)
+        if q is not None and q["kind"] == "how_long":
+            await reply(world, q, "working")
+            said.append(minute)
+        if len(await rows(world, "SELECT 1 FROM suggestions WHERE rule = 'nudge'")) > len(nudged):
+            nudged.append(minute)
+    assert said == [15, 75, 135, 195, 255] and nudged == [16, 106, 196, 286]
+
+
 async def test_im_working_is_only_for_videos(world, pc):
     q = await asked(world, pc)
     assert (await world.phone.post(q, "no_plan")).status_code == 400
@@ -305,6 +337,35 @@ async def test_im_working_said_with_no_signal(world, pc):
     assert await reply(world, q, "working", answered_at=tapped.strftime(UTC)) == (None, None)
     assert await rows(world, "SELECT value #>> '{}' FROM settings WHERE key = 'working_until'") == [
         ((tapped + timedelta(hours=1)).isoformat(),)]
+
+
+# ---------- left on overnight ----------
+
+async def the_morning(world, pc) -> list[tuple]:
+    """Quiet hours are from 13:00 to 15:00. You fall asleep at 13:20 without having said how long.
+    Returns what's asked or rings from 15:00 to 16:00."""
+    await put(world, "quiet_hours", {"start": "13:00", "end": "15:00"})
+    await asked(world, pc)
+    await minutes(world, 64, pc)
+    pc.touch()
+    await minutes(world, 160, pc)
+    return await rows(world, "SELECT DISTINCT kind FROM questions WHERE session_id IS NOT NULL AND told_at >= %s",
+                      NOON + timedelta(hours=3))
+
+
+async def test_a_video_left_on_overnight_leaves_the_morning_alone(world, pc):
+    assert await the_morning(world, pc) == []
+    assert (await now(world))[0] is None
+    pc.touch()
+    await minutes(world, 14, pc)
+    assert (await now(world))[0] is None
+    await minutes(world, 2, pc)
+    assert (await now(world))[1]["kind"] == "how_long"
+
+
+async def test_a_video_left_on_overnight_can_count(world, pc):
+    await put(world, "overnight_videos", 1)
+    assert await the_morning(world, pc) == [("time_up",)]
 
 
 # ---------- nudges ----------

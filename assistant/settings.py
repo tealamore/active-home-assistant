@@ -44,6 +44,7 @@ NUMBERS = {
     "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
     "video_away_minutes": 5,             # using something else this long: you've stopped watching
     "working_minutes": 60,               # "I'm working": no questions about videos
+    "overnight_videos": 0,               # 1: one left on overnight counts in the morning, before you touch the PC
     # Games (sessions.py), in minutes unless they say otherwise.
     "game_seconds": 20,                  # in a game before asking
     "how_long_lasts_minutes": 5,         # "How long?" ignored this long counts as No plan

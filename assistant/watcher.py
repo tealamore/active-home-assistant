@@ -89,7 +89,8 @@ class Seen:
     name: str | None = None
     since: datetime | None = None
     at: datetime | None = None        # when that was reported
-    working_at: datetime | None = None   # a video plays in the background: when you last typed or clicked
+    background: bool = False          # a video is on, but you're doing something else
+    used_at: datetime | None = None   # with a video on: when you last typed or clicked
 
 
 async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
@@ -109,9 +110,10 @@ async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
     long_ago = timedelta(minutes=await settings.number(conn, "video_idle_minutes"))
     watched = [w for w in videos if _watching(w, seen, long_ago)]
     if not watched:
-        return Seen(True, working_at=used_at)
+        return Seen(True, background=True, used_at=used_at)
     first = min(watched, key=lambda w: w["video_since"])
-    return Seen(True, "video", first["video"], max(first["video_since"], used_at), max(w["received_at"] for w in watched))
+    return Seen(True, "video", first["video"], max(first["video_since"], used_at),
+                max(w["received_at"] for w in watched), used_at=used_at)
 
 
 def _used_at(w: dict) -> datetime:
