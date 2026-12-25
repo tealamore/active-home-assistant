@@ -22,7 +22,7 @@ from .new_day import NewDay
 from .notify import Notifier, SendError
 from .nudge import Nudger
 from .questions import Questions
-from .web import app as web_app, plugin, server, updates as web_updates, watch
+from .web import app as web_app, controls, plugin, server, updates as web_updates, watch
 
 log = logging.getLogger(__name__)
 
@@ -244,8 +244,8 @@ def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
         pool, config.tz, service.questions, service.pusher, service.new_day, asana, service.sync_once, service.sync_lock)
     service.nudger = Nudger(pool, config.tz, service.questions, service.pusher, service.bandit, service.sync_once)
     api = server.build_api(
-        pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *watch.routes(),
-                         *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
+        pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *controls.routes(service),
+                         *watch.routes(), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
         hosts=config.api_hosts, version=updates.own_version())
     return Assembly(app, service, engine, asana, reporter, notifier, api)
 
