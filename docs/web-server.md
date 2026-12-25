@@ -78,7 +78,7 @@ device needs a GitHub key.
 | `GET /updates/addon.json` | none | Mozilla's update list for the Firefox add-on |
 | `GET /updates/addon/{version}.xpi` | none | The signed add-on |
 | `GET /v1/restart-ok` | the updater's | `{"ok": true}`, or `{"ok": false, "after": time}` while something is due in the next 15 minutes, a game's ring included. `after` is null while updates are paused. |
-| `POST /v1/updates/result` | the updater's | `{"part", "version", "status"}`. `rolled_back` and `failed` send you a message, once. |
+| `POST /v1/updates/result` | the updater's | `{"part", "version", "status"}`. `rolled_back` and `failed` send you a message, once. So does `updated` with `"late": true`, for one that was cut off and finished later. |
 
 - `GET /v1/health` has the assistant's own `version`, or 0 if you built it by hand.
 - Versions are whole numbers that only go up. Each build has a `build.json` with

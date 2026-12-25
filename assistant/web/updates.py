@@ -92,7 +92,7 @@ class Updates:
         if version is None or status not in ("updated", "rolled_back", "failed"):
             raise bad_field("version must be a version number, and status updated, rolled_back or failed.")
         async with request.app.state.pool.connection() as conn:
-            news = await updates.result(conn, part, version, status, request.app.state.now())
+            news = await updates.result(conn, part, version, status, request.app.state.now(), late=data.get("late") is True)
         if news is not None:
             await self.service.tell(news)
 
