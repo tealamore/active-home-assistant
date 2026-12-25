@@ -227,7 +227,8 @@ async def test_google_refuses_the_pushes_and_nothing_is_lost(world):
     await world.tick(minutes=30)   # still within the hour
     assert world.sent == []
     await world.tick(minutes=31)
-    assert len(world.sent) == 1 and await world.asked("workflow") == ["Reminder: Washer's done."]
+    assert [push["data"]["type"] for push in world.sent] == ["check", "question"]   # it tries before it pushes
+    assert await world.asked("workflow") == ["Reminder: Washer's done."]
 
 
 async def test_with_no_phone_they_wait_in_the_app(world):

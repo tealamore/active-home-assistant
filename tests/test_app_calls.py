@@ -359,13 +359,52 @@ async def test_wrong_firebase_settings(world, caplog, wrong):
     await world.tick(minutes=59)
     assert world.google.pushes == []
     await world.tick(minutes=2)
-    assert len(world.google.pushes) == 1   # and not the notice, which no longer holds
+    assert [p["data"]["type"] for p in world.google.pushes] == ["check", "question"]   # and not the notice
     assert await world.asked("notice") == [] and await pushes() == "on"
     setattr(world.google, wrong, 403)   # and once more if it breaks again
     world.google.good = "taken back"
     await ask(world)
     await world.tick(minutes=1)
     assert await world.asked("notice") == [push.REFUSED]
+
+
+async def test_refused_until_google_takes_a_push(world):
+    """Also once the app has seen all that was waiting, so that nothing is left to push."""
+    async def pushes():
+        return (await world.phone.http.get("/v1/status")).json()["pushes"]
+    await connect(world)
+    await ask(world)
+    world.google.status = 403
+    await world.tick(seconds=30)
+    await world.phone.http.get("/v1/questions?status=open")   # the app is opened
+    for _ in range(3):
+        await world.tick(minutes=61)
+        assert await pushes() == "refused"
+    world.google.status = 503   # not a yes either
+    await world.tick(minutes=61)
+    assert await pushes() == "refused"
+    world.google.status = 200
+    await world.tick(seconds=30)
+    assert [p["data"] for p in world.google.pushes] == [{"type": "check"}] and await pushes() == "on"
+    assert world.google.pushes[0]["android"]["priority"] == "NORMAL" and await world.asked("notice") == []
+    await world.tick(minutes=61)
+    assert len(world.google.pushes) == 1   # once is enough
+
+
+async def test_a_phone_that_is_gone_while_google_refuses(world):
+    await connect(world)
+    await ask(world)
+    world.google.status = 403
+    await world.tick(seconds=30)
+    world.google.status = 404
+    for _ in range(2):
+        await world.tick(minutes=61)
+    assert await rows(world, "SELECT count(*) FROM phone") == [(0,)]
+    world.google.status = 200
+    await connect(world, "phone-2")
+    await ask(world)
+    await world.tick(seconds=30)
+    assert [p["data"]["type"] for p in world.google.pushes] == ["check", "question"]
 
 
 async def test_firebase_settings_fixed_and_the_assistant_restarted(world):

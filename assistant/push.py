@@ -6,7 +6,8 @@ asks the assistant for the rest, so Google never sees a task or a question.
 `Pusher.run` runs with the 30-second loop and right after a nudge. It announces the current
 question unless the app has it already, from an answer's reply or by asking. A push that didn't get
 through is tried again as long as its question stands. If Google refuses them, which only you can
-fix, the app says so, your reminders wait in it, and it tries once an hour.
+fix, the app says so and your reminders wait in it. Once an hour it then tries {"type": "check"},
+which the app ignores, until Google takes one.
 """
 from __future__ import annotations
 
@@ -161,13 +162,23 @@ class Pusher:
             return
         async with self._one_at_a_time:
             if self.phone.refused is not None:
-                if now - self.phone.refused < REFUSED_FOR:
+                if now - self.phone.refused < REFUSED_FOR or not await self._check(now):
                     return
-                self.phone.refused = None
             await self._push_session()
             for _ in range(20):   # more can wait half a minute
                 if not await self._push_one(now):
                     return
+
+    async def _check(self, now: datetime) -> bool:
+        """Whether Google takes pushes again. What was waiting may have been seen in the app by now, so
+        this doesn't need any."""
+        async with self.pool.connection() as conn:
+            push_token = await self._push_token(conn)
+        if push_token is None or not await self._send(push_token, {"type": "check"}, False, now):
+            return False
+        async with self.pool.connection() as conn:
+            await self._took(conn)
+        return True
 
     async def _push_session(self) -> None:
         """Tell the phone to set its alarm again, or that the game closed."""
@@ -193,28 +204,35 @@ class Pusher:
             push_token = await self._push_token(conn) if q is not None else None
         if push_token is None:
             return False
-        failed = None
-        try:   # with no connection held, since Google can take a while
-            await self.phone.firebase.send(push_token, {"type": "question", "id": str(q["id"])}, urgent=q["alert"] != "silent")
-        except PushError as e:
-            failed = e
-        if failed is not None and failed.transient:
-            log.warning("push not sent, trying again soon: %s", failed)
-            return False
-        if failed is not None and failed.gone:
-            await self._gone(push_token)
-            return False
-        if failed is not None:
-            log.warning("push refused, trying again in an hour: %s", failed)
-            await self._refused(now)
+        # With no connection held, since Google can take a while.
+        if not await self._send(push_token, {"type": "question", "id": str(q["id"])}, q["alert"] != "silent", now):
             return False
         async with self.pool.connection() as conn:
             await self.questions.told(conn, q["id"], now)
-            if not self._works:   # so this no longer holds
-                await conn.execute("UPDATE questions SET status = 'expired' WHERE status = 'open' AND kind = 'notice'"
-                                   " AND text = %s", (REFUSED,))
-        self._works = True
+            await self._took(conn)
         return True
+
+    async def _send(self, push_token: str, data: dict[str, str], urgent: bool, now: datetime) -> bool:
+        """Whether Google took it. If not, this deals with why."""
+        try:
+            await self.phone.firebase.send(push_token, data, urgent)
+            return True
+        except PushError as e:
+            failed = e
+        if failed.transient:
+            log.warning("push not sent, trying again soon: %s", failed)
+        elif failed.gone:
+            await self._gone(push_token)
+        else:
+            log.warning("push refused, trying again in an hour: %s", failed)
+            await self._refused(now)
+        return False
+
+    async def _took(self, conn) -> None:
+        if not self._works:   # so this no longer holds
+            await conn.execute("UPDATE questions SET status = 'expired' WHERE status = 'open' AND kind = 'notice'"
+                               " AND text = %s", (REFUSED,))
+        self._works, self.phone.refused = True, None
 
     async def _gone(self, push_token: str) -> None:
         """The app was removed, say. Opening it again connects it, and what it hasn't seen is pushed then."""

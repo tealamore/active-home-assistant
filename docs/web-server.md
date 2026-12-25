@@ -22,7 +22,7 @@ phone ring.
 | Obsidian's key is used to reach the rest of your Asana | Only the plugin's own calls are answered, with only the fields it sends, for tasks on your list. Nothing from the request's path or query is passed on. |
 | A program's key leaks | Each key opens only its own program's calls. Every device has its own, so `revoke watcher laptop` stops a lost laptop's watcher at once and nothing else. Revoke each program on that device. |
 | Someone guesses a key | Keys are 256 random bits. After 20 wrong ones in a minute, wrong keys get a 429. The right key keeps working, so guessing can't lock you out. |
-| Google reads the pushes | They hold only a random id. The app fetches the rest from here. |
+| Google reads the pushes | They hold a random id at most. The app fetches the rest from here. |
 | Someone copies the database or a backup | It holds only SHA-256 hashes of the keys. The backup still has your tasks and habits, so keep it private. |
 | Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each key. 50 connections at once, and one that makes no call for 10 seconds is closed. A download may take longer, as long as it moves. |
 | Odd input | Bodies with text or numbers that can't be stored are refused. Handlers check each field. Database values are always passed as parameters. |
@@ -135,7 +135,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 | `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |
 | `PUT /v1/rest` | `{"minutes"}` or `{"tonight": true}` starts a rest, 0 ends it: `{"rest_until"}` |
-| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` when Google won't take them), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
+| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until

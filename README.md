@@ -7,27 +7,44 @@ so [connect it](#connect-the-app-the-watcher-and-obsidian) right after the first
 
 ## Run it
 
-```sh
-cp .env.example .env   # fill in your Asana token and a database password
-docker compose up -d --build
-docker compose logs -f assistant
-```
+On Windows, in PowerShell:
 
-**Your time zone:** set `TZ` in `.env`, for example `America/New_York`. Quiet hours,
-the start of the day and every time you see go by it.
+1. **Install** [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
+   and [Git](https://git-scm.com/downloads/win), and start Docker Desktop. In its
+   **Settings > General**, turn on **Start Docker Desktop when you sign in to your
+   computer**, so that the assistant is back after a restart.
+2. **Get the code:**
+
+   ```powershell
+   git clone https://github.com/tealamore/active-home-assistant.git
+   cd active-home-assistant
+   cp .env.example .env
+   notepad .env
+   ```
+
+3. **Fill in `.env`** and save it:
+   - `ASANA_PAT`: a token from [Asana's developer page](https://app.asana.com/0/my-apps).
+   - `POSTGRES_PASSWORD`: what `[guid]::NewGuid().ToString("N")` prints. Use only letters and
+     digits. Don't change it later, because the database keeps the one from its first start.
+   - `TZ`: your time zone. Quiet hours, the start of the day and every time you see go by it.
+4. **Start it:**
+
+   ```powershell
+   docker compose up -d --build
+   docker compose logs -f assistant
+   ```
+
+   The log says `started` when it runs, and what's wrong if it doesn't. **Ctrl + C** closes
+   the log, not the assistant. <http://127.0.0.1:8420/v1/health> then shows `"ok":true`.
+5. **Take `NEW_DATABASE=true` out of `.env`** and run `docker compose up -d`. It lets the
+   assistant start on an empty database. If it ever stops with "The database is empty" later,
+   your data is under another Docker project name, and the message says how to get back to it.
+
+On Linux or a Mac it's the same, with your own editor and `openssl rand -hex 24` for the password.
 
 **After you change `.env`**, run `docker compose up -d`. Once you have the
 [updater](docs/updater.md), run `python -m updater restart` instead: the other one
 would start the version in this folder, which can be an old one.
-
-**After a restart of the PC** the containers start by themselves, but only once Docker
-runs. In Docker Desktop, open **Settings > General** and turn on **Start Docker Desktop
-when you sign in to your computer**.
-
-On an empty database it only starts with `NEW_DATABASE=true` in `.env`, which the
-example has. Take that out after the first start: if the assistant ever stops with
-"The database is empty" later, your data is under another Docker project name, and
-the message says how to get back to it.
 
 The stack is three containers: `assistant` (Python 3.12), `db` (Postgres 16,
 named volume `pgdata`) and `web`, which only passes port 8420 through to the
@@ -69,14 +86,17 @@ while the assistant is off. To go back, restore the two old settings.
 **Your phone:** to be woken for a nudge, it needs a free Firebase project. In
 the Firebase console, open **Project settings**, then **Service accounts**, and
 generate a new private key. Copy `project_id`, `client_email` and `private_key`
-from the file it gives you into `.env`, and delete the file. Without this, nothing
+from the file it gives you into `.env`, each without the comma after it, and delete the
+file. The app needs a file from the same project, and [its own
+guide](https://github.com/tealamore/nudge-android#pushes) says how. Without this, nothing
 nudges you, and you only see your reminders when you open the app. If one of the three
 is wrong, it's the same, and the app says so when you open it. `docker compose logs
 assistant` says so too.
 
 A program on another device, like your phone or laptop, can't use `127.0.0.1`. It
-reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in
-`.env`.
+reaches this PC through Tailscale: run `tailscale serve --bg 8420` here, and add this PC's
+Tailscale name to `API_HOSTS` in `.env`. [The app's
+guide](https://github.com/tealamore/nudge-android#connect-it-to-your-assistant) has every step.
 
 ## Updates by themselves
 
