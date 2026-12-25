@@ -113,8 +113,8 @@ async def compose(conn, now: datetime, tz) -> Message | None:
 
 
 class Morning:
-    def __init__(self, pool, tz, questions, pusher, new_day, asana, copy_asana, lock):
-        self.pool, self.tz, self.questions, self.pusher = pool, tz, questions, pusher
+    def __init__(self, pool, tz, asker, new_day, asana, copy_asana, lock):
+        self.pool, self.tz, self.asker = pool, tz, asker
         self.new_day, self.asana, self.copy_asana, self.lock = new_day, asana, copy_asana, lock
 
     async def run(self, now: datetime) -> None:
@@ -139,7 +139,7 @@ class Morning:
     async def _time_to(self, conn, now: datetime, day) -> bool:
         first, last = [datetime.combine(day, time(await settings.number(conn, key)), tzinfo=self.tz)
                        for key in ("add_up_hour", "add_up_until_hour")]
-        if not first <= now < last or not await self.pusher.shows(conn, "morning"):
+        if not first <= now < last or not await self.asker.shown_by_app(conn, "morning"):
             return False
         cur = await conn.execute("SELECT added_up_at, bumped_at FROM new_days WHERE day = %s", (day,))
         today = await cur.fetchone()
@@ -152,7 +152,7 @@ class Morning:
     async def ask(self, conn, message: Message, now: datetime, told: str | None = None) -> UUID:
         tomorrow = datetime.combine(now.astimezone(self.tz).date() + timedelta(days=1), time(), tzinfo=self.tz)
         text = f"{told} {message.text}" if told else message.text
-        return await self.questions.ask(conn, "morning", None, text, now, alert=message.alert,
+        return await self.asker.ask(conn, "morning", None, text, now, alert=message.alert,
                                         lasts=tomorrow - now, task_gids=tuple(message.gids))
 
     # ---------- answers ----------

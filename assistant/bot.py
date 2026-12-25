@@ -125,7 +125,7 @@ def error_handler(reporter):
 
 
 def build_app(token: str, chat_id: int, commands: list[Command], bot_data: dict,
-              reporter=None, request=None) -> Application:
+              request=None) -> Application:
     """`request` swaps Telegram's HTTP layer; the integration tests pass one that talks to a stub."""
     async def post_init(app: Application) -> None:
         await app.bot.set_my_commands([BotCommand(c.name, c.description) for c in commands])
@@ -153,6 +153,4 @@ def build_app(token: str, chat_id: int, commands: list[Command], bot_data: dict,
         app.add_handler(CommandHandler(c.name, c.handler))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    if reporter is not None:
-        app.add_error_handler(error_handler(reporter))
     return app

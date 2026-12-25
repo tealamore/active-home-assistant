@@ -112,14 +112,14 @@ def words(unit: Unit, first: bool, counted: Clock, now: datetime, tz) -> tuple[s
 class Nudger:
     """`copy_asana` brings our copy of Asana up to date. Runs with the 30-second loop."""
 
-    def __init__(self, pool, tz, questions, pusher, bandit, copy_asana):
+    def __init__(self, pool, tz, questions, bandit, copy_asana):
         self.pool, self.tz, self.questions = pool, tz, questions
-        self.pusher, self.bandit, self.copy_asana = pusher, bandit, copy_asana
+        self.bandit, self.copy_asana = bandit, copy_asana
 
     async def run(self, now: datetime) -> bool:
         """Decide, if it's time to. True if it nudged."""
         async with self.pool.connection() as conn:
-            if not await self.pusher.shows(conn, "nudge") or await self._due(conn, now) is None:
+            if not await self.questions.shown_by_app(conn, "nudge") or await self._due(conn, now) is None:
                 return False
         # You may have just crossed something off in Asana itself.
         await self.copy_asana(now)

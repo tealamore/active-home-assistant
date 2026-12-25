@@ -123,37 +123,44 @@ async def connect(conn, push_token: str, app_version: str | None, now: datetime,
     await conn.execute("INSERT INTO phone_kinds SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING", (list(kinds),))
 
 
-class Pusher:
-    """Decides what to push. `firebase` is None when it isn't set up: the app then only sees a
-    question when you open it."""
+class Phone:
+    """Your phone, as far as it can be woken. `firebase` is None when it isn't set up: the app then
+    only sees a question when you open it."""
 
-    def __init__(self, firebase: Firebase | None, pool, questions, notifier):
-        self.firebase, self.pool, self.questions, self.notifier = firebase, pool, questions, notifier
-        self._one_at_a_time = asyncio.Lock()
-        self._refused: datetime | None = None   # when Google last did
-        self._said = False                      # and whether you know
+    def __init__(self, firebase: Firebase | None):
+        self.firebase = firebase
+        self.refused: datetime | None = None   # when Google last did
 
     async def shows(self, conn, kind: str) -> bool:
         """Whether this kind of question can reach the phone, and its app can show it."""
-        if self.firebase is None or self._refused is not None:
+        if self.firebase is None or self.refused is not None:
             return False
         cur = await conn.execute("SELECT 1 FROM phone, phone_kinds WHERE kind = %s", (kind,))
         return await cur.fetchone() is not None
 
-    async def _phone(self, conn) -> str | None:
+
+class Pusher:
+    """Decides what to push."""
+
+    def __init__(self, phone: Phone, pool, questions, notifier):
+        self.phone, self.pool, self.questions, self.notifier = phone, pool, questions, notifier
+        self._one_at_a_time = asyncio.Lock()
+        self._said = False   # whether you know that Google refuses
+
+    async def _push_token(self, conn) -> str | None:
         cur = await conn.execute("SELECT push_token FROM phone")
         row = await cur.fetchone()
         return row and row["push_token"]
 
     async def run(self, now: datetime) -> None:
         """Push everything the app doesn't know about yet."""
-        if self.firebase is None:
+        if self.phone.firebase is None:
             return
         async with self._one_at_a_time:
-            if self._refused is not None:
-                if now - self._refused < REFUSED_FOR:
+            if self.phone.refused is not None:
+                if now - self.phone.refused < REFUSED_FOR:
                     return
-                self._refused = None
+                self.phone.refused = None
             await self._push_session()
             for _ in range(20):   # more can wait half a minute
                 if not await self._push_one(now):
@@ -163,12 +170,13 @@ class Pusher:
         """Tell the phone to set its alarm again, or that the game closed."""
         async with self.pool.connection() as conn:
             s = await self.questions.sessions.untold(conn)
-            phone = await self._phone(conn) if s is not None else None
-        if phone is None:
+            push_token = await self._push_token(conn) if s is not None else None
+        if push_token is None:
             return
         closed = s["closed"] and s["ended_at"] is None
         try:
-            await self.firebase.send(phone, {"type": "session_closed" if closed else "session", "id": str(s["id"])}, urgent=True)
+            await self.phone.firebase.send(
+                push_token, {"type": "session_closed" if closed else "session", "id": str(s["id"])}, urgent=True)
         except PushError as e:
             log.warning("push not sent: %s", e)
             return   # tried again in half a minute. A question's push reports what's wrong.
@@ -179,19 +187,19 @@ class Pusher:
         """True if one was sent and there may be more."""
         async with self.pool.connection() as conn:
             q = await self.questions.untold(conn, now)
-            phone = await self._phone(conn) if q is not None else None
-        if phone is None:
+            push_token = await self._push_token(conn) if q is not None else None
+        if push_token is None:
             return False
         failed = None
         try:   # with no connection held, since Google can take a while
-            await self.firebase.send(phone, {"type": "question", "id": str(q["id"])}, urgent=q["alert"] != "silent")
+            await self.phone.firebase.send(push_token, {"type": "question", "id": str(q["id"])}, urgent=q["alert"] != "silent")
         except PushError as e:
             failed = e
         if failed is not None and failed.transient:
             log.warning("push not sent, trying again soon: %s", failed)
             return False
         if failed is not None and failed.gone:
-            await self._gone(phone, now)
+            await self._gone(push_token, now)
             return False
         if failed is not None:
             log.warning("push refused, using Telegram: %s", failed)
@@ -202,11 +210,11 @@ class Pusher:
             await self.questions.told(conn, q["id"], now)
         return True
 
-    async def _gone(self, phone: str, now: datetime) -> None:
+    async def _gone(self, push_token: str, now: datetime) -> None:
         """The app was removed, say. Reminders it hasn't seen go to Telegram, so that none is lost."""
         async with self.pool.connection() as conn:
             # Unless the app has given a new address meanwhile.
-            cur = await conn.execute("DELETE FROM phone WHERE push_token = %s RETURNING 1", (phone,))
+            cur = await conn.execute("DELETE FROM phone WHERE push_token = %s RETURNING 1", (push_token,))
             if await cur.fetchone() is None:
                 return
             waiting = await self._waiting(conn, now)
@@ -216,7 +224,7 @@ class Pusher:
     async def _use_telegram(self, now: datetime) -> None:
         """Google refuses the pushes, so the Firebase settings are wrong. Until that's fixed, `shows`
         sends reminders to Telegram, and those that wait go there now."""
-        self._refused = now
+        self.phone.refused = now
         async with self.pool.connection() as conn:
             waiting = await self._waiting(conn, now)
         lines = [q["text"] for q in waiting] if self._said else [
@@ -226,7 +234,7 @@ class Pusher:
             if lines:
                 await self.notifier.send("\n".join(lines))
         except Exception:
-            self._refused = None   # nothing arrived, so try all of it again
+            self.phone.refused = None   # nothing arrived, so try all of it again
             raise
         self._said = True
         async with self.pool.connection() as conn:

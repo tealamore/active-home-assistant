@@ -74,10 +74,10 @@ async def _weather_line(conn, now: datetime) -> str:
 @command("status", "Rest, quiet hours, what's coming up, last sync", button="Status", order=70)
 async def cmd_status(update, context):
     data = context.bot_data
-    monitor = data["service"].monitor
+    monitor = data["service"].copy.monitor
     async with data["pool"].connection() as conn:
         wf_lines = [data["workflows"].describe(w) for w in await data["workflows"].open_all(conn)]
         text = await status(conn, now_utc(), data["tz"], monitor.last_success, monitor.failures, wf_lines,
-                            asana_on=data["service"].asana is not None,
+                            asana_on=data["service"].copy.asana is not None,
                             weather_on=data["service"].weather is not None)
     await reply(update, context, text)

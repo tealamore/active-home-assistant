@@ -370,3 +370,33 @@ async def test_two_loops_at_eleven_ask_once(world):
     ask = world.parts.service.morning.run
     await asyncio.gather(ask(world.clock.now), ask(world.clock.now))
     assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'morning'") == [(1,)]
+
+
+# ---------- one at a time with the copy from Asana ----------
+
+async def test_nothing_moves_a_task_while_asana_is_copied(world):
+    """A copy that read the old date would put it back. So whoever changes a task takes the copy's own lock."""
+    lock, alone = world.parts.service.copy.lock, []
+
+    class Watched(list):
+        def append(self, write):
+            alone.append(lock.locked())
+            super().append(write)
+
+    async def wrote(times: int) -> bool:
+        await world.tick(seconds=0)
+        done, alone[:] = list(alone), []
+        return done == [True] * times
+
+    world.asana.writes = Watched()
+    for change in ({"due_on": MON}, {"notes": "Early: no"}):   # in Obsidian
+        r = await world.http["plugin"].put("/asana/tasks/5", json={"data": change})
+        assert r.status_code == 200 and await wrote(1), change
+    await answer(world, await eleven(world), "move", task_gids=["2"])
+    assert await wrote(1)
+    await put(world, "new_day", 1)
+    world.clock.now = datetime(2026, 12, 14, 6, 1, tzinfo=timezone.utc)   # 12:01 AM
+    assert await wrote(3)   # Research, Garage and Paint
+    ((id,),) = await rows(world, "SELECT id FROM day_changes WHERE name = 'Paint (200)'")
+    await world.parts.service.new_day.undo(id, world.clock.now)
+    assert await wrote(1)
