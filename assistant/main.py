@@ -10,6 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import completion, db, push, rules, scheduler, updates, weather
+from .adding import Adder
 from .errors import ErrorReporter
 from .workflows import Engine
 from .bandit import shadow
@@ -102,6 +103,7 @@ class Service:
     new_day: NewDay         # finishes and moves tasks at 12:01 AM, once it's turned on
     morning: Morning        # adds up the day at 11 AM
     nudger: Nudger          # decides when nothing's getting crossed off
+    adder: Adder            # adds tasks from the app to Asana
     weather: weather.WeatherClient | None   # None without LATITUDE and LONGITUDE
 
     async def rules_once(self, now: datetime | None = None):
@@ -149,6 +151,7 @@ class Service:
         await self.morning.run(now)
         await self.nudger.run(now)
         await self.pusher.run(now)
+        await self.adder.run(now)   # last, because Asana can take a while
         return fired
 
 
@@ -235,9 +238,10 @@ def assemble(config: Config, pool, asana_transport=None, weather_transport=None,
         pusher=push.Pusher(phone, pool, questions),
         new_day=new_day, morning=morning,
         nudger=Nudger(pool, config.tz, questions, bandit, copy.sync_once),
+        adder=Adder(pool, asana, config.tz, copy.lock),
         weather=make_weather(config, weather_transport))
     api = server.build_api(
-        pool, reporter, [*plugin.routes(copy, config.tz), *web_app.routes(questions), *controls.routes(service),
+        pool, reporter, [*plugin.routes(copy, config.tz), *web_app.routes(questions, service.adder), *controls.routes(service),
                          *watch.routes(service), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
         hosts=config.api_hosts, version=updates.own_version())
     return Assembly(service, engine, asana, reporter, api)

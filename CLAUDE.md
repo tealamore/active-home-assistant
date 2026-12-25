@@ -44,8 +44,9 @@ it does and [docs/web-server.md](docs/web-server.md) for the calls it answers.
 - Every call needs a key, which opens only its own program's calls
   (`web/server.py`). The only ones without a key are health and the Firefox
   add-on's updates. Every field is checked before use (`web/fields.py`).
-- Writes to Asana are only what the user does in the app or Obsidian, and the
-  start of the day once it's turned on (`new_day.py`).
+- Writes to Asana are only what the user does in the app or Obsidian, which
+  includes adding a task in the app (`adding.py`), and the start of the day once
+  it's turned on (`new_day.py`).
   Don't add other Asana writes without asking.
 
 ## Code conventions

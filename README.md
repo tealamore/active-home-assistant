@@ -161,9 +161,15 @@ plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(bl
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
 if a same-named task was done in the last 3 days).
 
-It writes to Asana only when you ask: completing a task in the app, and passing on what you do in Obsidian (above). If Asana is down, a
-completion is kept and tried until it gets there. The start of each day writes there
+It writes to Asana only when you ask: completing or adding a task in the app, and passing on
+what you do in Obsidian (above). If Asana is down, what you completed or added is kept and
+tried until it gets there. The start of each day writes there
 too, once you turn it on, and so does moving tasks to tomorrow when you ask for it.
+
+A task you add in the app is assigned to you, and due on the day it gets to Asana. The minutes
+go in its name, like `Vacuum (15)`. Without them it's on your list but never suggested. With
+`ASANA_PROJECT_GIDS` set it goes into the first of those projects, so anyone who can see that
+project can see it too.
 
 It copies Asana every 10 minutes, right before a nudge, and when you ask for it in the
 app. Setting `ASANA_ENABLED=false` turns the whole Asana integration off: no client is

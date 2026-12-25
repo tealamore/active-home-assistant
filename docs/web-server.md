@@ -8,7 +8,7 @@ make it.
 
 ## What it protects
 
-Your Asana account (the assistant can write to it), your tasks and habits in the
+Your Asana account (the assistant can add, complete and move your tasks), your tasks and habits in the
 database, and your attention: a stranger who can send answers could make the
 phone ring.
 
@@ -124,7 +124,8 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 
-| `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Late tasks count as today's unless the start of the day is on, since that moves them. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, pinned, or left on an old date. Their `pick` is null, and `blocked` says which are blocked. |
+| `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Late tasks count as today's unless the start of the day is on, since that moves them. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, pinned, or left on an old date. Their `pick` is null, and `blocked` says which are blocked. `adding` is what you added that Asana doesn't have yet, and `refused` what it wouldn't have in the last 30 days, each with its `id`, `name` and `minutes`. |
+| `POST /v1/tasks` | `{"id", "name", "minutes"}` adds a task to Asana, assigned to you and due on the day it gets there. `minutes` can be null. The same id never adds a second one. `{"status": "added"}`, or `saved` while Asana can't be reached: it's then tried until Asana has it, or it's in `refused`. A 409 `not_added` means that Asana refused it or is turned off, so keep it yourself. |
 | `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed`. `not_found` means that the subtask was renamed or taken off the list, so nothing was completed. |
 | `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
 | `PUT /v1/device` | Where to wake the phone: `push_token`, `app_version` and `kinds`, the question kinds this version can show. The last phone to call it gets the pushes. |

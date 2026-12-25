@@ -166,7 +166,7 @@ async def test_sync_is_a_fixed_number_of_statements(conn):
         assert await sync(conn, AsanaClient("tok", workspace_gid="1", transport=fake_asana([many])), NOW) == 250
     finally:
         conn.execute = real
-    assert len(statements) == 13
+    assert len(statements) == 14
     cur = await real("SELECT count(*) AS n FROM task_projects")
     assert (await cur.fetchone())["n"] == 250
 
