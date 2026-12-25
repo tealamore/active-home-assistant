@@ -96,25 +96,15 @@ def _chore(q: dict, prefix: str = "") -> Chore | None:
                  q["then_block" if prefix else "block_minutes"])
 
 
-class Questions:
-    def __init__(self, tz, engine=None, bandit=None):
-        self.tz, self.workflows, self.bandit = tz, engine, bandit
-        self.pusher = None    # knows which kinds your phone can show
-        self.sessions = Sessions(self, tz)   # games
-        self.morning = None   # does what you answer to the morning question
+class Asker:
+    """Puts a question in the app. The parts that only ask need no more than this."""
 
-    @asynccontextmanager
-    async def _alone(self, conn):
-        """One change at a time: an answer, the timer loop and a second phone can all arrive at once."""
-        async with conn.transaction():
-            await conn.execute("SELECT pg_advisory_xact_lock(hashtext('questions'))")
-            yield
-
-    # ---------- asking ----------
+    def __init__(self, phone):
+        self.phone = phone   # knows which kinds it can show
 
     async def shown_by_app(self, conn, kind: str) -> bool:
         """Whether a question of this kind goes to the app. If not, a reminder goes to Telegram."""
-        return self.pusher is not None and await self.pusher.shows(conn, kind)
+        return await self.phone.shows(conn, kind)
 
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
@@ -147,6 +137,31 @@ class Questions:
             await conn.execute("INSERT INTO question_tasks VALUES (%s, %s, %s)", (id, i, gid))
         return id
 
+    async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
+        """The open question about this workflow, if any."""
+        cur = await conn.execute("SELECT id FROM questions WHERE workflow_id = %s AND status = 'open'"
+                                 " ORDER BY show_at DESC LIMIT 1", (workflow_id,))
+        row = await cur.fetchone()
+        return row and row["id"]
+
+
+class Questions(Asker):
+    """What becomes of the questions: which one shows, what you answer, and what follows from that."""
+
+    def __init__(self, tz, phone, engine, bandit, morning):
+        super().__init__(phone)
+        self.tz, self.workflows, self.bandit, self.morning = tz, engine, bandit, morning
+        self.sessions = Sessions(self, tz)   # games
+
+    @asynccontextmanager
+    async def _alone(self, conn):
+        """One change at a time: an answer, the timer loop and a second phone can all arrive at once."""
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext('questions'))")
+            yield
+
+    # ---------- asking ----------
+
     async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
                     reasons: tuple[str, ...] = (), lasts: timedelta | None = None) -> UUID:
         async with self._alone(conn):
@@ -167,8 +182,7 @@ class Questions:
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES ('free', %s, %s, %s, %s, %s)"
                 " RETURNING id", (found.subject_key, now, text, unit.task["id"], unit.task["url"]))
             suggestion = (await cur.fetchone())["id"]
-            if self.bandit is not None:
-                await self.bandit.on_sent(found, now, kind)(conn, suggestion)
+            await self.bandit.on_sent(found, now, kind)(conn, suggestion)
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
                                   asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"))
 
@@ -228,13 +242,6 @@ class Questions:
         cur = await conn.execute("SELECT * FROM questions WHERE show_at <= %s AND (%s OR status = 'open')"
                                  " ORDER BY show_at DESC, created_at DESC LIMIT 50", (now, recent))
         return [await self.view(conn, q, now) for q in await cur.fetchall()]
-
-    async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
-        """The open question about this workflow, if any."""
-        cur = await conn.execute("SELECT id FROM questions WHERE workflow_id = %s AND status = 'open'"
-                                 " ORDER BY show_at DESC LIMIT 1", (workflow_id,))
-        row = await cur.fetchone()
-        return row and row["id"]
 
     async def view(self, conn, q: dict, now: datetime) -> dict:
         """A question as the app gets it. If it's due, it needs no push after this."""
@@ -384,7 +391,7 @@ class Questions:
             return
         await conn.execute("UPDATE suggestions SET response = %s, responded_at = %s, snooze_until = %s WHERE id = %s",
                            (response, now, until, sid))
-        if self.bandit is not None and outcome is not None:
+        if outcome is not None:
             await self.bandit.resolve_suggestion(conn, sid, outcome, now)
 
     async def _on_nudge(self, conn, q, a, at, now, named) -> UUID | None:
@@ -523,7 +530,7 @@ class Questions:
             until = now + await self._time(conn, "running_minutes")
             machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until,
                                            WORKFLOWS)
-            if machine in WORKFLOWS and self.workflows is not None:
+            if machine in WORKFLOWS:
                 await self.workflows.start(conn, machine, now)   # its own reminders take it from here
             else:
                 await crossed.record_step(conn, q["gid"], f"{q['name']}: started", now)

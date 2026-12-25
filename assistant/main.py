@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import bot, commands, completion, db, push, rules, scheduler, updates, weather
 from .commands import timer
@@ -21,7 +23,7 @@ from .morning import Morning
 from .new_day import NewDay
 from .notify import Notifier, SendError
 from .nudge import Nudger
-from .questions import Questions
+from .questions import Asker, Questions
 from .web import app as web_app, controls, plugin, server, updates as web_updates, watch
 
 log = logging.getLogger(__name__)
@@ -47,33 +49,18 @@ async def every(seconds: float, fn, name: str, reporter=None) -> None:
         await asyncio.sleep(seconds)
 
 
-class Service:
-    """The background work, separate from wiring so it can be tested with fakes."""
+class AsanaCopy:
+    """Keeps our copy of your Asana tasks up to date. `asana` is None when it's turned off."""
 
-    def __init__(self, pool, asana, notifier, tz, handlers: dict | None = None, reporter=None):
-        self.pool = pool
-        self.asana = asana
-        self.notifier = notifier
-        self.messenger = notifier   # for plain messages: the app, once it can show them
-        self.tz = tz
-        self.handlers = handlers or {}
+    def __init__(self, pool, asana: AsanaClient | None, messenger, reporter):
+        self.pool, self.asana, self.messenger, self.reporter = pool, asana, messenger, reporter
         self.monitor = SyncMonitor()
-        self.sync_lock = asyncio.Lock()  # held while Asana is read and copied; see also web/plugin.py
-        self.reporter = reporter
-        self.on_failed = None
-        self.workflows = None
-        self.weather = None  # a WeatherClient when LATITUDE/LONGITUDE are set
-        self.new_day = None     # finishes and moves tasks at 12:01 AM, once it's turned on
-        self.questions = None   # what the app asks
-        self.pusher = None      # wakes the phone for them
-        self.morning = None     # adds up the day at 11 AM
-        self.nudger = None      # and decides when nothing's getting crossed off
-        self.bandit = None   # the learned nudges (shadow mode by default)
+        self.lock = asyncio.Lock()   # held while Asana is read and copied; see also web/plugin.py
 
     async def sync_once(self, now: datetime | None = None) -> str:
         if self.asana is None:
             return ASANA_OFF
-        async with self.sync_lock:
+        async with self.lock:
             return await self._sync(now or datetime.now(timezone.utc))
 
     async def refresh(self, now: datetime | None = None) -> bool:
@@ -86,7 +73,7 @@ class Service:
             async with self.pool.connection() as conn:
                 n = await sync(conn, self.asana, now)
         except Exception as e:  # report, don't crash the loop
-            if not isinstance(e, AsanaError) and self.reporter is not None:
+            if not isinstance(e, AsanaError):
                 await self.reporter.report("the Asana sync", e)  # not an Asana outage: a bug
             reason = str(e) if isinstance(e, AsanaError) else type(e).__name__
             log.warning("Asana sync failed: %s", reason)
@@ -99,23 +86,42 @@ class Service:
             await _try_send(self.messenger, msg)
         return f"Synced {n} tasks from Asana."
 
+
+@dataclass
+class Service:
+    """The background work, with all the parts it needs. `assemble` makes them."""
+    pool: object
+    tz: ZoneInfo
+    copy: AsanaCopy
+    notifier: Notifier      # Telegram, for messages with buttons
+    messenger: Messenger    # plain messages: to the app, if it can show them
+    reporter: ErrorReporter
+    handlers: dict          # what to do when a scheduled event is due
+    on_failed: Callable     # and when it keeps failing
+    workflows: Engine
+    bandit: Bandit          # the learned nudges
+    questions: Questions    # what the app asks
+    pusher: push.Pusher     # wakes the phone for them
+    new_day: NewDay         # finishes and moves tasks at 12:01 AM, once it's turned on
+    morning: Morning        # adds up the day at 11 AM
+    nudger: Nudger          # decides when nothing's getting crossed off
+    weather: weather.WeatherClient | None   # None without LATITUDE and LONGITUDE
+
     async def rules_once(self, now: datetime | None = None):
         """One pass of the nudge rules (R1 to R5), run every RULES_SECONDS. Open workflows
         such as laundry are passed in so the morning brief can mention them."""
         now = now or datetime.now(timezone.utc)
         await self._start_day(now)
         async with self.pool.connection() as conn:
-            lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)] if self.workflows else []
+            lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)]
             # Once your phone is connected, the app suggests tasks instead (nudge.py).
-            suggest = self.pusher is None or not await self.pusher.shows(conn, "nudge")
+            suggest = not await self.questions.shown_by_app(conn, "nudge")
             return await rules.run_once(conn, self.notifier, now, self.tz, lines, bandit=self.bandit, suggest=suggest,
                                         app=self.questions)
 
     async def _start_day(self, now: datetime) -> None:
         """Before anything is sent, so that no list or nudge shows yesterday's tasks. A bug in it is
         reported and must not hold up your timers."""
-        if self.new_day is None:
-            return
         try:
             await self.new_day.run(now)
         except Exception as e:
@@ -144,15 +150,11 @@ class Service:
         await self._start_day(now)
         async with self.pool.connection() as conn:
             fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter)
-        if self.questions is not None:
-            async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
-                await self.questions.settle(conn, now)
-        if self.morning is not None:
-            await self.morning.run(now)
-        if self.nudger is not None:
-            await self.nudger.run(now)
-        if self.pusher is not None:
-            await self.pusher.run(now)
+        async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
+            await self.questions.settle(conn, now)
+        await self.morning.run(now)
+        await self.nudger.run(now)
+        await self.pusher.run(now)
         return fired
 
 
@@ -166,8 +168,8 @@ def make_asana(config: Config, transport=None) -> AsanaClient | None:
 def background_loops(service: Service, reporter) -> list:
     loops = [every(SCHEDULER_SECONDS, service.scheduler_once, "scheduler", reporter),
              every(RULES_SECONDS, service.rules_once, "rules", reporter)]
-    if service.asana is not None:
-        loops.append(every(SYNC_SECONDS, service.sync_once, "asana sync", reporter))
+    if service.copy.asana is not None:
+        loops.append(every(SYNC_SECONDS, service.copy.sync_once, "asana sync", reporter))
     if service.weather is not None:
         loops.append(every(WEATHER_SECONDS, service.weather_once, "weather", reporter))
     return loops
@@ -203,48 +205,57 @@ def make_weather(config: Config, transport=None) -> weather.WeatherClient | None
     return weather.WeatherClient(config.latitude, config.longitude, transport=transport)
 
 
+def make_firebase(config: Config, transport=None) -> push.Firebase | None:
+    """Without its settings, nothing is pushed."""
+    if config.firebase_key is None:
+        return None
+    return push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, transport)
+
+
 def assemble(config: Config, pool, telegram_request=None, asana_transport=None,
              weather_transport=None, firebase_transport=None) -> Assembly:
     """Wire everything together. run() uses it as is; the integration tests swap only the HTTP
     layers of the services it calls, so they exercise exactly this wiring."""
     asana = make_asana(config, asana_transport)
-    reporter = ErrorReporter(None)
     app = bot.build_app(config.telegram_token, config.telegram_chat_id, commands.all_commands(), {
         "pool": pool, "tz": config.tz, "config": config,
-    }, reporter, telegram_request)
+    }, telegram_request)
+
+    # What the rest uses to reach you
     notifier = Notifier(app.bot, config.telegram_chat_id)
-    questions = Questions(config.tz)
-    messenger = reporter.notifier = Messenger(notifier, pool, questions)
-    service = Service(pool, asana, notifier, config.tz, reporter=reporter)
-    service.questions, service.messenger = questions, messenger
-    engine = questions.workflows = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
-    service.handlers.update({
-        "timer": timer.timer_handler(notifier, questions),
-        completion.KIND: completion.handler(asana, messenger),
-        completion.SEND: completion.send_handler(asana),
-        completion.MESSAGE: completion.message_handler(messenger),
-        "nudge_again": rules.nudge_again_handler(notifier, questions),
-        **engine.handlers(),
-    })
-    service.on_failed = completion.failed_hook(messenger)
-    service.workflows = engine
-    service.weather = make_weather(config, weather_transport)
-    location = (config.latitude, config.longitude) if config.has_location else None
-    service.bandit = questions.bandit = Bandit(config.tz, location, reporter)
-    service.handlers[shadow.EVENT] = service.bandit.reward_handler()
-    app.bot_data.update(sync_now=service.sync_once, refresh=service.refresh, service=service, notifier=notifier,
-                        workflows=engine, asana=asana, bandit=service.bandit)
-    firebase = None
-    if config.firebase_key is not None:
-        firebase = push.Firebase(config.firebase_project, config.firebase_email, config.firebase_key, firebase_transport)
-    engine.app = questions
-    service.pusher = questions.pusher = push.Pusher(firebase, pool, questions, messenger)
-    service.new_day = NewDay(pool, asana, config.tz, service.refresh, service.sync_lock)
-    service.morning = service.questions.morning = Morning(
-        pool, config.tz, service.questions, service.pusher, service.new_day, asana, service.sync_once, service.sync_lock)
-    service.nudger = Nudger(pool, config.tz, service.questions, service.pusher, service.bandit, service.sync_once)
+    phone = push.Phone(make_firebase(config, firebase_transport))
+    asker = Asker(phone)
+    messenger = Messenger(notifier, pool, asker)
+    reporter = ErrorReporter(messenger)
+    app.add_error_handler(bot.error_handler(reporter))
+
+    copy = AsanaCopy(pool, asana, messenger, reporter)
+    engine = Engine(notifier, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes}, asker)
+    bandit = Bandit(config.tz, (config.latitude, config.longitude) if config.has_location else None, reporter)
+    new_day = NewDay(pool, asana, config.tz, copy.refresh, copy.lock)
+    morning = Morning(pool, config.tz, asker, new_day, asana, copy.sync_once, copy.lock)
+    questions = Questions(config.tz, phone, engine, bandit, morning)
+    service = Service(
+        pool, config.tz, copy, notifier, messenger, reporter,
+        handlers={
+            "timer": timer.timer_handler(notifier, asker),
+            completion.KIND: completion.handler(asana, messenger),
+            completion.SEND: completion.send_handler(asana),
+            completion.MESSAGE: completion.message_handler(messenger),
+            "nudge_again": rules.nudge_again_handler(notifier, asker),
+            shadow.EVENT: bandit.reward_handler(),
+            **engine.handlers(),
+        },
+        on_failed=completion.failed_hook(messenger),
+        workflows=engine, bandit=bandit, questions=questions,
+        pusher=push.Pusher(phone, pool, questions, messenger),
+        new_day=new_day, morning=morning,
+        nudger=Nudger(pool, config.tz, questions, bandit, copy.sync_once),
+        weather=make_weather(config, weather_transport))
+    app.bot_data.update(sync_now=copy.sync_once, refresh=copy.refresh, service=service, notifier=notifier,
+                        workflows=engine, asana=asana, bandit=bandit)
     api = server.build_api(
-        pool, reporter, [*plugin.routes(asana, service), *web_app.routes(service.questions), *controls.routes(service),
+        pool, reporter, [*plugin.routes(copy, config.tz), *web_app.routes(questions), *controls.routes(service),
                          *watch.routes(service), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
         hosts=config.api_hosts, version=updates.own_version())
     return Assembly(app, service, engine, asana, reporter, notifier, api)
@@ -293,8 +304,8 @@ async def run() -> None:
                 await asana.aclose()
             if service.weather is not None:
                 await service.weather.aclose()
-            if service.pusher.firebase is not None:
-                await service.pusher.firebase.aclose()
+            if service.pusher.phone.firebase is not None:
+                await service.pusher.phone.firebase.aclose()
             await pool.close()
 
 

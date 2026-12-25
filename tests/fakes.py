@@ -1,7 +1,10 @@
 """Small stand-ins for sending messages and the connection pool."""
 from contextlib import asynccontextmanager
+from dataclasses import fields
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
+from assistant import main
 from assistant.notify import SendError
 
 
@@ -27,6 +30,22 @@ class FakeNotifier:
 
     def last_buttons(self):
         return {label: data for row in self.sent[-1][1] for label, data in row}
+
+
+class Idle:
+    """A part of the service that has nothing to do: whatever it's asked, the answer is None."""
+
+    def __getattr__(self, name):
+        async def nothing(*args, **kw):
+            return None
+        return nothing
+
+
+def make_service(conn, **parts) -> main.Service:
+    """A Service with only the parts that a test needs."""
+    idle = {f.name: Idle() for f in fields(main.Service)}
+    return main.Service(**{**idle, "pool": FakePool(conn), "tz": ZoneInfo("America/Chicago"), "handlers": {},
+                           "weather": None, **parts})
 
 
 class FakeMessage:

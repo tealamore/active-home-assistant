@@ -66,8 +66,8 @@ class World:
             await self.parts.asana.aclose()
         if self.parts.service.weather is not None:
             await self.parts.service.weather.aclose()
-        if self.parts.service.pusher.firebase is not None:
-            await self.parts.service.pusher.firebase.aclose()
+        if self.parts.service.pusher.phone.firebase is not None:
+            await self.parts.service.pusher.phone.firebase.aclose()
 
     async def restart(self):
         await self.stop()
@@ -95,7 +95,7 @@ class World:
         return await self.parts.service.rules_once(self.clock.now)
 
     async def sync(self):
-        return await self.parts.service.sync_once(self.clock.now)
+        return await self.parts.service.copy.sync_once(self.clock.now)
 
     def replies(self) -> list[str]:
         return self.telegram.texts()

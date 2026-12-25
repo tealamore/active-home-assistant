@@ -69,7 +69,7 @@ class Dev:
         self.asana.status, self.asana.delay = data.get("status", 200), data.get("delay", 0)
         for task in data.get("tasks", []):
             self.asana.add(**{"gid": "1", "name": "", **self.asana.tasks.get(str(task.get("gid")), {}), **task})
-        await self.parts.service.sync_once(self.now())
+        await self.parts.service.copy.sync_once(self.now())
 
     async def nudge(self, request):
         data, now = await server.read_json(request), self.now()
@@ -98,7 +98,7 @@ async def run(url: str) -> None:
         made = {part: await keys.new(conn, part) for part in keys.PARTS}
     dev = Dev(config, pool)
     async with dev.parts.app:
-        await dev.parts.service.sync_once(dev.now())
+        await dev.parts.service.copy.sync_once(dev.now())
         print(json.dumps({"address": f"http://127.0.0.1:{config.api_port}", "keys": made}), flush=True)
         await asyncio.gather(server.serve(dev.parts.api, config.api_host, config.api_port),
                              main.every(1, dev.pass_time, "dev"))

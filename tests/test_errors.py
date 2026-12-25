@@ -1,9 +1,11 @@
 import asyncio
 from types import SimpleNamespace
 
-from assistant import bot, scheduler
+from assistant import bot, main, scheduler
+from assistant.config import Config
 from assistant.errors import REPEAT_WINDOW, ErrorReporter
 from tests.fakes import FakeNotifier, make_update
+from tests.test_integration import ENV
 
 
 class Clock:
@@ -78,6 +80,6 @@ async def test_crashing_scheduled_event_is_reported(conn):
     assert n.sent[0][0].startswith("Unexpected error in the timer event: LookupError")
 
 
-def test_build_app_registers_error_handler():
-    app = bot.build_app("123:abc", 42, [], {"pool": None, "tz": None}, ErrorReporter(FakeNotifier()))
+def test_the_apps_errors_reach_the_reporter():
+    app = main.assemble(Config.from_env(ENV), None).app
     assert len(app.error_handlers) == 1

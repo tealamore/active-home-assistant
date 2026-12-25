@@ -321,7 +321,7 @@ async def test_telegram_is_down_too(world):
 async def test_one_sign_in_lasts_an_hour(world, monkeypatch):
     await connect(world)
     google_time = [1_800_000_000.0]
-    world.parts.service.pusher.firebase._clock = lambda: google_time[0]
+    world.parts.service.pusher.phone.firebase._clock = lambda: google_time[0]
     for _ in range(3):
         await ask(world)
         await world.tick(seconds=30)
@@ -385,7 +385,7 @@ async def test_without_firebase_the_app_still_works(conn, monkeypatch):
         await w.tick(seconds=30)
         assert (await w.phone.current())["kind"] == "nudge"
         async with w.pool.connection() as c:
-            assert not await w.parts.service.pusher.shows(c, "nudge")
+            assert not await w.parts.service.pusher.phone.shows(c, "nudge")
 
 
 @pytest.mark.parametrize("answer", [httpx.ConnectError("no route to 142.0.0.1"), httpx.Response(200, text="<html>"),

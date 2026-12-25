@@ -61,8 +61,8 @@ def _notes(value) -> str:
 
 
 class Plugin:
-    def __init__(self, asana: AsanaClient | None, service):
-        self.asana, self.service = asana, service
+    def __init__(self, copy, tz):
+        self.copy, self.asana, self.tz = copy, copy.asana, tz
         self.listed: set[str] = set()   # tasks it was shown, which can be more than we copy (ASANA_PROJECT_GIDS)
 
     def _asana(self) -> AsanaClient:
@@ -128,7 +128,7 @@ class Plugin:
             raise bad_field("Only completed, due_on or notes can be changed.")
         copied = await self._copied(request, gid)
         if not copied:
-            await self.service.sync_once(request.app.state.now())   # it may be newer than our copy
+            await self.copy.sync_once(request.app.state.now())   # it may be newer than our copy
             copied = await self._copied(request, gid)
             if not copied and gid not in self.listed:
                 raise ApiError(404, "not_found", "There's no such task on your list.")
@@ -146,7 +146,7 @@ class Plugin:
     async def _complete(self, request: Request, asana: AsanaClient, gid: str, copied: bool) -> None:
         if copied and (await self._save(request, gid)
                        # We thought it was done, but it may have been reopened in Asana since our copy.
-                       or await self.service.refresh(request.app.state.now()) and await self._save(request, gid)):
+                       or await self.copy.refresh(request.app.state.now()) and await self._save(request, gid)):
             return
         await asana.complete_task(gid)   # nothing here to save it on, so Asana has to say yes itself
 
@@ -178,22 +178,22 @@ class Plugin:
 
     async def _move(self, request: Request, asana: AsanaClient, gid: str, copied: bool, due_on: str) -> None:
         # Not during a sync: it may have read the old date already, and would put it back.
-        async with self.service.sync_lock:
+        async with self.copy.lock:
             await asana.set_due_on(gid, due_on)
             async with request.app.state.pool.connection() as conn:
                 # Asana drops the time of day when it's given only a date.
                 await tasks.moved(conn, gid, date.fromisoformat(due_on), None,
-                                  request.app.state.now().astimezone(self.service.tz).date())
+                                  request.app.state.now().astimezone(self.tz).date())
 
     async def _describe(self, request: Request, asana: AsanaClient, gid: str, copied: bool, notes: str) -> None:
-        async with self.service.sync_lock:   # as in _move; a pomodoro would even be counted twice
+        async with self.copy.lock:   # as in _move; a pomodoro would even be counted twice
             await asana.set_notes(gid, notes)
             async with request.app.state.pool.connection() as conn:
                 await store_notes(conn, gid, notes, request.app.state.now())
 
 
-def routes(asana: AsanaClient | None, service) -> list[Route]:
-    plugin = Plugin(asana, service)
+def routes(copy, tz) -> list[Route]:
+    plugin = Plugin(copy, tz)
     return [route("GET", "/asana/users/me", "plugin", plugin.me),
             route("GET", "/asana/tasks", "plugin", plugin.tasks),
             route("PUT", "/asana/tasks/{gid}", "plugin", plugin.change)]

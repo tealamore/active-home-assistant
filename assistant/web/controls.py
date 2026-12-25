@@ -61,20 +61,20 @@ class Controls:
             return await self._status(conn, request.app.state.now())
 
     async def sync(self, request: Request):
-        ok = await self.service.refresh(request.app.state.now())
-        return {"status": "ok" if ok else "failed", "last_sync": views.utc(self.service.monitor.last_success)}
+        ok = await self.service.copy.refresh(request.app.state.now())
+        return {"status": "ok" if ok else "failed", "last_sync": views.utc(self.service.copy.monitor.last_success)}
 
     async def _status(self, conn, now: datetime) -> dict:
         start, end = await settings.quiet_hours(conn)
         rest = await settings.rest_until(conn)
-        monitor = self.service.monitor
+        copy, monitor = self.service.copy, self.service.copy.monitor
         return {"rest_until": views.utc(rest) if rest and rest > now else None,
                 "quiet_hours": {"start": f"{start:%H:%M}", "end": f"{end:%H:%M}"},
                 "quiet_now": is_quiet(now, start, end, self.tz),
                 "nudges_today": await nudge.sent_today(conn, now, self.tz),
                 "nudge_cap": await settings.number(conn, "nudges_a_day"),
                 "nudge_engine": NAMES[await shadow.engine(conn)],
-                "asana": {"on": self.service.asana is not None, "last_sync": views.utc(monitor.last_success),
+                "asana": {"on": copy.asana is not None, "last_sync": views.utc(monitor.last_success),
                           "failures": monitor.failures},
                 "weather_updated_at": views.utc(await weather.last_fetch(conn)),
                 "updates": "paused" if await updates.paused(conn) else "on",

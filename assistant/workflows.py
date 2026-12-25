@@ -66,10 +66,10 @@ def choices(state: str) -> dict[str, str]:
 
 
 class Engine:
-    def __init__(self, notifier, tz, overrides: dict[str, int | None] | None = None):
+    def __init__(self, notifier, tz, overrides: dict[str, int | None] | None = None, app=None):
         self.notifier = notifier
         self.tz = tz
-        self.app = None   # the app's questions, once it can show these
+        self.app = app   # asks in the app, if it can show these
         self.overrides = {k: v for k, v in (overrides or {}).items() if v}
 
     # ----- reading -----

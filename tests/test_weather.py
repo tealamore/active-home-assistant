@@ -2,6 +2,7 @@
 database is real. Tries to break it with bad responses, outages and stale data."""
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -10,7 +11,7 @@ import pytest
 from assistant import main, weather
 from assistant.commands import status
 from assistant.config import Config
-from tests.fakes import FakeNotifier, FakePool
+from tests.fakes import FakeNotifier, make_service
 
 CHI = ZoneInfo("America/Chicago")
 NOW = datetime(2026, 12, 12, 18, 20, tzinfo=timezone.utc)
@@ -183,7 +184,8 @@ async def test_outlook_handles_other_time_zones(conn):
 # ---------- the service loop ----------
 
 async def test_weather_once_stores_and_survives_outages(conn, caplog):
-    service = main.Service(FakePool(conn), None, FakeNotifier(), CHI)
+    n = FakeNotifier()
+    service = make_service(conn, notifier=n, messenger=n)
     assert await service.weather_once(NOW) is False  # no location: nothing to do
 
     service.weather = client(Stub())
@@ -194,7 +196,7 @@ async def test_weather_once_stores_and_survives_outages(conn, caplog):
     with caplog.at_level(logging.WARNING):
         assert await service.weather_once(NOW + timedelta(hours=4)) is False
     assert "503" in caplog.text and "41.8" not in caplog.text
-    assert service.notifier.sent == []  # an outage doesn't bother the user
+    assert n.sent == []  # an outage doesn't bother the user
     assert not (await weather.outlook(conn, NOW + timedelta(hours=4))).fresh
 
 
@@ -202,8 +204,7 @@ async def test_weather_once_lets_bugs_reach_the_reporter(conn):
     class Broken:
         async def fetch(self):
             raise KeyError("bug")
-    service = main.Service(FakePool(conn), None, FakeNotifier(), CHI)
-    service.weather = Broken()
+    service = make_service(conn, weather=Broken())
     with pytest.raises(KeyError):
         await service.weather_once(NOW)
 
@@ -215,7 +216,7 @@ async def test_weather_loop_only_with_a_location(conn):
     assert isinstance(w, weather.WeatherClient)
     await w.aclose()
 
-    service = main.Service(FakePool(conn), None, FakeNotifier(), CHI)
+    service = make_service(conn, copy=SimpleNamespace(asana=None))
     for client_, expected in ((None, 2), (object(), 3)):
         service.weather = client_
         loops = main.background_loops(service, None)

@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from assistant import completion, pick, settings, views
-from assistant.questions import Answer, Chore
+from assistant.questions import Answer, Chore, Questions
 from tests.live import live_world
 
 DAY = "2026-12-12"
@@ -581,7 +581,8 @@ async def test_a_restart_changes_nothing(world):
     await world.phone.answer(q, "hungry")
     await world.parts.service.scheduler_once(world.clock.now)
     before = await rows(world, "SELECT id, status, show_at FROM questions ORDER BY id")
-    fresh = type(world.parts.service.questions)(world.parts.service.tz)
+    old = world.parts.service.questions
+    fresh = Questions(old.tz, old.phone, old.workflows, old.bandit, old.morning)
     async with world.pool.connection() as c:
         await fresh.settle(c, world.clock.now)
         assert await rows(world, "SELECT id, status, show_at FROM questions ORDER BY id") == before
