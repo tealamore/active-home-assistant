@@ -380,13 +380,12 @@ class Questions(Asker):
         """Note on the suggestion behind this question how it went: `response` decides whether the task
         is suggested again, and `outcome` is what the models learn from."""
         sid = q["suggestion_id"]
-        if sid is None and q["gid"] is not None:
+        task = await tasks.by_gid(conn, q["gid"]) if sid is None and q["gid"] is not None else None
+        if task is not None:   # a game's ring
             cur = await conn.execute(
-                "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id) SELECT 'app',"
-                " 'asana:' || external_id || ':' || COALESCE(due_on::text, 'None'), %s, %s, id FROM tasks"
-                " WHERE source = 'asana' AND external_id = %s RETURNING id", (now, q["text"], q["gid"]))
-            row = await cur.fetchone()
-            sid = row and row["id"]
+                "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id) VALUES ('app', %s, %s, %s, %s) RETURNING id",
+                (pick.subject(task, now.astimezone(self.tz).date()), now, q["text"], task["id"]))
+            sid = (await cur.fetchone())["id"]
         if sid is None:
             return
         await conn.execute("UPDATE suggestions SET response = %s, responded_at = %s, snooze_until = %s WHERE id = %s",

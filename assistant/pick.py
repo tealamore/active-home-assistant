@@ -42,7 +42,7 @@ class Unit:
 
     @property
     def subject_key(self) -> str:
-        return _subject(self.task, self.day)
+        return subject(self.task, self.day)
 
 
 def name_of(task: dict, subtask: str | None) -> str:
@@ -161,15 +161,15 @@ async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), r
         " ORDER BY due_on, id", (since, day))
     due = [t for t in await cur.fetchall() if not is_pinned(t)]
     machines = await Machines.load(conn, now)
-    return [u for t in due if _subject(t, day) not in excluded
+    return [u for t in due if subject(t, day) not in excluded
             and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
             for u in units(t, day) if machines.place(u) or running]
 
 
-def _subject(task: dict, day: date) -> str:
+def subject(task: dict, day: date) -> str:
     """What you say about it holds for its due date. For a late task it's for that day only: after
     "not today" it can come back tomorrow."""
-    return f"{task['source']}:{task['external_id']}:{max(task['due_on'], day)}"
+    return f"{task['source']}:{task['external_id']}:{max(task['due_on'] or day, day)}"
 
 
 async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
@@ -188,7 +188,7 @@ async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
     done = await _recently_completed(conn, now)
     ahead = []
     for t in await cur.fetchall():
-        if is_pinned(t) or _subject(t, day) in excluded:
+        if is_pinned(t) or subject(t, day) in excluded:
             continue
         last = done.get(base_name(t["name"]))
         if t["gap_days"] and last and now - last < timedelta(days=t["gap_days"]):
