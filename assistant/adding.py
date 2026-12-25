@@ -143,7 +143,9 @@ class Adder:
             # same name and another date too, but it was never due on this one.
             cur = await conn.execute("SELECT external_id FROM tasks WHERE source = 'asana' AND first_due_on = %s", (row["due_on"],))
             moved = {r["external_id"] for r in await cur.fetchall()}
+        def apart(task):
+            return abs(datetime.fromisoformat(task["created_at"]) - row["asked_at"])
         same = [t for t in found if t["name"] == row["name"]
                 and (t["due_on"] == row["due_on"].isoformat() or str(t["gid"]) in moved)
                 and datetime.fromisoformat(t["created_at"]) >= since and str(t["gid"]) not in others]
-        return max(same, key=lambda t: t["created_at"], default=None)
+        return min(same, key=apart, default=None)

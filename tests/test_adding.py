@@ -172,6 +172,18 @@ async def test_two_with_the_same_name_and_both_answers_lost(world):
     assert len({gid for gid, in await rows(world, "SELECT task_gid FROM added_tasks WHERE state = 'sent'")}) == 2
 
 
+async def test_two_with_the_same_name_hours_apart_and_both_answers_lost(world):
+    world.asana.lost_answers = {0}
+    await add(world)
+    world.asana.status = 503
+    await world.tick(hours=2)
+    world.asana.status = 200
+    world.asana.lost_answers.add(len(world.asana.writes))
+    await add(world)
+    await world.tick(hours=1)
+    assert len(named(world, "Vacuum (15)")) == 2 and (await listing(world))["adding"] == []
+
+
 @pytest.mark.parametrize("asana_down", [True, False])
 async def test_the_start_of_the_day_moves_one_whose_answer_got_lost(world, asana_down):
     """Late in the evening the answer gets lost, and nothing is tried until the next morning."""
