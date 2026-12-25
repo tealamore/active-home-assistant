@@ -39,6 +39,7 @@ SAMPLE = [("1", "Research (120)", "Category: research\nSubtasks:\n- [ ] study (3
 class Dev:
     def __init__(self, config: Config, pool):
         self.asana, self.google, self.ahead = StubAsana(), StubFirebase(), timedelta()
+        self.asana.now = self.now
         config = replace(config, firebase_project="fake-project", firebase_email="bot@fake-project.example",
                          firebase_key=self.google.env["FIREBASE_PRIVATE_KEY"])
         self.parts = main.assemble(config, pool, self.asana.transport(), firebase_transport=self.google.transport())

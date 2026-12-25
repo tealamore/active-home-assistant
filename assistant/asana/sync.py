@@ -11,17 +11,21 @@ from . import parse
 from .client import AsanaClient
 
 # The whole batch goes to Postgres as one JSON parameter and is written with
-# set-based statements, so a sync is a fixed 13 statements whatever the task count.
+# set-based statements, so a sync is a fixed 14 statements whatever the task count.
 # `EXCLUDED` is Postgres's name for the row that hit the conflict, i.e. the new values.
+REMOVE_GONE = """
+-- Anything not returned was deleted, unassigned, or completed over 30 days ago.
+DELETE FROM tasks WHERE source = 'asana' AND external_id <> ALL(%(gids)s::text[])
+    -- Asana's list can take a moment to show a task that was just added.
+    AND external_id NOT IN (SELECT task_gid FROM added_tasks WHERE sent_at >= %(just_now)s)
+"""
+
 UPSERT_TASKS = """
 WITH incoming AS (
     SELECT * FROM jsonb_to_recordset(%(rows)s) AS x(
         gid text, name text, due_on date, due_at timestamptz, completed_at timestamptz, url text,
         minutes int, trackable boolean, category text, blocked boolean, early_ok boolean, gap_days int,
         bump_ok boolean, name_key text)
-), removed AS (
-    -- Anything not returned was deleted, unassigned, or completed over 30 days ago.
-    DELETE FROM tasks WHERE source = 'asana' AND external_id NOT IN (SELECT gid FROM incoming)
 )
 INSERT INTO tasks (source, external_id, name, due_on, due_at, completed_at, url, synced_at,
                    minutes, trackable, category, blocked, early_ok, gap_days, bump_ok, guessed_category)
@@ -149,10 +153,9 @@ async def _write(conn: psycopg.AsyncConnection, rows: list[dict], now: datetime)
     subtasks = [{"task_gid": r["gid"], "position": i, **s} for r in rows for i, s in enumerate(r["subtasks"])]
     options = [{"task_gid": r["gid"], "position": i, "option": o}
                for r in rows for i, o in enumerate(r["pick_options"])]
-    not_columns = ("projects", "subtasks", "pick_options", "modified_at")
     await conn.execute(LOG_CATEGORIES, {"log": Jsonb(category_log(rows)), "now": now})
-    await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in not_columns}
-                                                      for r in rows]), "now": now})
+    await conn.execute(REMOVE_GONE, {"gids": [r["gid"] for r in rows], "just_now": now - completion.SYNC_OVERLAP})
+    await _upsert(conn, rows, now)
     await conn.execute(UPSERT_PROJECTS, {"projects": Jsonb(projects)})
     await conn.execute(REPLACE_LINKS[0])
     await conn.execute(REPLACE_LINKS[1], {"links": Jsonb(links)})
@@ -160,6 +163,18 @@ async def _write(conn: psycopg.AsyncConnection, rows: list[dict], now: datetime)
     await conn.execute(REPLACE_CHILDREN[1], {"subtasks": Jsonb(subtasks)})
     await conn.execute(REPLACE_CHILDREN[2])
     await conn.execute(REPLACE_CHILDREN[3], {"options": Jsonb(options)})
+
+
+async def _upsert(conn: psycopg.AsyncConnection, rows: list[dict], now: datetime) -> None:
+    not_columns = ("projects", "subtasks", "pick_options", "modified_at")
+    await conn.execute(UPSERT_TASKS, {"rows": Jsonb([{k: v for k, v in r.items() if k not in not_columns}
+                                                      for r in rows]), "now": now})
+
+
+async def store_new(conn: psycopg.AsyncConnection, task: dict, now: datetime) -> None:
+    """A task that was just added to Asana through us, so that it's on the list right away. The next
+    sync adds the rest, like its project."""
+    await _upsert(conn, [to_row(task, now)], now)
 
 
 async def store_notes(conn: psycopg.AsyncConnection, gid: str, notes: str, now: datetime) -> None:

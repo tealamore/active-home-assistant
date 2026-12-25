@@ -39,6 +39,7 @@ class World:
     def __init__(self, pool, clock: Clock, env: dict):
         self.pool, self.clock, self.env = pool, clock, env
         self.asana = StubAsana()
+        self.asana.now = lambda: self.clock.now
         self.firebase = None  # a StubFirebase, when a test sets one up (with its env)
         self.weather = None  # an httpx.MockTransport for Open-Meteo, when a test sets a location
 

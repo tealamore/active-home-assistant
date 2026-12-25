@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
@@ -22,17 +22,20 @@ class StubAsana:
     def __init__(self):
         self.tasks: dict[str, dict] = {}
         self.completed: list[str] = []
-        self.writes: list[tuple[str, dict]] = []   # every PUT, in order
+        self.writes: list[tuple[str, dict]] = []   # every PUT and POST, in order
         self.workspaces = [{"gid": "1", "name": "Home"}]
         self.delay = 0.0         # seconds before each answer
         self.status = 200        # set to 503 or 429 to simulate an outage
         self.lost_answers: set[int] = set()   # which writes (0 for the first) are saved without us hearing so
         self.requests: list[httpx.Request] = []
         self.tz = ZoneInfo("America/Chicago")      # Asana works out a date in your account's time zone
+        self.now = lambda: datetime.now(timezone.utc)
+        self.refuses: dict[str, int] = {}          # a status for each name of a new task that it won't have
+        self.not_listed_yet: set[str] = set()      # tasks it has, but whose list doesn't show them yet
 
     def add(self, gid: str, name: str, notes: str = "", **fields) -> None:
         self.tasks[gid] = {"gid": gid, "name": name, "notes": notes, "completed": False, "completed_at": None, "modified_at": None,
-                           "due_on": None, "due_at": None, "memberships": [],
+                           "due_on": None, "due_at": None, "memberships": [], "created_at": "2026-01-01T00:00:00.000Z",
                            "permalink_url": f"https://app.asana.com/0/0/{gid}", **fields}
 
     def transport(self) -> httpx.MockTransport:
@@ -40,10 +43,23 @@ class StubAsana:
 
     def _page(self, params) -> dict:
         """completed_since=now leaves completed tasks out, as Asana does. Offsets are positions here."""
-        found = [t for t in self.tasks.values() if params.get("completed_since") != "now" or not t["completed"]]
+        found = [t for t in self.tasks.values() if (params.get("completed_since") != "now" or not t["completed"])
+                 and t["gid"] not in self.not_listed_yet]
         start, limit = int(params.get("offset", 0)), int(params.get("limit", 100))
         after = {"offset": str(start + limit)} if start + limit < len(found) else None
         return {"data": found[start:start + limit], "next_page": after}
+
+    def _create(self, asked: dict) -> httpx.Response:
+        """As Asana does: it needs a place for the task, and makes another one each time."""
+        if asked["name"] in self.refuses or not (asked.get("workspace") or asked.get("projects")):
+            return httpx.Response(self.refuses.get(asked["name"], 400), json={"errors": [{"message": "stub refusal"}]})
+        gid = str(9000 + len(self.tasks))
+        self.add(gid, asked["name"], due_on=asked.get("due_on"), created_at=self.now().isoformat(timespec="milliseconds"),
+                 memberships=[{"project": {"gid": p, "name": f"Project {p}"}} for p in asked.get("projects", [])])
+        self.writes.append((gid, asked))
+        if len(self.writes) - 1 in self.lost_answers:
+            raise httpx.ReadTimeout("stub: the answer got lost")
+        return httpx.Response(201, json={"data": self.tasks[gid]})
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -56,6 +72,8 @@ class StubAsana:
             return httpx.Response(200, json={"data": {"gid": "7", "workspaces": self.workspaces}})
         if request.method == "GET" and path.endswith("/tasks"):
             return httpx.Response(200, json=self._page(request.url.params))
+        if request.method == "POST" and path.endswith("/tasks"):
+            return self._create(json.loads(request.content)["data"])
         if "/tasks/" in path and path.rsplit("/", 1)[-1] not in self.tasks:
             return httpx.Response(404, json={"errors": [{"message": "Not Found"}]})
         if request.method == "GET" and "/tasks/" in path:

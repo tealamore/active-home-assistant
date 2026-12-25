@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.routing import Route
 
-from .. import completion, push, scheduler, views
+from .. import adding, completion, push, scheduler, views
 from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, Questions
 from ..workflows import WORKFLOWS
@@ -24,8 +24,8 @@ def _timer(event: dict) -> dict:
 
 
 class App:
-    def __init__(self, questions: Questions):
-        self.questions = questions
+    def __init__(self, questions: Questions, adder: adding.Adder):
+        self.questions, self.adder = questions, adder
 
     async def current(self, request: Request):
         now = request.app.state.now()
@@ -71,7 +71,19 @@ class App:
         async with request.app.state.pool.connection() as conn:
             listed = await views.choices(conn, now, tz, running=True)
             return {"day": now.astimezone(tz).date().isoformat(), "tasks": listed,
-                    "others": await views.others(conn, now, tz, listed)}
+                    "others": await views.others(conn, now, tz, listed), "adding": await adding.waiting(conn)}
+
+    async def add_task(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        id, name = fields.uuid(data.get("id"), "id"), fields.typed(data.get("name"), "name")
+        if name is None:
+            raise bad_field("name is needed.")
+        minutes = fields.whole(data.get("minutes"), "minutes", 1, 7 * 24 * 60)
+        try:
+            added = await self.adder.add(id, name, minutes, now)
+        except adding.NotAdded as e:
+            raise ApiError(409, "not_added", str(e)) from None
+        return {"status": "added" if added else "saved"}
 
     async def complete(self, request: Request):
         data, now = await read_json(request), request.app.state.now()
@@ -181,13 +193,14 @@ class App:
             raise ApiError(404, "not_found", "There's no such id.") from None
 
 
-def routes(questions: Questions) -> list[Route]:
-    app = App(questions)
+def routes(questions: Questions, adder: adding.Adder) -> list[Route]:
+    app = App(questions, adder)
     return [route("GET", "/v1/current", "app", app.current),
             route("GET", "/v1/questions", "app", app.listing),
             route("GET", "/v1/questions/{id}", "app", app.question),
             route("POST", "/v1/questions/{id}/answer", "app", app.answer),
             route("GET", "/v1/tasks", "app", app.tasks),
+            route("POST", "/v1/tasks", "app", app.add_task),
             route("POST", "/v1/completions", "app", app.complete),
             route("DELETE", "/v1/completions/{id}", "app", app.undo),
             route("PUT", "/v1/device", "app", app.device),

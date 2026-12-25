@@ -52,7 +52,7 @@ async def listing(world) -> dict:
 
 async def test_the_list_is_todays_tasks_in_order(world):
     r = await world.phone.http.get("/v1/tasks")
-    assert r.status_code == 200 and set(r.json()) == {"day", "tasks", "others"} and r.json()["day"] == DAY
+    assert r.status_code == 200 and set(r.json()) == {"day", "tasks", "others", "adding"} and r.json()["day"] == DAY
     assert labels(r.json()) == ["Laundry", "Water plants", "read", "study", "Gym"]
 
 

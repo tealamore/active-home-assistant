@@ -1,4 +1,4 @@
-"""Minimal Asana API client: read tasks; complete, move or describe one.
+"""Minimal Asana API client: read tasks; add one; complete, move or describe one.
 
 Requests only ever go to Asana's API, with the token in the Authorization
 header. Task gids are checked to be numeric before being put in a URL.
@@ -116,6 +116,19 @@ class AsanaClient:
         ws = await self.resolve_workspace()
         return await self._paged("/tasks", {**common, "assignee": "me", "workspace": ws})
 
+    async def create_task(self, name: str, due_on: str) -> dict:
+        """A new task assigned to you. Asking again makes another one."""
+        # With ASANA_PROJECT_GIDS set, only what's in those projects is copied.
+        place = {"projects": [self.project_gids[0]]} if self.project_gids else {"workspace": await self.resolve_workspace()}
+        body = await self._write("POST", "/tasks", {"name": name, "due_on": due_on, "assignee": "me", **place},
+                                 {"opt_fields": TASK_FIELDS})
+        return body["data"]
+
+    async def my_tasks_since(self, since: datetime) -> list[dict]:
+        """The tasks assigned to you that are open, or were completed after `since`."""
+        return await self._paged("/tasks", {"assignee": "me", "workspace": await self.resolve_workspace(),
+                                            "completed_since": since.isoformat(), "opt_fields": f"{TASK_FIELDS},created_at"})
+
     async def complete_task(self, gid: str) -> None:
         await self._put(gid, {"completed": True})
 
@@ -155,11 +168,13 @@ class AsanaClient:
             {"gid": str(w["gid"]), "name": w.get("name", "")} for w in data.get("workspaces", []) if w["gid"] == used]}
 
     async def _put(self, gid: str, data: dict) -> None:
-        gid = check_gid(gid)
+        await self._write("PUT", f"/tasks/{check_gid(gid)}", data)
+
+    async def _write(self, method: str, path: str, data: dict, params: dict | None = None) -> dict:
         try:
-            r = await self._http.put(f"/tasks/{gid}", json={"data": data})
+            r = await self._http.request(method, path, json={"data": data}, params=params)
         except httpx.HTTPError as e:
             raise AsanaError(f"network error: {type(e).__name__}", transient=True) from None
-        if r.status_code != 200:
+        if r.status_code not in (200, 201):
             raise _status_error(r.status_code, "", _reason(r))
-        _body(r)   # a login page also comes with a 200
+        return _body(r)   # a login page also comes with a 200
