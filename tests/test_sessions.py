@@ -207,7 +207,7 @@ async def rings(world, minutes: int) -> int:
     """How often it starts ringing in this time."""
     before, stop = set(), world.clock.now + timedelta(minutes=minutes)
     while world.clock.now < stop:
-        await passes(world, 1)
+        await passes(world, 4, step=240)   # each ring lasts 5 minutes
         _, q = await now(world)
         if q is not None and q["kind"] == "time_up":
             before.add(q["id"])

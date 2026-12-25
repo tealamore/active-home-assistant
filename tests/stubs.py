@@ -177,7 +177,7 @@ class StubFirebase:
     against the service account's public key, and the access token on each push."""
 
     def __init__(self):
-        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=1024)   # quicker than a real one's 2048
         self.pushes: list[dict] = []      # the messages that were accepted
         self.status = 200                 # what the send call answers
         self.sign_in_status = 200
