@@ -113,7 +113,8 @@ Everything is in the app: today's tasks, laundry, timers, **I'm free**, rest, qu
 hours and the status. [docs/web-server.md](docs/web-server.md#the-apps-calls) lists what
 it can ask for.
 
-These come by themselves, and wait in the app until you've answered them:
+These come by themselves. They wait in the app until you've answered them, except that a
+deadline's reminder goes away after a day and the brief after 16 hours:
 
 - **The morning brief**, when quiet hours end.
 - **Deadlines:** a day, 3 hours and an hour before a set time. For a task with only a
