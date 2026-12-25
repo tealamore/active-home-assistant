@@ -336,21 +336,20 @@ async def running(conn, engine, sid: int, now, tz, bandit=None) -> str:
     cur = await conn.execute("SELECT * FROM task_list WHERE id = %s", (s and s["task_id"],))
     task, machines = await cur.fetchone(), await pick.Machines.load(conn, now)
     # The suggestion ends with what it's about: "Got a few minutes? Dishes (15)".
-    machine = task and next((machines.of(u) for u in pick.units(task, s["sent_at"].astimezone(tz).date())
-                             if u.label in s["text"]), None)
-    if machine is None:
+    unit = task and next((u for u in pick.units(task, s["sent_at"].astimezone(tz).date())
+                          if u.label in s["text"] and machines.of(u)), None)
+    if unit is None:
         return "That nudge is gone."
     if bandit is not None:
         await bandit.resolve_suggestion(conn, sid, "done", now)
+    until = now + timedelta(minutes=await settings.number(conn, "running_minutes"))
+    machine = await machines.start(conn, unit, now, until)
     if machine in WORKFLOWS:
         # Not marked done: the same task can hold the later steps, like folding.
         await _set_response(conn, sid, "snoozed", now, now)
         text, _ = await engine.start(conn, machine, now)
         return text
     await _set_response(conn, sid, "done", now)
-    until = now + timedelta(minutes=await settings.number(conn, "running_minutes"))
-    await conn.execute("INSERT INTO running_machines VALUES (%s, %s, %s) ON CONFLICT (machine)"
-                       " DO UPDATE SET started_at = EXCLUDED.started_at, until = EXCLUDED.until", (machine, now, until))
     await crossed.record_step(conn, machine, f"{machine}: started", now)
     return f"Got it. I'll leave the {machine} alone until {until.astimezone(tz):%H:%M}.\n{s['text']}"
 

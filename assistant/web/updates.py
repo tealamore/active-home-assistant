@@ -7,8 +7,7 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from .. import updates
-from . import fields
+from .. import updates, views
 from .server import LOCAL_HOSTS, ApiError, bad_field, read_json, route
 
 ADDON_ID = "pc-watcher-tabs@tealamore"
@@ -83,7 +82,7 @@ class Updates:
             if await updates.paused(conn):
                 return {"ok": False, "after": None}
             after = await updates.in_the_way(conn, now)
-        return {"ok": True} if after is None else {"ok": False, "after": fields.utc(after)}
+        return {"ok": True} if after is None else {"ok": False, "after": views.utc(after)}
 
     async def result(self, request: Request):
         data = await read_json(request)

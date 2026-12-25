@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 
 from .asana.parse import base_name, chunks, display_name, open_subtasks, subtask_display_name, subtask_name, weight
 from .tasks import daily_choice, is_pinned
+from .workflows import WORKFLOWS
 
 AHEAD_DAYS = 7
 
@@ -38,7 +39,11 @@ class Unit:
 
     @property
     def subject_key(self) -> str:
-        return f"{self.task['source']}:{self.task['external_id']}:{self.task['due_on']}"
+        return _subject(self.task)
+
+
+def name_of(task: dict, subtask: str | None) -> str:
+    return subtask_display_name(subtask) if subtask else display_name(task["name"])
 
 
 def units(task: dict, day: date) -> list[Unit]:
@@ -47,7 +52,7 @@ def units(task: dict, day: date) -> list[Unit]:
     suffix = f" → {choice}" if choice else ""
     if subs:
         return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"]) * s["repeats"],
-                     s["minutes"], subtask_display_name(s["text"]), subtask=s["text"])
+                     s["minutes"], name_of(task, s["text"]), subtask=s["text"])
                 for s in subs if s["minutes"] and not s["blocked"]]
     if not task["minutes"]:
         return []
@@ -108,6 +113,19 @@ class Machines:
         unit.self_running = any(r["starts"] for r in steps) if steps else True
         return state in {r["state"] for r in steps} if steps else state == "idle"
 
+    async def start(self, conn, unit: Unit, now: datetime, until: datetime) -> str:
+        """You said it's running: remember that this chore runs by itself. Returns the machine, which is
+        left alone until then, or for as long as a workflow follows it."""
+        machine = self.of(unit)
+        if machine is None:
+            machine = subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])
+            await conn.execute("INSERT INTO self_running VALUES (%s, true, %s)", (machine, machine))
+        if machine not in WORKFLOWS:
+            await conn.execute("INSERT INTO running_machines VALUES (%s, %s, %s) ON CONFLICT (machine)"
+                               " DO UPDATE SET started_at = EXCLUDED.started_at, until = EXCLUDED.until",
+                               (machine, now, until))
+        return machine
+
 
 async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> set[str]:
     """Done, dismissed, or rerolled today, or still snoozed."""
@@ -129,37 +147,44 @@ async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
     return latest
 
 
+async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset()) -> list[Unit]:
+    """Everything due today that can be picked, except these subjects."""
+    day = now.astimezone(tz).date()
+    cur = await conn.execute(
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on = %s ORDER BY id", (day,))
+    due = [t for t in await cur.fetchall() if not is_pinned(t)]
+    machines = await Machines.load(conn, now)
+    return [u for t in due if _subject(t) not in excluded
+            and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
+            for u in units(t, day) if machines.place(u)]
+
+
+def _subject(task: dict) -> str:
+    return f"{task['source']}:{task['external_id']}:{task['due_on']}"
+
+
 async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
     """Today's pickable units, or (if none) units from the next 7 days. Returns (units, getting_ahead)."""
     local = now.astimezone(tz)
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded = await _excluded_subjects(conn, now, day_start)
-    machines = await Machines.load(conn, now)
-    cur = await conn.execute(
-        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on BETWEEN %s AND %s",
-        (day, day + timedelta(days=AHEAD_DAYS)))
-    rows = [t for t in await cur.fetchall() if not is_pinned(t)]
-
-    def ok(t):
-        return f"{t['source']}:{t['external_id']}:{t['due_on']}" not in excluded
-
-    def pickable(t) -> list[Unit]:
-        return [u for u in units(t, day) if machines.place(u)]
-
-    due = [t for t in rows if t["due_on"] == day]
-    today = [u for t in due if ok(t) and (open_subtasks(t["subtasks"]) or not _nests_others(t, due)) for u in pickable(t)]
+    today = await due_today(conn, now, tz, excluded)
     if today:
         return today, False
+    machines = await Machines.load(conn, now)
+    cur = await conn.execute(
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND early_ok"
+        " AND due_on > %s AND due_on <= %s ORDER BY id", (day, day + timedelta(days=AHEAD_DAYS)))
     done = await _recently_completed(conn, now)
     ahead = []
-    for t in rows:
-        if t["due_on"] == day or not t["early_ok"] or not ok(t):
+    for t in await cur.fetchall():
+        if is_pinned(t) or _subject(t) in excluded:
             continue
         last = done.get(base_name(t["name"]))
         if t["gap_days"] and last and now - last < timedelta(days=t["gap_days"]):
             continue
-        ahead += pickable(t)
+        ahead += [u for u in units(t, day) if machines.place(u)]
     return ahead, bool(ahead)
 
 

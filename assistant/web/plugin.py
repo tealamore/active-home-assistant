@@ -18,6 +18,7 @@ from starlette.routing import Route
 from .. import completion
 from ..asana.client import AsanaClient, AsanaError
 from ..asana.sync import store_notes
+from . import fields
 from .server import ApiError, bad_field, error_response, read_json, route
 
 FIELDS = {"gid", "name", "due_on", "completed", "projects.name", "projects.gid", "notes"}
@@ -52,10 +53,11 @@ def _due_on(value) -> str:
 
 
 def _notes(value) -> str:
-    # Postgres can't store a NUL, and half a surrogate pair isn't text anywhere.
-    if not isinstance(value, str) or len(value) > MAX_NOTES or "\0" in value or re.search("[\ud800-\udfff]", value):
-        raise bad_field("notes must be text of at most 65535 characters.")
-    return value
+    if value == "":
+        return value   # a description can be cleared
+    if value is None:
+        raise bad_field("notes must be text.")
+    return fields.exact(value, "notes", MAX_NOTES)
 
 
 class Plugin:

@@ -1,0 +1,389 @@
+"""What the app asks, and what each answer does.
+
+A nudge suggests a chore. Doing it shows a quiet note until it's done. Not this asks what's
+blocking you, once, and the answer decides what comes next: a shower or another chore first
+with this one after it, some quiet time, or nothing until tomorrow.
+
+`ask` opens a question, `answer` handles an answer, and `settle` does what happens when you
+don't answer. Nothing here sends anything: the app reads the current question, and
+`settle` runs with the 30-second timer loop, so all of it survives a restart.
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from uuid import UUID, uuid4
+
+from psycopg.types.json import Jsonb
+
+from . import completion, crossed, pick, settings, tasks, views
+from .timeutil import is_quiet, quiet_end
+from .workflows import WORKFLOWS
+
+LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
+LABELS = {
+    "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this"},
+    "blocked_by": {"shower": "I want to shower", "hungry": "I'm hungry", "tired": "I'm tired", "other": "Other",
+                   "not_today": "Not today", "out": "I'm out"},
+    "after_blocker": {"now": "Now", "60": "In 1 hour", "120": "In 2 hours"},
+    "tiny_task": {"doing": "Doing it", "no": "No thanks"},
+    "in_progress": {"completed": "Completed", "stop": "Stop for now", "running": "It's running", "done": "Done"},
+}
+
+
+@dataclass(frozen=True)
+class Chore:
+    """What a question is about: a task, a part of one, or something you typed (no gid)."""
+    gid: str | None
+    name: str
+    subtask: str | None = None
+    block_minutes: int | None = None
+
+    @classmethod
+    def of(cls, unit: pick.Unit) -> Chore:
+        return cls(unit.task["external_id"], unit.name, unit.subtask, unit.block_minutes)
+
+
+@dataclass(frozen=True)
+class Answer:
+    id: UUID
+    option: str
+    answered_at: datetime
+    gid: str | None = None
+    subtask: str | None = None
+    text: str | None = None
+
+
+class BadAnswer(Exception):
+    """This answer can't be given to this question. Sending it again won't help."""
+
+
+class NoQuestion(Exception):
+    pass
+
+
+def options(q: dict) -> list[str]:
+    ids = list(LABELS[q["kind"]])
+    if q["kind"] == "nudge" and not q["snoozes_left"]:
+        ids.remove("snooze")
+    if q["kind"] == "in_progress":
+        # Something that isn't on your list can't be completed in Asana, only finished.
+        ids = ["done"] if q["gid"] is None else ["completed", "stop", "running"]
+        if q["reminder"]:
+            ids.remove("running")   # it asks about one that was running
+    return ids
+
+
+def _chore(q: dict, prefix: str = "") -> Chore | None:
+    if q[prefix + "name"] is None:
+        return None
+    return Chore(q[prefix + "gid"], q[prefix + "name"], q[prefix + "subtask"],
+                 q["then_block" if prefix else "block_minutes"])
+
+
+class Questions:
+    def __init__(self, tz, workflows=None, bandit=None):
+        self.tz, self.workflows, self.bandit = tz, workflows, bandit
+
+    @asynccontextmanager
+    async def _alone(self, conn):
+        """One change at a time: an answer, the timer loop and a second phone can all arrive at once."""
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext('questions'))")
+            yield
+
+    # ---------- asking ----------
+
+    async def ask(self, conn, kind: str, chore: Chore, text: str, now: datetime, *, alert: str = "normal",
+                  then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
+                  snoozes_left: int = 0, asked_already: bool = False, reminder: bool = False,
+                  suggestion_id: int | None = None, reasons: tuple[str, ...] = ()) -> UUID:
+        """Open a question. One that shows now takes the place of whatever was showing."""
+        id, show_at = uuid4(), show_at or now
+        if show_at <= now:
+            await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
+                               " AND session_id IS NULL AND show_at <= %s", (now,))
+        after = then or Chore(None, None)
+        await conn.execute(
+            "INSERT INTO questions (id, kind, alert, text, created_at, show_at, expires_at, snoozes_left, asked_already,"
+            " reminder, suggestion_id, gid, name, subtask, block_minutes, then_gid, then_name, then_subtask, then_block)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (id, kind, alert, text, now, show_at, show_at + lasts if lasts else None, snoozes_left, asked_already,
+             reminder, suggestion_id, chore.gid, chore.name, chore.subtask, chore.block_minutes,
+             after.gid, after.name, after.subtask, after.block_minutes))
+        for i, reason in enumerate(reasons):
+            await conn.execute("INSERT INTO question_reasons VALUES (%s, %s, %s)", (id, i, reason))
+        return id
+
+    async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
+                    reasons: tuple[str, ...] = ()) -> UUID:
+        async with self._alone(conn):
+            return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2,
+                                  suggestion_id=suggestion_id, reasons=reasons)
+
+    async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
+        """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way."""
+        asked = q["asked_already"] or q["kind"] != "nudge"
+        return await self.ask(conn, "nudge", chore, f"{chore.name}?", now, show_at=max(at, now),
+                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"])
+
+    async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
+        """You're doing it: a quiet note until you say how it went."""
+        text = f"{chore.name} first." if then else f"Doing: {chore.name}"
+        return await self.ask(conn, "in_progress", chore, text, now, alert="silent", then=then,
+                              lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
+
+    async def _time(self, conn, key: str) -> timedelta:
+        return timedelta(minutes=await settings.number(conn, key))
+
+    # ---------- reading ----------
+
+    async def current(self, conn, now: datetime) -> dict | None:
+        """What to show now: the loudest question that's due, then the newest."""
+        cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s", (now,))
+        due = await cur.fetchall()
+        if not due:
+            return None
+        return await self.view(conn, min(due, key=lambda q: (LOUDNESS[q["alert"]], -q["show_at"].timestamp())), now)
+
+    async def get(self, conn, id: UUID, now: datetime) -> dict:
+        cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
+        q = await cur.fetchone()
+        if q is None:
+            raise NoQuestion
+        return await self.view(conn, q, now)
+
+    async def view(self, conn, q: dict, now: datetime) -> dict:
+        """A question as the app gets it."""
+        cur = await conn.execute("SELECT text FROM question_reasons WHERE question_id = %s ORDER BY position", (q["id"],))
+        reasons = [r["text"] for r in await cur.fetchall()]
+        chore, shown = _chore(q), []
+        if q["kind"] == "blocked_by":   # the ones that could have to come first
+            shown = [t for t in await views.choices(conn, now, self.tz)
+                     if (t["gid"], t["pick"]["subtask"]) != (chore.gid, chore.subtask)]
+        elif q["kind"] != "after_blocker" and chore.gid is not None:
+            shown = await views.one(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes)
+        return {"id": str(q["id"]), "kind": q["kind"], "status": q["status"], "session_id": None,
+                "alert": q["alert"], "text": q["text"],
+                "options": [{"id": o, "label": LABELS[q["kind"]][o]} for o in options(q)],
+                "tasks": shown, "changes": [], "allow_text": q["kind"] == "blocked_by", "reasons": reasons,
+                "created_at": views.utc(q["created_at"]), "expires_at": views.utc(q["expires_at"])}
+
+    # ---------- answering ----------
+
+    async def answer(self, conn, id: UUID, a: Answer, now: datetime) -> dict:
+        """Handle an answer and return the reply. The same answer again gets the same reply, and an
+        answer to an old question is ignored, except that something you completed still counts."""
+        async with self._alone(conn):
+            cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
+            q = await cur.fetchone()
+            if q is None:
+                raise NoQuestion
+            cur = await conn.execute("SELECT reply FROM answers WHERE id = %s", (a.id,))
+            before = await cur.fetchone()
+            if before is not None:
+                return before["reply"]
+            if a.option not in LABELS[q["kind"]]:
+                raise BadAnswer(f"{q['kind']} has no such option.")
+            # Your phone may have been offline: what counts is when you tapped.
+            at = min(max(a.answered_at, q["show_at"]), now)
+            if q["status"] == "open":
+                if a.option not in options(q):
+                    raise BadAnswer("That option isn't offered on this question.")
+                named = await self._named(conn, a) if (q["kind"], a.option) == ("blocked_by", "other") else None
+                await conn.execute("UPDATE questions SET status = 'answered' WHERE id = %s", (id,))
+                next_id = await getattr(self, f"_on_{q['kind']}")(conn, q, a, at, now, named)
+                accepted = True
+            else:
+                named = next_id = None
+                accepted = q["kind"] == "in_progress" and a.option == "completed" and q["gid"] is not None
+                if accepted:
+                    await self._complete(conn, q, a, at, now)
+            following = await self.get(conn, next_id, now) if next_id else None
+            reply = {"status": "accepted" if accepted else "ignored", "session": None, "question": following}
+            await conn.execute(
+                "INSERT INTO answers (id, question_id, option, gid, name, answered_at, received_at, accepted, reply)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (a.id, id, a.option, named.gid if named else None, named.name if named else None, a.answered_at, now,
+                 accepted, Jsonb(reply)))
+            return reply
+
+    async def _named(self, conn, a: Answer) -> Chore:
+        """The chore you said has to come first."""
+        if a.gid is None:
+            if not a.text:
+                raise BadAnswer("other needs a task_gid or text.")
+            return Chore(None, a.text)
+        task = await tasks.by_gid(conn, a.gid)
+        if task is None:
+            raise BadAnswer("There's no such task.")
+        for unit in pick.units(task, task["due_on"]):
+            if unit.subtask == a.subtask:
+                return Chore.of(unit)
+        return Chore(a.gid, pick.name_of(task, a.subtask), a.subtask)
+
+    async def _respond(self, conn, q: dict, response: str, outcome: str | None, now: datetime,
+                       until: datetime | None = None) -> None:
+        """Note on the suggestion behind this question how it went: `response` decides whether the task
+        is suggested again, and `outcome` is what the models learn from."""
+        sid = q["suggestion_id"]
+        if sid is None and q["gid"] is not None:
+            cur = await conn.execute(
+                "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id) SELECT 'app',"
+                " 'asana:' || external_id || ':' || COALESCE(due_on::text, 'None'), %s, %s, id FROM tasks"
+                " WHERE source = 'asana' AND external_id = %s RETURNING id", (now, q["text"], q["gid"]))
+            row = await cur.fetchone()
+            sid = row and row["id"]
+        if sid is None:
+            return
+        await conn.execute("UPDATE suggestions SET response = %s, responded_at = %s, snooze_until = %s WHERE id = %s",
+                           (response, now, until, sid))
+        if self.bandit is not None and outcome is not None:
+            await self.bandit.resolve_suggestion(conn, sid, outcome, now)
+
+    async def _on_nudge(self, conn, q, a, at, now, named) -> UUID | None:
+        chore = _chore(q)
+        if a.option == "doing":
+            return await self._start(conn, q, chore, now)
+        if a.option == "snooze":
+            key = "snooze_minutes" if q["snoozes_left"] == 2 else "second_snooze_minutes"
+            until = at + await self._time(conn, key)
+            await self._respond(conn, q, "snoozed", "snoozed", now, until)
+            await self._again(conn, q, chore, until, now, q["snoozes_left"] - 1)
+            return None   # it comes back by itself; there's nothing to show now
+        if q["asked_already"]:   # one question a time: this just keeps it for later
+            await self._respond(conn, q, "snoozed", None, now, now + await self._time(conn, "not_today_minutes"))
+            return None
+        return await self.ask(conn, "blocked_by", chore, "What's blocking you?", now, suggestion_id=q["suggestion_id"],
+                              lasts=timedelta(seconds=await settings.number(conn, "blocked_by_seconds")))
+
+    async def _on_blocked_by(self, conn, q, a, at, now, named) -> UUID | None:
+        chore = _chore(q)
+        if a.option == "not_today":
+            await self._not_today(conn, q, at, now)
+            return None
+        # The task was fine and the moment wasn't, or the other way round for "other".
+        outcome = "rerolled" if a.option == "other" else "snoozed"
+        if a.option in ("shower", "other"):
+            await self._respond(conn, q, "snoozed", outcome, now, now + await self._time(conn, "in_progress_minutes"))
+            return await self._start(conn, q, named or Chore(None, "Shower"), now, then=chore)
+        until = at + await self._time(conn, f"{a.option}_minutes")
+        await self._respond(conn, q, "snoozed", outcome, now, until)
+        await settings.hold(conn, until, a.option)
+        if a.option == "hungry":
+            await self._again(conn, q, chore, until, now)
+        if a.option == "tired":
+            return await self._offer_tiny(conn, q, now)
+        return None
+
+    async def _not_today(self, conn, q: dict, at: datetime, now: datetime) -> None:
+        await self._respond(conn, q, "dismissed", "dismissed", now)
+        await settings.hold(conn, at + await self._time(conn, "not_today_minutes"), "not_today")
+
+    async def _offer_tiny(self, conn, q: dict, now: datetime) -> UUID | None:
+        longest = await settings.number(conn, "tiny_minutes")
+        units, _ = await pick.candidates(conn, now, self.tz)
+        tiny = pick.choose([u for u in units if u.minutes and u.minutes <= longest])
+        if tiny is None:
+            return None
+        return await self.ask(conn, "tiny_task", Chore.of(tiny), f"Resting is fine. If you want something tiny: {tiny.name}?",
+                              now, alert="silent", lasts=await self._time(conn, "in_progress_minutes"),
+                              suggestion_id=q["suggestion_id"])
+
+    async def _on_tiny_task(self, conn, q, a, at, now, named) -> UUID | None:
+        return await self._start(conn, {**q, "suggestion_id": None}, _chore(q), now) if a.option == "doing" else None
+
+    async def _on_after_blocker(self, conn, q, a, at, now, named) -> UUID | None:
+        if a.option == "now":
+            return await self._start(conn, q, _chore(q), now)
+        await self._again(conn, q, _chore(q), at + timedelta(minutes=int(a.option)), now)
+        return None
+
+    async def _on_in_progress(self, conn, q, a, at, now, named) -> UUID | None:
+        if a.option == "running":
+            return await self._running(conn, q, now)
+        if a.option == "completed":
+            await self._complete(conn, q, a, at, now)
+        return await self._then(conn, q, now)
+
+    async def _then(self, conn, q: dict, now: datetime) -> UUID | None:
+        """What came first is out of the way, so ask about the chore that was waiting on it."""
+        then = _chore(q, "then_")
+        if then is None or not await self._still_open(conn, then):
+            return None
+        return await self.ask(conn, "after_blocker", then, f"{then.name} now, or in 1 or 2 hours?", now, asked_already=True,
+                              lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
+
+    async def _complete(self, conn, q: dict, a: Answer, at: datetime, now: datetime) -> None:
+        """The answer's id becomes the completion's, so the app can undo it."""
+        try:
+            await completion.save(conn, id=a.id, via="app", gid=q["gid"], subtask=q["subtask"],
+                                  block_minutes=q["block_minutes"], completed_at=at, now=now)
+        except completion.NotCompleted:
+            pass   # the task left your list, or changed, while you were doing it
+
+    async def _running(self, conn, q: dict, now: datetime) -> UUID | None:
+        """It runs by itself: remember that about it, ask again when it should be done, and offer
+        something that needs you meanwhile."""
+        task = await tasks.by_gid(conn, q["gid"])
+        if task is not None:
+            machines = await pick.Machines.load(conn, now)
+            until = now + await self._time(conn, "running_minutes")
+            machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until)
+            if machine in WORKFLOWS and self.workflows is not None:
+                await self.workflows.start(conn, machine, now)   # its own reminders take it from here
+            else:
+                await crossed.record_step(conn, q["gid"], f"{q['name']}: started", now)
+                await self.ask(conn, "in_progress", _chore(q), f"{q['name']} should be done by now.", now, show_at=until,
+                               reminder=True)
+        units, ahead = await pick.candidates(conn, now, self.tz)
+        needs_you = pick.choose([u for u in units if not u.self_running and u.task["external_id"] != q["gid"]])
+        if needs_you is None or ahead:
+            return None
+        return await self.ask(conn, "nudge", Chore.of(needs_you), f"While that runs: {views.phrase(needs_you)}", now,
+                              asked_already=True)
+
+    async def _still_open(self, conn, chore: Chore) -> bool:
+        if chore.gid is None:
+            return True
+        task = await tasks.by_gid(conn, chore.gid)
+        if task is None or task["completed_at"] is not None:
+            return False
+        return chore.subtask is None or any(s["text"] == chore.subtask and not s["done"] for s in task["subtasks"])
+
+    # ---------- when nobody answers ----------
+
+    async def settle(self, conn, now: datetime) -> None:
+        """Close what ran out or no longer applies, and keep back what shouldn't show now. Safe to
+        run any number of times."""
+        async with self._alone(conn):
+            cur = await conn.execute(
+                "UPDATE questions SET status = 'expired' WHERE status = 'open' AND expires_at <= %s RETURNING *", (now,))
+            for q in await cur.fetchall():
+                if q["kind"] == "blocked_by":
+                    await self._not_today(conn, q, q["expires_at"], now)
+            cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"
+                                     " ORDER BY show_at", (now,))
+            due = await cur.fetchall()
+            later = await self._not_before(conn, now) if due else None
+            for q in due:
+                came_back = q["show_at"] > q["created_at"]
+                if q["kind"] != "blocked_by" and not await self._still_open(conn, _chore(q)):
+                    # You crossed it off somewhere else.
+                    await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
+                    if q["kind"] == "in_progress":
+                        await self._then(conn, q, now)
+                elif came_back and later is not None:   # not in quiet hours or rest
+                    await conn.execute("UPDATE questions SET show_at = %s WHERE id = %s", (later, q["id"]))
+                elif came_back and q["kind"] == "nudge":   # it replaces what was showing, as a new one does
+                    await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
+                                       " AND session_id IS NULL AND kind <> 'in_progress' AND show_at < %s",
+                                       (q["show_at"],))
+
+    async def _not_before(self, conn, now: datetime) -> datetime | None:
+        """When quiet hours or rest end, if it's either now."""
+        start, end = await settings.quiet_hours(conn)
+        if is_quiet(now, start, end, self.tz):
+            return quiet_end(now, start, end, self.tz)
+        return await settings.rest_until(conn) if await settings.resting(conn, now) else None

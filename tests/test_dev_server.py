@@ -9,12 +9,12 @@ from tests.conftest import TEST_DB
 from tests.test_integration import ENV
 
 
-async def test_a_completion_through_the_dev_server(conn):
+async def test_a_completion_and_a_nudge_through_the_dev_server(conn):
     await conn.commit()
     pool = await db.open_pool(TEST_DB)
     dev = dev_server.Dev(Config.from_env(ENV), pool)
     async with pool.connection() as c:
-        key = await keys.new(c, "plugin")
+        key, app_key = await keys.new(c, "plugin"), await keys.new(c, "app")
     try:
         async with dev.parts.app, httpx.AsyncClient(
                 transport=httpx.ASGITransport(dev.parts.api), base_url="http://localhost",
@@ -24,6 +24,12 @@ async def test_a_completion_through_the_dev_server(conn):
             assert (await http.get("/_dev")).json()["asana_writes"] == []
             await http.put("/_dev/clock", json={"advance_seconds": 31})
             assert (await http.get("/_dev")).json()["asana_writes"] == [["9", {"completed": True}]]
+            assert (await http.put("/_dev/nudge", json={"text": "Move!"})).status_code == 204
+            r = await http.get("/v1/current", headers={"Authorization": f"Bearer {app_key}"})
+            assert (r.json()["question"]["kind"], r.json()["question"]["text"]) == ("nudge", "Move!")
+            async with pool.connection() as c:
+                await c.execute("DELETE FROM tasks")
+            assert (await http.put("/_dev/nudge", json={})).status_code == 409
     finally:
         await dev.parts.asana.aclose()
         await pool.close()

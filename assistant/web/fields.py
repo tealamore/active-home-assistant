@@ -3,10 +3,13 @@ names the field and never repeats the value. `read_json` has already refused tex
 can't be stored."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from uuid import UUID
 
 from .server import bad_field
+
+_GID = re.compile(r"[0-9]{1,32}")   # 1209876543210987
 
 
 def uuid(value, name: str) -> UUID:
@@ -30,18 +33,11 @@ def moment(value, name: str) -> datetime:
         raise bad_field(f"{name} must be a UTC time like 2026-12-24T01:11:00Z.") from None
 
 
-def utc(moment: datetime) -> str:
-    """A time the way every reply has it."""
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def typed(value, name: str, longest: int = 200) -> str | None:
     """Text on one line, without stray spaces. Only spaces counts as nothing."""
     if value is None or value == "":
         return None
-    if not isinstance(value, str) or len(value) > longest:
-        raise bad_field(f"{name} must be text of at most {longest} characters.")
-    return " ".join(value.split()) or None
+    return " ".join(exact(value, name, longest).split()) or None
 
 
 def whole(value, name: str, low: int, high: int) -> int | None:
@@ -49,4 +45,21 @@ def whole(value, name: str, low: int, high: int) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise bad_field(f"{name} must be a whole number from {low} to {high}.")
+    return value
+
+
+def gid(value, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _GID.fullmatch(value):
+        raise bad_field(f"{name} must be a task's gid.")
+    return value
+
+
+def exact(value, name: str, longest: int = 1000) -> str | None:
+    """Text used as it is, such as a subtask as written."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or len(value) > longest:
+        raise bad_field(f"{name} must be text of 1 to {longest} characters.")
     return value
