@@ -14,6 +14,8 @@ The world around it is changed with calls that exist only here and need no key:
     PUT /_dev/asana       {"status": 503, "delay": 2.5, "tasks": [{"gid": "1", "name": "Dishes (15)", ...}]}
     PUT /_dev/nudge       {"text": "Nothing crossed off since 1:30. Start laundry?"}   nudges you now
     PUT /_dev/clock       {"advance_seconds": 2700}   timers and reminders due by then go off at once
+
+In quiet hours (10:30 PM to 8:30 AM) nothing is pushed here either, so move the clock on at night.
 """
 from __future__ import annotations
 

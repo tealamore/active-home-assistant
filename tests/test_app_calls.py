@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from assistant import pick, push
+from assistant import pick, push, settings
 from assistant.config import Config, ConfigError
 from tests.live import live_world
 from tests.stubs import StubFirebase
@@ -28,6 +28,8 @@ async def world(conn, monkeypatch, firebase_key):
     google.__dict__.update(firebase_key.__dict__, pushes=[], status=200, sign_in_status=200, sign_ins=0, good="")
     async with live_world(conn, monkeypatch, add_tasks, firebase=google) as w:
         w.phone, w.google = Phone(w), google
+        async with w.pool.connection() as c:
+            await settings.put(c, "nudges_a_day", 0)   # only the questions a test asks (see test_nudge.py)
         yield w
 
 
@@ -224,6 +226,22 @@ async def test_google_down_for_a_while(world, status):
     world.google.status = 200
     await world.tick(seconds=30)
     assert len(world.google.pushes) == 1 and world.replies() == []
+
+
+@pytest.mark.parametrize("why", ["quiet", "rest"])
+async def test_a_nudge_google_missed_is_not_pushed_once_you_want_quiet(world, why):
+    await connect(world)
+    await ask(world)
+    world.google.status = 503
+    await world.tick(seconds=30)
+    world.google.status = 200
+    async with world.pool.connection() as c:
+        if why == "quiet":
+            await settings.put(c, "quiet_hours", {"start": "00:00", "end": "23:59"})
+        else:
+            await settings.put(c, "rest_until", (world.clock.now + timedelta(hours=2)).isoformat())
+    await world.tick(minutes=5)
+    assert world.google.pushes == []
 
 
 async def test_answered_while_google_was_down(world):

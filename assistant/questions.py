@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 
 from . import completion, crossed, pick, settings, tasks, views
+from .asana.parse import subtask_name
 from .timeutil import is_quiet, quiet_end
 from .workflows import WORKFLOWS
 
@@ -117,16 +118,17 @@ class Questions:
         return id
 
     async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
-                    reasons: tuple[str, ...] = ()) -> UUID:
+                    reasons: tuple[str, ...] = (), lasts: timedelta | None = None) -> UUID:
         async with self._alone(conn):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2,
-                                  suggestion_id=suggestion_id, reasons=reasons)
+                                  suggestion_id=suggestion_id, reasons=reasons, lasts=lasts)
 
     async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
         """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way."""
         asked = q["asked_already"] or q["kind"] != "nudge"
         return await self.ask(conn, "nudge", chore, f"{chore.name}?", now, show_at=max(at, now),
-                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"])
+                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"],
+                              lasts=await self._time(conn, "nudge_lasts_minutes"))
 
     async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
         """You're doing it: a quiet note until you say how it went."""
@@ -149,9 +151,13 @@ class Questions:
         return q and await self.view(conn, q, now)
 
     async def untold(self, conn, now: datetime) -> dict | None:
-        """The current question, if the app doesn't know about it yet."""
+        """The current question, if the app doesn't know about it yet. A nudge that couldn't be pushed
+        in time isn't tried again in quiet hours, or once you're resting."""
         q = await self._due(conn, now)
-        return q if q is not None and q["told_at"] is None else None
+        if q is None or q["told_at"] is not None or (
+                q["kind"] == "nudge" and await self._not_before(conn, now, "nudge") is not None):
+            return None
+        return q
 
     async def told(self, conn, id: UUID, now: datetime) -> None:
         await conn.execute("UPDATE questions SET told_at = %s WHERE id = %s AND told_at IS NULL", (now, id))
@@ -184,7 +190,8 @@ class Questions:
 
     async def answer(self, conn, id: UUID, a: Answer, now: datetime) -> dict:
         """Handle an answer and return the reply. The same answer again gets the same reply, and an
-        answer to an old question is ignored, except that something you completed still counts."""
+        answer to an old question is ignored, except that something you completed still counts. It's
+        also ignored if what you completed couldn't be saved."""
         async with self._alone(conn):
             cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
             q = await cur.fetchone()
@@ -201,15 +208,13 @@ class Questions:
             if q["status"] == "open":
                 if a.option not in options(q):
                     raise BadAnswer("That option isn't offered on this question.")
-                named = await self._named(conn, a) if (q["kind"], a.option) == ("blocked_by", "other") else None
+                named = await self._named(conn, a, now) if (q["kind"], a.option) == ("blocked_by", "other") else None
+                accepted = a.option != "completed" or await self._complete(conn, q, a, at, now)
                 await conn.execute("UPDATE questions SET status = 'answered' WHERE id = %s", (id,))
                 next_id = await getattr(self, f"_on_{q['kind']}")(conn, q, a, at, now, named)
-                accepted = True
             else:
                 named = next_id = None
-                accepted = q["kind"] == "in_progress" and a.option == "completed" and q["gid"] is not None
-                if accepted:
-                    await self._complete(conn, q, a, at, now)
+                accepted = a.option == "completed" and q["gid"] is not None and await self._complete(conn, q, a, at, now)
             following = await self.get(conn, next_id, now) if next_id else None
             reply = {"status": "accepted" if accepted else "ignored", "session": None, "question": following}
             await conn.execute(
@@ -219,7 +224,7 @@ class Questions:
                  accepted, Jsonb(reply)))
             return reply
 
-    async def _named(self, conn, a: Answer) -> Chore:
+    async def _named(self, conn, a: Answer, now: datetime) -> Chore:
         """The chore you said has to come first."""
         if a.gid is None:
             if not a.text:
@@ -228,7 +233,7 @@ class Questions:
         task = await tasks.by_gid(conn, a.gid)
         if task is None:
             raise BadAnswer("There's no such task.")
-        for unit in pick.units(task, task["due_on"]):
+        for unit in pick.units(task, now.astimezone(self.tz).date()):   # it may have lost its due date by now
             if unit.subtask == a.subtask:
                 return Chore.of(unit)
         return Chore(a.gid, pick.name_of(task, a.subtask), a.subtask)
@@ -313,8 +318,6 @@ class Questions:
     async def _on_in_progress(self, conn, q, a, at, now, named) -> UUID | None:
         if a.option == "running":
             return await self._running(conn, q, now)
-        if a.option == "completed":
-            await self._complete(conn, q, a, at, now)
         return await self._then(conn, q, now)
 
     async def _then(self, conn, q: dict, now: datetime) -> UUID | None:
@@ -325,13 +328,24 @@ class Questions:
         return await self.ask(conn, "after_blocker", then, f"{then.name} now, or in 1 or 2 hours?", now, asked_already=True,
                               lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
 
-    async def _complete(self, conn, q: dict, a: Answer, at: datetime, now: datetime) -> None:
-        """The answer's id becomes the completion's, so the app can undo it."""
+    async def _complete(self, conn, q: dict, a: Answer, at: datetime, now: datetime) -> bool:
+        """Whether it's completed now. The answer's id becomes the completion's, so the app can undo it."""
+        cur = await conn.execute(
+            "SELECT 1 FROM answers a WHERE question_id = %s AND option = 'completed' AND accepted"
+            " AND NOT EXISTS (SELECT 1 FROM completions c WHERE c.id = a.id AND c.state = 'undone') LIMIT 1", (q["id"],))
+        if await cur.fetchone() is not None:
+            return True   # tapped on two phones: a block would count twice
         try:
-            await completion.save(conn, id=a.id, via="app", gid=q["gid"], subtask=q["subtask"],
-                                  block_minutes=q["block_minutes"], completed_at=at, now=now)
+            saved = await completion.save(conn, id=a.id, via="app", gid=q["gid"], subtask=q["subtask"],
+                                          block_minutes=q["block_minutes"], completed_at=at, now=now)
         except completion.NotCompleted:
-            pass   # the task left your list, or changed, while you were doing it
+            return False   # the task left your list, or changed, while you were doing it
+        if saved != completion.ALREADY or q["subtask"] is None:
+            return True
+        # Done already, or was it renamed or taken off the list?
+        task = await tasks.by_gid(conn, q["gid"])
+        return task["completed_at"] is not None or subtask_name(q["subtask"]) in {
+            subtask_name(s["text"]) for s in task["subtasks"]}
 
     async def _running(self, conn, q: dict, now: datetime) -> UUID | None:
         """It runs by itself: remember that about it, ask again when it should be done, and offer
@@ -374,26 +388,30 @@ class Questions:
                 if q["kind"] == "blocked_by":
                     await self._not_today(conn, q, q["expires_at"], now)
             cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"
-                                     " ORDER BY show_at", (now,))
-            due = await cur.fetchall()
-            later = await self._not_before(conn, now) if due else None
-            for q in due:
+                                     " ORDER BY show_at, created_at", (now,))
+            for q in await cur.fetchall():
                 came_back = q["show_at"] > q["created_at"]
                 if q["kind"] != "blocked_by" and not await self._still_open(conn, _chore(q)):
                     # You crossed it off somewhere else.
                     await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
                     if q["kind"] == "in_progress":
                         await self._then(conn, q, now)
-                elif came_back and later is not None:   # not in quiet hours or rest
-                    await conn.execute("UPDATE questions SET show_at = %s WHERE id = %s", (later, q["id"]))
+                elif came_back and (later := await self._not_before(conn, now, q["kind"])) is not None:
+                    await conn.execute("UPDATE questions SET show_at = %s, expires_at = expires_at + (%s - show_at)"
+                                       " WHERE id = %s", (later, later, q["id"]))
                 elif came_back and q["kind"] == "nudge":   # it replaces what was showing, as a new one does
+                    # Of several that come back at once, the one you put off last stays.
                     await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
-                                       " AND session_id IS NULL AND kind <> 'in_progress' AND show_at < %s",
-                                       (q["show_at"],))
+                                       " AND session_id IS NULL AND kind <> 'in_progress'"
+                                       " AND (show_at, created_at, id) < (%s, %s, %s)", (q["show_at"], q["created_at"], q["id"]))
 
-    async def _not_before(self, conn, now: datetime) -> datetime | None:
-        """When quiet hours or rest end, if it's either now."""
+    async def _not_before(self, conn, now: datetime, kind: str) -> datetime | None:
+        """When quiet hours or rest end, if it's either now. For a nudge, also when you're no longer
+        hungry, tired or out, or it's no longer Not today."""
         start, end = await settings.quiet_hours(conn)
         if is_quiet(now, start, end, self.tz):
             return quiet_end(now, start, end, self.tz)
-        return await settings.rest_until(conn) if await settings.resting(conn, now) else None
+        if await settings.resting(conn, now):
+            return await settings.rest_until(conn)
+        held = await settings.held_until(conn) if kind == "nudge" else None
+        return held if held is not None and held > now else None

@@ -1,0 +1,153 @@
+"""Nothing crossed off for a while: nudge you back to your list, in the app.
+
+The clock starts when you cross something off, get a nudge, or when quiet hours or a rest end.
+There's a decision 45 minutes later, at 90 minutes, and then every hour. The rules wait at the
+first and nudge from the second on; decide.py makes the choice, so the learned models can take
+over without anything here changing. Quiet hours, rest and the other limits below come first, for
+the rules and the models alike.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+
+from . import crossed, pick, settings, views
+from .decide import decide
+from .pick import Unit
+from .timeutil import is_quiet
+
+RULE = "nudge"   # in the suggestions table
+
+
+@dataclass(frozen=True)
+class Clock:
+    """When nothing getting crossed off began to count."""
+    started: datetime
+    last: datetime | None    # when you last crossed something off, if that's what it counts from
+
+    def step(self, now: datetime, first: int, wanted: int, every: int) -> int | None:
+        """The decision that's due, in minutes since the start, or None before the first."""
+        waited = (now - self.started).total_seconds() / 60
+        if waited < wanted:
+            return first if waited >= first else None
+        return wanted + int((waited - wanted) // every) * every
+
+
+async def clock(conn, now: datetime, tz) -> Clock:
+    last = await crossed.last(conn)
+    done = min(last["crossed_at"], now) if last else None
+    cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
+    nudged = (await cur.fetchone())["at"]
+    start, end = await settings.quiet_hours(conn)
+    woke = datetime.combine(now.astimezone(tz).date(), end, tzinfo=tz)
+    if woke > now:
+        woke -= timedelta(days=1)
+    rested = await settings.rest_until(conn)
+    starts = [t for t in (done, nudged, woke, rested) if t is not None and t <= now]
+    started = max(starts)
+    return Clock(started, done if done == started else None)
+
+
+async def held_back(conn, now: datetime, tz) -> bool:
+    """The hard limits: nothing gets past these, not even trying something on purpose."""
+    start, end = await settings.quiet_hours(conn)
+    if is_quiet(now, start, end, tz) or await settings.resting(conn, now):
+        return True
+    until = await settings.held_until(conn)   # hungry, tired, out or Not today
+    if until is not None and until > now:
+        return True
+    # A chore you're doing, a question still open, or one that will come back by itself.
+    cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND NOT reminder"
+                             " AND (kind IN ('in_progress', 'blocked_by', 'after_blocker', 'tiny_task')"
+                             "      OR (kind = 'nudge' AND show_at > created_at)) LIMIT 1")
+    if await cur.fetchone() is not None:
+        return True
+    day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
+    cur = await conn.execute(
+        "SELECT count(*) FILTER (WHERE sent_at >= %s) AS today, max(sent_at) AS last FROM suggestions WHERE rule = %s",
+        (day_start, RULE))
+    sent = await cur.fetchone()
+    gap = timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
+    return (sent["today"] >= await settings.number(conn, "nudges_a_day")
+            or (sent["last"] is not None and now - sent["last"] < gap))
+
+
+def _clock_time(moment: datetime, tz) -> str:
+    local = moment.astimezone(tz)
+    return f"{local.hour % 12 or 12}:{local.minute:02}"
+
+
+def _since(minutes: int) -> str:
+    if minutes < 55:
+        return f"{minutes} minutes"
+    hours = round(minutes / 30) / 2   # to the half hour
+    return "an hour" if hours == 1 else f"{hours:g} hours"
+
+
+def words(unit: Unit, first: bool, counted: Clock, now: datetime, tz) -> tuple[str, list[str]]:
+    """The nudge, and why this one: the strongest reason first. `first` is whether the rules put it first."""
+    waited = int((now - counted.started).total_seconds() // 60)
+    if counted.last is not None:
+        text, why = f"Nothing crossed off since {_clock_time(counted.last, tz)}.", "Nothing crossed off for"
+    else:
+        text, why = "Nothing crossed off for a while.", "Nothing crossed off for at least"
+    reasons = [f"{why} {_since(waited)}"]
+    if unit.self_running:
+        reasons.append("The machine is waiting for it" if unit.later_step else f"{unit.name} runs by itself once it's started")
+    elif not first:
+        reasons.append("Something else for a change, to learn what works for you")
+    elif unit.minutes and unit.minutes <= 15:
+        reasons.append(f"It only takes {unit.minutes} minutes")
+    return f"{text} {views.phrase(unit)}", reasons
+
+
+class Nudger:
+    """`copy_asana` brings our copy of Asana up to date. Runs with the 30-second loop."""
+
+    def __init__(self, pool, tz, questions, pusher, bandit, copy_asana):
+        self.pool, self.tz, self.questions = pool, tz, questions
+        self.pusher, self.bandit, self.copy_asana = pusher, bandit, copy_asana
+
+    async def run(self, now: datetime) -> bool:
+        """Decide, if it's time to. True if it nudged."""
+        async with self.pool.connection() as conn:
+            if not await self.pusher.connected(conn) or await self._due(conn, now) is None:
+                return False
+        # You may have just crossed something off in Asana itself.
+        await self.copy_asana(now)
+        async with self.pool.connection() as conn:
+            due = await self._due(conn, now)
+            return due is not None and await self._decide(conn, now, *due)
+
+    async def _due(self, conn, now: datetime) -> tuple[Clock, int] | None:
+        """The clock and the step to decide at, unless something holds nudges back or it's been decided."""
+        counted = await clock(conn, now, self.tz)
+        step = counted.step(now, *[await settings.number(conn, k) for k in (
+            "first_look_minutes", "nudge_minutes", "look_again_minutes")])
+        if step is None or await held_back(conn, now, self.tz):
+            return None
+        if await settings.get(conn, "nudge_decided") == [counted.started.isoformat(), step]:
+            return None
+        return counted, step
+
+    async def _decide(self, conn, now: datetime, counted: Clock, step: int) -> bool:
+        await settings.put(conn, "nudge_decided", [counted.started.isoformat(), step])
+        units, ahead = await pick.candidates(conn, now, self.tz)
+        if not units:
+            return False   # nothing to do, so there was nothing to decide
+        decision = await decide(conn, now, units, ahead, step >= await settings.number(conn, "nudge_minutes"),
+                                bandit=self.bandit,
+                                extra={"nudge_clock_minutes": (now - counted.started).total_seconds() / 60})
+        suggestion = None
+        if decision.nudge:
+            unit = decision.unit
+            text, reasons = words(unit, any(unit is u for u in pick.first_choice(units)), counted, now, self.tz)
+            cur = await conn.execute(
+                "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url)"
+                " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+                (RULE, unit.subject_key, now, text, unit.task["id"], unit.task["url"]))
+            suggestion = (await cur.fetchone())["id"]
+            await self.questions.nudge(conn, unit, text, now, suggestion_id=suggestion, reasons=tuple(reasons),
+                                       lasts=timedelta(minutes=await settings.number(conn, "nudge_lasts_minutes")))
+        await self.bandit.log_nudge(conn, decision, now, suggestion)
+        return decision.nudge
