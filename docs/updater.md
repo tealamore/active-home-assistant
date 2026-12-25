@@ -89,7 +89,8 @@ the assistant. Programs that run as you can read both.
 
 The updater keeps a backup from before each update, for 14 days and at least the last
 three. This puts one back and keeps today's database under the name `before_restore`.
-In PowerShell, in the assistant's folder, with the name of the backup you want:
+In PowerShell, in the assistant's folder, with the name of the backup you want, or the
+path of one that you made yourself:
 
 ```powershell
 $backup = "$env:LOCALAPPDATA\assistant-updater\backups\2026-12-24-070859-before-42.dump"

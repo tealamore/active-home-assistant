@@ -1,9 +1,10 @@
 # active-home-assistant
 
-A self-hosted, proactive personal assistant that talks to you on Telegram.
-It reads tasks from Asana, runs durable timers and household workflows, and
-nudges you when something is worth doing. The spec lives in the project's
-"Proactive assistant MVP spec" doc.
+A self-hosted, proactive personal assistant that talks to you in its own Android
+app. It reads tasks from Asana, runs durable timers and household workflows, and
+nudges you when something is worth doing. Until the app is connected, and for
+anything your version of it can't show, it uses Telegram. The spec lives in the
+project's "Proactive assistant MVP spec" doc.
 
 ## Run it
 
@@ -12,6 +13,17 @@ cp .env.example .env   # fill in tokens, chat id and a database password
 docker compose up -d --build
 docker compose logs -f assistant
 ```
+
+**Your time zone:** set `TZ` in `.env`, for example `America/New_York`. Quiet hours,
+the start of the day and every time you see go by it.
+
+**After you change `.env`**, run `docker compose up -d`. Once you have the
+[updater](docs/updater.md), run `python -m updater restart` instead: the other one
+would start the version in this folder, which can be an old one.
+
+**After a restart of the PC** the containers start by themselves, but only once Docker
+runs. In Docker Desktop, open **Settings > General** and turn on **Start Docker Desktop
+when you sign in to your computer**.
 
 On an empty database it only starts with `NEW_DATABASE=true` in `.env`, which the
 example has. Take that out after the first start: if the assistant ever stops with
@@ -26,7 +38,7 @@ assistant, on this PC only (`127.0.0.1`). The database port is not published.
 already in use" and only `web` stays off: the assistant still runs Telegram and
 your timers, but the app, the watcher and Obsidian can't reach it. Docker
 doesn't try again by itself. Close the other program, or set another `API_PORT`
-in `.env` (and in each program that calls it), then run `docker compose up -d`.
+in `.env` (and in each program that calls it).
 
 ## Connect the app, the watcher and Obsidian
 
@@ -58,10 +70,10 @@ while the assistant is off. To go back, restore the two old settings.
 **Your phone:** to be woken for a nudge, it needs a free Firebase project. In
 the Firebase console, open **Project settings**, then **Service accounts**, and
 generate a new private key. Copy `project_id`, `client_email` and `private_key`
-from the file it gives you into `.env`, run `docker compose up -d`, and delete the
-file. Without this, your reminders and suggestions stay in Telegram. The app can
-still show your tasks, complete them and suggest something when you're free. If one of the
-three is wrong, you hear so in Telegram, and reminders keep coming there.
+from the file it gives you into `.env`, and delete the file. Without this, your
+reminders and suggestions stay in Telegram. The app can still show your tasks, complete
+them and suggest something when you're free. If one of the three is wrong, you hear so
+in Telegram, and reminders keep coming there.
 
 A program on another device, like your phone or laptop, can't use `127.0.0.1`. It
 reaches this PC through Tailscale: add this PC's Tailscale name to `API_HOSTS` in
@@ -98,7 +110,7 @@ complete it, then reopen it, and look at the next copy each time.
 
 ## Use it
 
-Everything is on the button keyboard (**Today · Laundry · I'm free · Rest ·
+In Telegram, everything is on the button keyboard (**Today · Laundry · I'm free · Rest ·
 Timers · Status**) and in the command menu next to the text box.
 
 | Command | Does |
@@ -121,8 +133,10 @@ in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in t
 `settings` table with the same key changes it. For example, `nudges_a_day` set
 to 0 turns these nudges off.
 
-When the PC watcher sees a game, the app asks how long you'll play instead. When
-that time is up it rings, and asks you to pause for one chore and come back.
+When the PC watcher sees a game, or you've watched a video for 15 minutes, the app
+asks how long instead. When that time is up it rings, and asks you to pause for one
+chore and come back. A video in the background while you work doesn't count
+([docs/web-server.md](docs/web-server.md#the-watchers-calls)).
 
 Nudge buttons: **Done** only records it here and never changes Asana.
 **Snooze 1h** brings it back in an hour, **Dismiss** stops it for that due date.
@@ -133,8 +147,8 @@ plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(bl
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
 if a same-named task was done in the last 3 days).
 
-It writes to Asana only when you ask: completing a task you confirmed in
-`/today`, and passing on what you do in Obsidian (below). If Asana is down, a
+It writes to Asana only when you ask: completing a task in the app or in `/today`,
+and passing on what you do in Obsidian (above). If Asana is down, a
 completion is kept and tried until it gets there. The start of each day writes there
 too, once you turn it on, and so does moving tasks to tomorrow when you ask for it.
 
@@ -169,7 +183,8 @@ Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
 (`study (30x2)` becoming `study (30)`), and laundry steps. What you cross off
 in Asana or Obsidian is noticed by comparing each sync with the one before it.
-Nothing uses the record yet except `/status`.
+Nudges wait for a while after each one, and the start of the day counts the
+minutes from it.
 
 With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), the bot
 fetches an hourly rain forecast from Open-Meteo once an hour, for the learned
@@ -180,9 +195,40 @@ weather off.
 
 ## Back up
 
-`scripts/backup.sh` dumps the database to `backups/` and keeps 14 days. Add it
-to cron (the script header has the line), and do one test restore. The
-[updater](docs/updater.md) makes a backup of its own before each update.
+The [updater](docs/updater.md) backs up the database before each update, which isn't
+every day. Do one test restore of whichever kind you use. A backup has your tasks and
+habits in it, so keep it private.
+
+**On Windows**, make one yourself in PowerShell, in the assistant's folder:
+
+```powershell
+$backup = "$HOME\assistant-$(Get-Date -Format yyyy-MM-dd).dump"
+docker compose exec db pg_dump -U assistant -d assistant -Fc -f /tmp/backup.dump
+docker compose exec db pg_restore -f /dev/null /tmp/backup.dump
+docker compose cp db:/tmp/backup.dump $backup
+docker compose exec db rm /tmp/backup.dump
+docker compose exec db psql -U assistant -d assistant -c "SELECT count(*) FROM tasks"
+```
+
+If any line shows an error, the backup isn't good. The second one reads it through, to
+see that it's whole. The last one counts your tasks: with 0, it's the wrong database.
+[Go back to a backup](docs/updater.md#go-back-to-a-backup) says how to put it back. Without the updater, the last step there is
+`docker compose up -d`.
+
+**On Linux or a Mac**, `scripts/backup.sh` writes to `backups/` and keeps 14 days. Its
+first lines have what to add to cron. It fails if the dump did, or if the database
+doesn't have the assistant's tables. To put one back:
+
+```sh
+docker compose stop assistant
+docker compose exec db psql -U assistant -d postgres -c "ALTER DATABASE assistant RENAME TO before_restore"
+docker compose exec db createdb -U assistant assistant
+gunzip -c backups/assistant-2026-12-24.sql.gz | docker compose exec -T db psql -q -v ON_ERROR_STOP=1 -U assistant assistant
+docker compose up -d   # or, with the updater: python -m updater restart
+```
+
+Today's database stays, as `before_restore`. Once all is well, remove it with
+`docker compose exec db dropdb -U assistant before_restore`.
 
 ## Develop
 
