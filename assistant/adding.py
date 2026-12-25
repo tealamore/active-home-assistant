@@ -89,7 +89,7 @@ class Adder:
             return
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT id FROM added_tasks WHERE state = 'waiting' AND next_try_at <= %s"
-                                     " ORDER BY next_try_at, received_at, id LIMIT %s", (now, AT_ONCE))
+                                     " ORDER BY received_at, id LIMIT %s", (now, AT_ONCE))
             due = [r["id"] for r in await cur.fetchall()]
         for id in due:
             try:
