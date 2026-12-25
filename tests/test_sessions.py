@@ -8,7 +8,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from assistant import keys, watcher
+from assistant import keys, pick, watcher
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_new_day import put
@@ -362,6 +362,30 @@ async def test_not_today_brings_another_chore_in_90_minutes(world, how):
         await passes(world, 1)
     session, _ = await now(world)
     assert (session["ring_at"], session["chore"]["name"]) == (at(world, 90), "Water plants")
+
+
+async def test_not_today_for_a_late_chore_brings_another(world):
+    """Each late chore once, then today's, and the refused one can come back tomorrow."""
+    async with world.pool.connection() as c:
+        await c.execute("UPDATE tasks SET completed_at = now()")
+    world.asana.tasks.clear()
+    world.asana.add("20", "Dust (10)", due_on="2026-12-09")
+    world.asana.add("21", "Paint (20)", due_on="2026-12-10")
+    world.asana.add("22", "Sweep (30)", due_on=DAY)
+    await world.sync()
+    q, rang = await ringing(world, "60"), []
+    for _ in range(4):
+        rang.append(q["text"])
+        _, q = await reply(world, q, "not_this")
+        await reply(world, q, "not_today")
+        await passes(world, 91)
+        _, q = await now(world)
+    assert rang == [f"Pause for {chore}, then come back." for chore in ("Dust", "Paint", "Sweep")] + [
+        "Pause and take a break, then come back."]
+    async with world.pool.connection() as c:
+        tomorrow = world.clock.now + timedelta(days=1)
+        found, _ = await pick.candidates(c, tomorrow, world.parts.service.tz)
+    assert {u.name for u in found} == {"Dust", "Paint", "Sweep"}
 
 
 async def test_a_chore_that_runs_by_itself(world):

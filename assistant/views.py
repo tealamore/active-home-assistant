@@ -30,7 +30,7 @@ def _task(unit: Unit, worked: dict[str, int]) -> dict:
             "due_on": t["due_on"] and t["due_on"].isoformat(),
             "first_due_on": (t["first_due_on"] or t["due_on"]) and (t["first_due_on"] or t["due_on"]).isoformat(),
             "url": t["url"] if (t["url"] or "").startswith("https://app.asana.com/") else None,
-            "self_running": unit.self_running, "subtasks": [s["text"] for s in open_subtasks(t["subtasks"])],
+            "blocked": t["blocked"], "self_running": unit.self_running, "subtasks": [s["text"] for s in open_subtasks(t["subtasks"])],
             "pick": {"label": unit.name, "minutes": unit.minutes, "subtask": unit.subtask,
                      "block_minutes": unit.block_minutes}}
 
@@ -38,6 +38,16 @@ def _task(unit: Unit, worked: dict[str, int]) -> dict:
 async def _worked(conn, units: list[Unit], tz) -> dict[str, int]:
     by_gid = {u.task["external_id"]: u.task for u in units}
     return await crossed.minutes_worked(conn, list(by_gid.values()), tz)
+
+
+async def others(conn, now: datetime, tz, listed: list[dict]) -> list[dict]:
+    """The other open tasks due by today, so that you can still complete them: blocked, without an
+    estimate, a heading like Research while its parts are `listed`, pinned, or left on their old date."""
+    gids = {t["gid"] for t in listed}
+    due = [Unit(t, "", 0.0) for t in await tasks.open_due_by(conn, now.astimezone(tz).date())
+           if t["source"] == "asana" and t["external_id"] not in gids]
+    worked = await _worked(conn, due, tz)
+    return [{**_task(u, worked), "pick": None} for u in due]
 
 
 async def choices(conn, now: datetime, tz, running: bool = False) -> list[dict]:

@@ -45,11 +45,15 @@ async def complete(world, **fields):
     return await world.phone.http.post("/v1/completions", json=body)
 
 
+async def listing(world) -> dict:
+    return (await world.phone.http.get("/v1/tasks")).json()
+
+
 # ---------- the task list ----------
 
 async def test_the_list_is_todays_tasks_in_order(world):
     r = await world.phone.http.get("/v1/tasks")
-    assert r.status_code == 200 and set(r.json()) == {"day", "tasks"} and r.json()["day"] == DAY
+    assert r.status_code == 200 and set(r.json()) == {"day", "tasks", "others"} and r.json()["day"] == DAY
     assert labels(r.json()) == ["Laundry", "Water plants", "read", "study", "Gym"]
 
 
@@ -64,7 +68,65 @@ async def test_the_day_changes_at_midnight_where_you_live(world):
     await world.tick(hours=9, seconds=-1)   # 23:59:59 in Chicago
     assert (await world.phone.http.get("/v1/tasks")).json()["day"] == DAY
     await world.tick(seconds=1)
-    assert (await world.phone.http.get("/v1/tasks")).json() == {"day": "2026-12-13", "tasks": []}
+    listed = await listing(world)
+    assert listed["day"] == "2026-12-13" and {t["due_on"] for t in listed["tasks"] + listed["others"]} == {DAY}
+
+
+async def test_what_is_never_suggested_can_still_be_completed(world):
+    """Blocked, without an estimate, a heading whose parts are listed, pinned, or late."""
+    yesterday, asana = "2026-12-11", world.asana
+    asana.add("20", "Taxes (30)", "Blocked: yes", due_on=DAY)
+    asana.add("21", "Call mom", due_on=yesterday)
+    asana.add("22", "Dust (10)", due_on=yesterday)
+    asana.add("23", "Thesis (120)", due_on=DAY)
+    asana.add("24", "Read a paper (30)", "Category: thesis", due_on=DAY)
+    asana.add("25", "Garage (60)", "Subtasks:\n- [ ] find boxes", due_on=DAY)
+    asana.add("26", "Tomorrow's", due_on="2026-12-13")
+    await world.sync()
+    listed = await listing(world)
+    assert {"Dust", "Read a paper"} <= set(labels(listed)) and all(t["pick"] for t in listed["tasks"])
+    assert [(t["gid"], t["blocked"], t["minutes"], t["due_on"]) for t in listed["others"]] == [
+        ("21", False, None, yesterday), ("25", False, 60, DAY), ("5", False, None, DAY), ("20", True, 30, DAY),
+        ("23", False, 120, DAY)]
+    assert {t["pick"] for t in listed["others"]} == {None}
+    assert set(listed["others"][0]) == set(listed["tasks"][0]) and not any(t["blocked"] for t in listed["tasks"])
+    assert not {t["gid"] for t in listed["tasks"]} & {t["gid"] for t in listed["others"]}
+    for gid in ("5", "20", "21", "25"):
+        assert (await complete(world, task_gid=gid)).json()["status"] == "completed"
+    assert [t["gid"] for t in (await listing(world))["others"]] == ["23"]
+    await world.tick(minutes=1)
+    assert sorted(gid for gid, _ in asana.writes) == ["20", "21", "25", "5"]
+
+
+async def test_completing_a_heading_leaves_its_parts(world):
+    """Research is done, but the paper filed under it isn't: it's still there to pick, and counts for itself."""
+    world.asana.add("23", "Thesis (120)", due_on=DAY)
+    world.asana.add("24", "Read a paper (30)", "Category: thesis", due_on=DAY)
+    await world.sync()
+    assert "Read a paper" in labels(await listing(world)) and "23" in {t["gid"] for t in (await listing(world))["others"]}
+    id = str(uuid4())
+    assert (await complete(world, id=id, task_gid="23")).json()["status"] == "completed"
+    after = await listing(world)
+    assert "Read a paper" in labels(after) and "23" not in {t["gid"] for t in after["tasks"] + after["others"]}
+    assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
+    assert "23" in {t["gid"] for t in (await listing(world))["others"]}
+    await complete(world, task_gid="23")
+    await complete(world, task_gid="24")
+    await world.tick(minutes=1)
+    await world.sync()
+    assert sorted(gid for gid, _ in world.asana.writes) == ["23", "24"]
+    assert await rows(world, "SELECT kind, external_id, minutes FROM crossed_off ORDER BY id") == [
+        ("task", "23", 120), ("task", "24", 30)]
+
+
+async def test_a_late_task_with_the_start_of_the_day_on(world):
+    """It moves late tasks to today itself. One that stays on its date is yours to complete, and isn't suggested."""
+    async with world.pool.connection() as c:
+        await settings.put(c, "new_day", 1)
+    world.asana.add("22", "Dust (10)", "Bump: no", due_on="2026-12-11")
+    await world.sync()
+    listed = await listing(world)
+    assert "Dust" not in labels(listed) and "22" in {t["gid"] for t in listed["others"]}
 
 
 # ---------- completions ----------

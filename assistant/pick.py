@@ -10,6 +10,8 @@ Chores that run by themselves, like laundry, come before all that: starting one
 takes a few minutes, and it keeps going while you do something else. One isn't
 offered while its machine is running, and a later step, like switching the
 laundry, only once the load has got that far.
+
+Tasks from before today count as today's while nothing moves them to today (see new_day.py).
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from . import settings
 from .asana.parse import base_name, chunks, display_name, open_subtasks, subtask_display_name, subtask_name, weight
 from .tasks import daily_choice, is_pinned
 
@@ -35,10 +38,11 @@ class Unit:
     block_minutes: int | None = None   # set for one chunk of a trackable task
     self_running: bool = False
     later_step: bool = False     # it comes after starting a machine: "Switch laundry"
+    day: date | None = None      # when it's suggested
 
     @property
     def subject_key(self) -> str:
-        return _subject(self.task)
+        return subject(self.task, self.day)
 
 
 def name_of(task: dict, subtask: str | None) -> str:
@@ -51,7 +55,7 @@ def units(task: dict, day: date) -> list[Unit]:
     suffix = f" → {choice}" if choice else ""
     if subs:
         return [Unit(task, f"{task['name']} › {s['text']}{suffix}", weight(s["minutes"]) * s["repeats"],
-                     s["minutes"], name_of(task, s["text"]), subtask=s["text"])
+                     s["minutes"], name_of(task, s["text"]), subtask=s["text"], day=day)
                 for s in subs if s["minutes"] and not s["blocked"]]
     if not task["minutes"]:
         return []
@@ -59,8 +63,8 @@ def units(task: dict, day: date) -> list[Unit]:
     if task["trackable"]:
         first = chunks(task["minutes"])[0]
         return [Unit(task, f"{task['name']}: one {first}-minute chunk{suffix}",
-                     weight(task["minutes"], trackable=True), first, name, block_minutes=first)]
-    return [Unit(task, f"{task['name']}{suffix}", weight(task["minutes"]), task["minutes"], name)]
+                     weight(task["minutes"], trackable=True), first, name, block_minutes=first, day=day)]
+    return [Unit(task, f"{task['name']}{suffix}", weight(task["minutes"]), task["minutes"], name, day=day)]
 
 
 def _nests_others(task: dict, others: list[dict]) -> bool:
@@ -148,20 +152,24 @@ async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
 
 async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), running: bool = False) -> list[Unit]:
     """Everything due today that can be picked, except these subjects and (unless `running`) the
-    chores that are running."""
+    chores that are running. Late tasks too, unless the start of the day is on: it moves them to
+    today itself, all but the ones that you want left on their date."""
     day = now.astimezone(tz).date()
+    since = day if await settings.number(conn, "new_day") else date.min
     cur = await conn.execute(
-        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on = %s ORDER BY id", (day,))
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on BETWEEN %s AND %s"
+        " ORDER BY due_on, id", (since, day))
     due = [t for t in await cur.fetchall() if not is_pinned(t)]
     machines = await Machines.load(conn, now)
-    return [u for t in due if _subject(t) not in excluded
+    return [u for t in due if subject(t, day) not in excluded
             and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
             for u in units(t, day) if machines.place(u) or running]
 
 
-def _subject(task: dict) -> str:
-    return f"{task['source']}:{task['external_id']}:{task['due_on']}"
-
+def subject(task: dict, day: date) -> str:
+    """What you say about it holds for its due date. For a late task it's for that day only: after
+    "not today" it can come back tomorrow."""
+    return f"{task['source']}:{task['external_id']}:{max(task['due_on'] or day, day)}"
 
 
 async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
@@ -180,7 +188,7 @@ async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
     done = await _recently_completed(conn, now)
     ahead = []
     for t in await cur.fetchall():
-        if is_pinned(t) or _subject(t) in excluded:
+        if is_pinned(t) or subject(t, day) in excluded:
             continue
         last = done.get(base_name(t["name"]))
         if t["gap_days"] and last and now - last < timedelta(days=t["gap_days"]):

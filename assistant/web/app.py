@@ -69,8 +69,9 @@ class App:
     async def tasks(self, request: Request):
         now, tz = request.app.state.now(), self.questions.tz
         async with request.app.state.pool.connection() as conn:
-            return {"day": now.astimezone(tz).date().isoformat(),
-                    "tasks": await views.choices(conn, now, tz, running=True)}
+            listed = await views.choices(conn, now, tz, running=True)
+            return {"day": now.astimezone(tz).date().isoformat(), "tasks": listed,
+                    "others": await views.others(conn, now, tz, listed)}
 
     async def complete(self, request: Request):
         data, now = await read_json(request), request.app.state.now()

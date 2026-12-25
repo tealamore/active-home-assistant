@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant import pick
+from assistant import pick, settings
 from tests.helpers import add_task, sub
 
 CHI = ZoneInfo("America/Chicago")
@@ -247,6 +247,18 @@ async def test_filed_tasks_that_cannot_be_done_do_not_hide_their_parent(conn):
     assert labels(units) == ["Research (60)", "paper (5)", "research (30)"]
 
 
-async def test_late_tasks_wait_for_the_new_day_to_bump_them(conn):
-    await add_task(conn, "Yesterday (5)", due="2026-12-11")
+async def test_late_tasks_count_while_nothing_moves_them(conn):
+    await add_task(conn, "Dust (10)", due="2026-12-09")
+    await add_task(conn, "Gym (60)")
+    assert labels((await pick.candidates(conn, NOW, CHI))[0]) == ["Dust (10)", "Gym (60)"]
+    await settings.put(conn, "new_day", 1)
+    assert labels((await pick.candidates(conn, NOW, CHI))[0]) == ["Gym (60)"]
+
+
+async def test_not_today_for_a_late_task_lasts_a_day(conn):
+    task = await add_task(conn, "Dust (10)", due="2026-12-09", gid="9")
+    (unit,), _ = await pick.candidates(conn, NOW, CHI)
+    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, response, responded_at)"
+                       " VALUES ('nudge', %s, %s, '', %s, 'dismissed', %s)", (unit.subject_key, NOW, task, NOW))
     assert await pick.candidates(conn, NOW, CHI) == ([], False)
+    assert labels((await pick.candidates(conn, NOW + timedelta(days=1), CHI))[0]) == ["Dust (10)"]
