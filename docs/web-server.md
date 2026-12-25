@@ -68,8 +68,9 @@ With a video on while you type somewhere else, you're working: that never starts
 question, and nudges still come. Watching ends after 5 minutes of that, or 10
 minutes without the video. A game wins over a video. In place of No plan, the
 question offers `working` ("I'm working"), which keeps videos quiet for an hour.
-Games still ask, and so do nudges. A video that you fell asleep with leaves the
-morning alone until you type or click. The times are in [`assistant/settings.py`](../assistant/settings.py).
+Games still ask, and nudges come again after 30 minutes. A video that you fell
+asleep with leaves the morning alone until you type or click. The times are in
+[`assistant/settings.py`](../assistant/settings.py).
 
 The lists of games, programs and sites are the same for every computer. See and
 change them with:

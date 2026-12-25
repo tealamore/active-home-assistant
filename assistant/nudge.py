@@ -56,6 +56,8 @@ async def held_back(conn, now: datetime, tz) -> bool:
     until = await settings.held_until(conn)   # hungry, tired, out or Not today
     if until is not None and until > now:
         return True
+    if await settings.said_working(conn, now, "working_nudge_minutes"):
+        return True
     # A game or a video has its own questions, if your app can show them.
     cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
     if await cur.fetchone() is not None:

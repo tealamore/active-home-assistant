@@ -304,7 +304,8 @@ async def test_games_still_ask_while_youre_working(world, pc):
 
 
 async def test_nudges_still_come_when_you_say_it_every_hour(world, pc):
-    """One as soon as you've said it, since nothing's been crossed off today, and then every 90 minutes."""
+    """Not in the 30 minutes after you've said it. Then one, since nothing's been crossed off today, and
+    the next 90 minutes later, or once those 30 minutes are over."""
     await put(world, "nudges_a_day", 6)
     await put(world, "explore_percent", 0)
     pc.play(in_front=True)
@@ -317,7 +318,7 @@ async def test_nudges_still_come_when_you_say_it_every_hour(world, pc):
             said.append(minute)
         if len(await rows(world, "SELECT 1 FROM suggestions WHERE rule = 'nudge'")) > len(nudged):
             nudged.append(minute)
-    assert said == [15, 75, 135, 195, 255] and nudged == [16, 106, 196, 286]
+    assert said == [15, 75, 135, 195, 255] and nudged == [45, 165, 285]
 
 
 async def test_im_working_is_only_for_videos(world, pc):
@@ -335,8 +336,7 @@ async def test_im_working_said_with_no_signal(world, pc):
     await minutes(world, 20, pc)
     assert (await now(world))[0]["ring_at"] is not None
     assert await reply(world, q, "working", answered_at=tapped.strftime(UTC)) == (None, None)
-    assert await rows(world, "SELECT value #>> '{}' FROM settings WHERE key = 'working_until'") == [
-        ((tapped + timedelta(hours=1)).isoformat(),)]
+    assert await rows(world, "SELECT value #>> '{}' FROM settings WHERE key = 'working_since'") == [(tapped.isoformat(),)]
 
 
 # ---------- left on overnight ----------

@@ -1,7 +1,7 @@
 """Key/value preferences stored in the `settings` table as JSON."""
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -44,6 +44,7 @@ NUMBERS = {
     "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
     "video_away_minutes": 5,             # using something else this long: you've stopped watching
     "working_minutes": 60,               # "I'm working": no questions about videos
+    "working_nudge_minutes": 30,         # and no nudges for this long
     "overnight_videos": 0,               # 1: one left on overnight counts in the morning, before you touch the PC
     # Games (sessions.py), in minutes unless they say otherwise.
     "game_seconds": 20,                  # in a game before asking
@@ -111,10 +112,10 @@ async def held_until(conn) -> datetime | None:
     return datetime.fromisoformat(raw["until"]) if raw else None
 
 
-async def working_until(conn) -> datetime | None:
-    """You said "I'm working" about a video. Only videos stay quiet: games and nudges don't."""
-    raw = await get(conn, "working_until")
-    return datetime.fromisoformat(raw) if raw else None
+async def said_working(conn, now: datetime, key: str) -> bool:
+    """Whether you said "I'm working" about a video less than this many minutes ago. Games don't care."""
+    at = await get(conn, "working_since")
+    return at is not None and now - datetime.fromisoformat(at) < timedelta(minutes=await number(conn, key))
 
 
 async def resting(conn, now) -> bool:

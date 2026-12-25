@@ -135,8 +135,10 @@ class Sessions:
 
     async def _look(self, conn, now: datetime, last_words: str | None = None) -> watcher.Seen:
         """What the watchers see. For an hour after "I'm working", no video counts."""
-        seen, until = await watcher.look(conn, now, last_words), await settings.working_until(conn)
-        return watcher.Seen(True) if seen.kind == "video" and until is not None and now < until else seen
+        seen = await watcher.look(conn, now, last_words)
+        if seen.kind == "video" and await settings.said_working(conn, now, "working_minutes"):
+            return watcher.Seen(True)
+        return seen
 
     async def _in_background(self, conn, s: dict, seen: watcher.Seen) -> bool:
         """The video is still on, but you've been using something else for 5 minutes. One click isn't using it."""
@@ -288,7 +290,7 @@ class Sessions:
 
     async def how_long(self, conn, s: dict, option: str, at: datetime, now: datetime) -> UUID | None:
         if option == "working":   # the video is only on in the background, whatever it looks like
-            await settings.put(conn, "working_until", (at + await self._minutes(conn, "working_minutes")).isoformat())
+            await settings.put(conn, "working_since", at.isoformat())
             await self._set(conn, s, background=True)
             await self._end(conn, s, now, mention=False)
             return None
