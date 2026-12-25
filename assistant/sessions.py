@@ -2,7 +2,8 @@
 
 A session is one time you sat down to play. After 20 seconds the app asks how long. When that time
 is up it rings until you answer: do the chore and come back, snooze, or say what's in the way.
-Without a plan it checks in after 90 minutes. After the chore it asks how long again.
+Without a plan it checks in after 90 minutes. After the chore it asks how long again. Three rings in
+a row without an answer, or one at night, and it stays quiet for the rest of that game.
 
 `check` compares the watchers' last reports with the session. It runs when a report arrives and
 with the 30-second loop, always holding the questions' lock, so everything here survives a restart.
@@ -293,9 +294,22 @@ class Sessions:
         if q["kind"] == "how_long":
             await self._check_in(conn, s, q["show_at"], now)
         elif q["kind"] == "time_up":
-            await self.snooze(conn, s, q, self._chore(s), q["expires_at"], now)
+            if await self._nobody_there(conn, s, now):
+                await self.mute(conn, s)   # asleep with the game open, say
+            else:
+                await self.snooze(conn, s, q, self._chore(s), q["expires_at"], now)
         elif q["kind"] in ("in_progress", "after_blocker"):
             await self.resume(conn, s, now)
+
+    async def _nobody_there(self, conn, s: dict, now: datetime) -> bool:
+        """Several rings in a row without an answer, or one in quiet hours or a rest."""
+        if await self._quiet_until(conn, now) is not None:
+            return True
+        cur = await conn.execute(
+            "SELECT count(*) AS n FROM questions WHERE session_id = %(id)s AND kind = 'time_up' AND status = 'expired'"
+            " AND created_at >= COALESCE((SELECT max(a.received_at) FROM answers a JOIN questions q ON q.id = a.question_id"
+            "                             WHERE q.session_id = %(id)s), '-infinity')", {"id": s["id"]})
+        return (await cur.fetchone())["n"] >= await settings.number(conn, "ignored_rings")
 
     async def keep_going(self, conn, now: datetime) -> None:
         """Keep the next ring true: its chore may be crossed off by now, and one without a plan
