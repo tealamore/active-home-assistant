@@ -119,7 +119,8 @@ class Questions:
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
                   reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (), **more) -> UUID:
-        """Open a question. One that shows now takes the place of an earlier one about the same thing.
+        """Open a question. One that shows now takes the place of an earlier one about the same thing,
+        but not of the reminder that another chore should be done by now: nothing else would tell you.
         `more` is for columns that only some kinds use."""
         id, show_at = uuid4(), show_at or now
         chore, after = chore or Chore(None, ""), then or Chore(None, None)
@@ -130,12 +131,13 @@ class Questions:
         if show_at <= now and more.get("session_id") is not None:   # a game's questions come before a nudge
             await conn.execute(
                 "UPDATE questions SET status = 'replaced' WHERE status = 'open' AND show_at <= %s AND (session_id = %s"
-                " OR (session_id IS NULL AND kind = ANY(%s)))", (now, more["session_id"], NUDGES))
+                " OR (session_id IS NULL AND kind = ANY(%s) AND (NOT reminder OR gid = %s)))",
+                (now, more["session_id"], NUDGES, chore.gid))
         elif show_at <= now and kind not in MESSAGES:
             await conn.execute(
                 "UPDATE questions SET status = 'replaced' WHERE status = 'open' AND session_id IS NULL AND show_at <= %(now)s"
                 " AND kind = ANY(%(kinds)s) AND workflow_id IS NOT DISTINCT FROM %(workflow)s"
-                " AND (kind <> 'deadline' OR gid = %(gid)s)",
+                " AND ((kind <> 'deadline' AND NOT reminder) OR gid = %(gid)s)",
                 {"now": now, "kinds": NUDGES if kind in NUDGES else [kind], "workflow": more.get("workflow_id"), "gid": chore.gid})
         await conn.execute(sql.SQL("INSERT INTO questions ({}) VALUES ({})").format(
             sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join(map(sql.Placeholder, row))), row)
