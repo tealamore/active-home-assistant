@@ -31,9 +31,9 @@ def put(folder: Path, part: str, version: int, content: bytes = b"build", name: 
 
 
 @pytest.fixture
-async def world(conn, monkeypatch, tmp_path):
+async def world(conn, tmp_path):
     env = {**ENV, "UPDATES_DIR": str(tmp_path / "updates"), "API_HOSTS": "home.example.ts.net"}
-    async with live_world(conn, monkeypatch, lambda asana: None, env=env) as w:
+    async with live_world(conn, lambda asana: None, env=env) as w:
         w.folder = tmp_path / "updates"
         yield w
 
@@ -243,14 +243,15 @@ async def test_how_it_went(world):
         r = await world.http["updater"].post("/v1/updates/result", json={"part": part, "version": version, "status": status, **more})
         assert r.status_code == 204
     await say("assistant", 41, "updated")
-    assert world.replies() == []
+    assert await world.asked() == []
     for _ in range(3):   # it didn't hear the reply
         await say("assistant", 42, "rolled_back")
     await say("app", 7, "failed")
     await say("assistant", 43, "updated", late=True)
-    assert world.replies() == ["The assistant's update to version 42 didn't work, so the version before it is back.",
-                               "The app's update to version 7 couldn't be installed. Nothing changed.",
-                               "The assistant's update to version 43 was cut off, so it may have been off for a while. It's in now."]
+    assert await world.asked("notice") == [
+        "The app's update to version 7 couldn't be installed. Nothing changed.",
+        "The assistant's update to version 42 didn't work, so the version before it is back.",
+        "The assistant's update to version 43 was cut off, so it may have been off for a while. It's in now."]
     assert len(await rows(world, "SELECT * FROM update_results")) == 4
 
 
@@ -260,7 +261,7 @@ async def test_how_it_went(world):
                                   {"part": "app", "version": 1, "status": ["failed"]}])
 async def test_a_result_that_makes_no_sense(world, body):
     r = await world.http["updater"].post("/v1/updates/result", json=body)
-    assert (r.status_code, r.json()["error"]["code"]) == (400, "bad_field") and world.replies() == []
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "bad_field") and await world.asked() == []
 
 
 # ---------- its own version ----------

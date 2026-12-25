@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant import new_day, settings, tasks
+from assistant import new_day, scheduler, settings, tasks
 from assistant.asana.client import AsanaError
 from tests.conftest import TEST_DB
 from tests.live import live_world
@@ -31,8 +31,8 @@ def add_tasks(asana):
 
 
 @pytest.fixture
-async def world(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, add_tasks, start=EVENING) as w:
+async def world(conn):
+    async with live_world(conn, add_tasks, start=EVENING) as w:
         w.phone = Phone(w)
         await put(w, "new_day", 1)
         async with w.pool.connection() as c:   # Saturday's was done this morning
@@ -77,7 +77,7 @@ async def test_three_of_four_pomodoros_finish_research(world):
     assert due(world) == {"2": SUN, "3": SUN, "4": SUN, "5": None}
     assert await changes(world) == [("bumped", "Taxes", "done"), ("bumped", "Gym (60)", "done"),
                                     ("finished", "Research (120)", "done")]
-    assert world.replies() == []   # silent
+    assert await world.asked() == []   # silent
 
 
 async def test_two_of_them_move_it_to_today_with_60_left(world):
@@ -162,8 +162,8 @@ async def test_after_three_days_off_everything_goes_straight_to_today(world):
     await asyncio.gather(world.tick(seconds=0), world.rules(), world.tick(seconds=30))   # everything starts at once
     assert due(world) == {"1": "2026-12-16", "2": "2026-12-16", "3": "2026-12-16", "4": "2026-12-16", "5": None}
     assert len(world.asana.writes) == 4
-    brief = next(t for t in world.replies() if t.startswith("Good morning"))
-    assert "Gym" in brief and "verdue" not in brief   # it was done before the list was sent
+    (brief,) = await world.asked("brief")
+    assert brief == "Good morning. 4 tasks today."   # none late: they were moved before it was sent
 
 
 @pytest.mark.parametrize("evening,day", [("2026-03-08T05:00:00+00:00", "2026-03-08"), ("2026-11-01T04:00:00+00:00", "2026-11-01")])
@@ -230,7 +230,7 @@ async def test_more_than_ten_waits_for_you(world):
 async def test_other_peoples_tasks_are_left_alone(conn, monkeypatch, theirs, moved):
     """ASANA_PROJECT_GIDS copies whole projects, with everyone's tasks. Research, which was mostly done,
     is theirs in the second."""
-    async with live_world(conn, monkeypatch, add_tasks, start=EVENING, env={**ENV, "ASANA_PROJECT_GIDS": "5"}) as w:
+    async with live_world(conn, add_tasks, start=EVENING, env={**ENV, "ASANA_PROJECT_GIDS": "5"}) as w:
         await put(w, "new_day", 1)
         w.phone, page = Phone(w), w.asana._page
         monkeypatch.setattr(w.asana, "_page", lambda params: page(params) if "assignee" not in params else {
@@ -329,7 +329,7 @@ async def test_a_crash_between_asanas_answer_and_ours_being_saved(world, monkeyp
     monkeypatch.setattr(tasks, "moved", crash)
     await midnight(world)
     assert len(world.asana.writes) == 1 and {s for _, _, s in await changes(world)} == {"planned"}
-    assert world.replies() == ["Unexpected error in the start of the day: RuntimeError. Details are in docker compose logs."]
+    assert await world.asked("notice") == ["Unexpected error in the start of the day: RuntimeError. Details are in docker compose logs."]
     monkeypatch.setattr(tasks, "moved", real)
     await world.tick(seconds=30)
     assert len(world.asana.writes) == 3 and {s for _, _, s in await changes(world)} == {"done"}
@@ -339,9 +339,10 @@ async def test_a_bug_here_does_not_hold_up_your_timers(world, monkeypatch):
     async def broken(now):
         raise RuntimeError("bug")
     monkeypatch.setattr(world.parts.service.new_day, "run", broken)
-    await world.say("/timer 20m water the plants")
+    async with world.pool.connection() as c:
+        await scheduler.schedule(c, "timer", world.clock.now + timedelta(minutes=20), {"label": "water the plants"})
     await world.tick(minutes=20)
-    assert any("water the plants" in t for t in world.replies()[1:])
+    assert await world.asked("timer") == ["Timer: water the plants"]
 
 
 async def test_asana_refuses_one_and_the_rest_go_on(world, monkeypatch):
@@ -373,8 +374,8 @@ async def test_you_got_to_it_first(world, monkeypatch):
     assert due(world)["2"] == "2026-12-20" and ("bumped", "Gym (60)", "skipped") in await changes(world)
 
 
-async def test_asana_turned_off(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, lambda asana: None, env={**ENV, "ASANA_ENABLED": "false"}) as w:
+async def test_asana_turned_off(conn):
+    async with live_world(conn, lambda asana: None, env={**ENV, "ASANA_ENABLED": "false"}) as w:
         await put(w, "new_day", 1)
         await w.tick(hours=24)
         assert w.asana.requests == []

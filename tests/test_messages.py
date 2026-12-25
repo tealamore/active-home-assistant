@@ -1,4 +1,4 @@
-"""Timers, the morning brief and plain messages: in the app if it can show them, in Telegram if not."""
+"""Timers, the morning brief and plain messages in the app."""
 from __future__ import annotations
 
 import asyncio
@@ -9,8 +9,8 @@ import psycopg
 import pytest
 
 from assistant import db
+from assistant.errors import ErrorReporter
 from assistant.messages import Messenger
-from tests.fakes import FakeNotifier
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_new_day import put
@@ -33,10 +33,10 @@ def google():
 
 
 @pytest.fixture
-async def world(conn, monkeypatch, google):
+async def world(conn, google):
     google.pushes.clear()
     google.status, google.good = 200, ""
-    async with live_world(conn, monkeypatch, add_tasks, start=MORNING, firebase=google) as w:
+    async with live_world(conn, add_tasks, start=MORNING, firebase=google) as w:
         w.phone = Phone(w)
         await connect(w, ALL)
         await put(w, "nudges_a_day", 0)
@@ -64,7 +64,7 @@ async def test_a_timer(world):
     (q,) = await listed(world)
     assert (q["kind"], q["text"], ids(q)) == ("timer", "Timer: Water the plants", ["ok"])
     assert await world.phone.answer(q, "ok") is None
-    assert await running(world) == [] and world.replies() == []
+    assert await running(world) == []
     assert (await timer(world, id=id)).json() == {"timer": expected}   # a very late retry starts nothing
     await world.tick(hours=1)
     assert await listed(world) == []
@@ -88,15 +88,6 @@ async def test_cancelling(world):
     r = await world.phone.http.delete(f"/v1/timers/{id}")
     assert (r.status_code, r.json()["error"]["code"]) == (409, "too_late")
     assert (await world.phone.http.delete(f"/v1/timers/{uuid4()}")).status_code == 404
-
-
-async def test_one_from_telegram_shows_in_the_app_and_can_be_cancelled_there(world):
-    await world.say("/timer 5m stretch")
-    (t,) = await running(world)
-    assert t["label"] == "stretch"
-    assert (await world.phone.http.delete(f"/v1/timers/{t['id']}")).status_code == 204
-    await world.tick(minutes=5)
-    assert await listed(world) == []
 
 
 async def test_a_timer_after_the_pc_was_off(world):
@@ -146,7 +137,7 @@ async def test_the_morning_brief(world):
     for _ in range(8):   # once, and no separate list of overdue tasks
         world.clock.advance(minutes=50)
         await world.rules()
-    assert [q["kind"] for q in await listed(world, "recent")].count("brief") == 1 and world.replies() == []
+    assert [q["kind"] for q in await listed(world, "recent")].count("brief") == 1
 
 
 async def test_a_brief_with_nothing_due(world):
@@ -167,7 +158,7 @@ async def test_asana_down_and_back(world):
     world.asana.status = 200
     world.clock.advance(minutes=1)
     await world.sync()
-    assert len(await listed(world)) == 2 and world.replies() == []   # one doesn't replace the other
+    assert len(await listed(world)) == 2   # one doesn't replace the other
 
 
 async def test_an_unexpected_error_says_only_its_type(world):
@@ -176,25 +167,22 @@ async def test_an_unexpected_error_says_only_its_type(world):
     assert q["text"] == "Unexpected error in the rules loop: RuntimeError. Details are in docker compose logs."
 
 
-@pytest.mark.parametrize("kinds", [None, KINDS])
-async def test_an_older_app_leaves_them_in_telegram(world, kinds):
-    await connect(world, kinds)
-    await timer(world, minutes=1)
-    await world.tick(minutes=1)
-    await world.rules()
-    await world.parts.reporter.report("a test", RuntimeError())
-    assert await listed(world) == []
-    assert [t.split()[0] for t in world.replies()] == ["Timer:", "Good", "Unexpected"]
+async def test_the_same_message_again_takes_the_old_ones_place(world):
+    """An error every ten minutes, say, while you were away."""
+    for _ in range(5):
+        await world.parts.service.tell("Something broke.")
+        world.clock.advance(minutes=10)
+    await world.parts.service.tell("Something else broke.")
+    assert await world.asked("notice") == ["Something broke.", "Something else broke."]
 
 
-async def test_with_the_database_down_it_goes_to_telegram():
+async def test_with_the_database_down_it_is_only_logged(caplog):
     class Down:
         def connection(self):
-            raise psycopg.OperationalError("no database")
+            raise psycopg.OperationalError("no database at secret-host")
 
-    telegram = FakeNotifier()
-    await Messenger(telegram, Down(), None).send("Unexpected error")
-    assert telegram.sent == [("Unexpected error", None)]
+    await ErrorReporter(Messenger(Down())).report("the rules loop", RuntimeError())
+    assert "couldn't put a message in the app: OperationalError" in caplog.text and "secret-host" not in caplog.text
 
 
 async def test_only_the_apps_key(world):

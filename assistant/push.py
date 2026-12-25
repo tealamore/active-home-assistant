@@ -6,7 +6,7 @@ asks the assistant for the rest, so Google never sees a task or a question.
 `Pusher.run` runs with the 30-second loop and right after a nudge. It announces the current
 question unless the app has it already, from an answer's reply or by asking. A push that didn't get
 through is tried again as long as its question stands. If Google refuses them, which only you can
-fix, everything goes to Telegram and it tries once an hour.
+fix, the app says so, your reminders wait in it, and it tries once an hour.
 """
 from __future__ import annotations
 
@@ -21,13 +21,15 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from .chore import NUDGES
+from .messages import notice
 
 log = logging.getLogger(__name__)
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 REFUSED_FOR = timedelta(hours=1)
+REFUSED = ("Google refuses to wake your phone, so you only see reminders when you open the app."
+           " Check the three Firebase settings in .env, then restart the assistant.")
 LASTS = 3600   # seconds Google keeps a push for a phone that's off. After that it's old news.
 
 
@@ -132,7 +134,8 @@ class Phone:
         self.refused: datetime | None = None   # when Google last did
 
     async def shows(self, conn, kind: str) -> bool:
-        """Whether this kind of question can reach the phone, and its app can show it."""
+        """Whether this kind of question can reach the phone, and its app can show it. Reminders are asked
+        either way and wait in the app."""
         if self.firebase is None or self.refused is not None:
             return False
         cur = await conn.execute("SELECT 1 FROM phone, phone_kinds WHERE kind = %s", (kind,))
@@ -142,10 +145,10 @@ class Phone:
 class Pusher:
     """Decides what to push."""
 
-    def __init__(self, phone: Phone, pool, questions, notifier):
-        self.phone, self.pool, self.questions, self.notifier = phone, pool, questions, notifier
+    def __init__(self, phone: Phone, pool, questions):
+        self.phone, self.pool, self.questions = phone, pool, questions
         self._one_at_a_time = asyncio.Lock()
-        self._said = False   # whether you know that Google refuses
+        self._works: bool | None = None   # whether Google took the last one. Not known at the start.
 
     async def _push_token(self, conn) -> str | None:
         cur = await conn.execute("SELECT push_token FROM phone")
@@ -199,50 +202,32 @@ class Pusher:
             log.warning("push not sent, trying again soon: %s", failed)
             return False
         if failed is not None and failed.gone:
-            await self._gone(push_token, now)
+            await self._gone(push_token)
             return False
         if failed is not None:
-            log.warning("push refused, using Telegram: %s", failed)
-            await self._use_telegram(now)
+            log.warning("push refused, trying again in an hour: %s", failed)
+            await self._refused(now)
             return False
-        self._said = False
         async with self.pool.connection() as conn:
             await self.questions.told(conn, q["id"], now)
+            if not self._works:   # so this no longer holds
+                await conn.execute("UPDATE questions SET status = 'expired' WHERE status = 'open' AND kind = 'notice'"
+                                   " AND text = %s", (REFUSED,))
+        self._works = True
         return True
 
-    async def _gone(self, push_token: str, now: datetime) -> None:
-        """The app was removed, say. Reminders it hasn't seen go to Telegram, so that none is lost."""
+    async def _gone(self, push_token: str) -> None:
+        """The app was removed, say. Opening it again connects it, and what it hasn't seen is pushed then."""
         async with self.pool.connection() as conn:
             # Unless the app has given a new address meanwhile.
             cur = await conn.execute("DELETE FROM phone WHERE push_token = %s RETURNING 1", (push_token,))
-            if await cur.fetchone() is None:
-                return
-            waiting = await self._waiting(conn, now)
-        await self.notifier.send("\n".join(["I can't reach the app on your phone any more. Open it once to connect it again.",
-                                            *(q["text"] for q in waiting)]))
+            if await cur.fetchone() is not None:
+                log.warning("the phone's address no longer works: open the app once to connect it again")
 
-    async def _use_telegram(self, now: datetime) -> None:
-        """Google refuses the pushes, so the Firebase settings are wrong. Until that's fixed, `shows`
-        sends reminders to Telegram, and those that wait go there now."""
-        self.phone.refused = now
-        async with self.pool.connection() as conn:
-            waiting = await self._waiting(conn, now)
-        lines = [q["text"] for q in waiting] if self._said else [
-            "Google refuses to wake your phone, so reminders come here until that's fixed. Check the three Firebase"
-            " settings in .env, then restart the assistant.", *(q["text"] for q in waiting)]
-        try:
-            if lines:
-                await self.notifier.send("\n".join(lines))
-        except Exception:
-            self.phone.refused = None   # nothing arrived, so try all of it again
-            raise
-        self._said = True
-        async with self.pool.connection() as conn:
-            for q in waiting:
-                await self.questions.told(conn, q["id"], now)
-
-    async def _waiting(self, conn, now: datetime) -> list[dict]:
-        """Reminders that the phone doesn't know about."""
-        cur = await conn.execute("SELECT id, text FROM questions WHERE status = 'open' AND told_at IS NULL"
-                                 " AND session_id IS NULL AND kind <> ALL(%s) AND show_at <= %s ORDER BY show_at", (NUDGES, now))
-        return await cur.fetchall()
+    async def _refused(self, now: datetime) -> None:
+        """Google refuses the pushes, so the Firebase settings are wrong. Until that's fixed, you only
+        see what's waiting when you open the app."""
+        if self._works is not False:
+            async with self.pool.connection() as conn:
+                await notice(conn, REFUSED, now, push=False)
+        self._works, self.phone.refused = False, now

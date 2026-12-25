@@ -6,9 +6,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant import crossed, decide, pick, rules, settings
+from assistant import crossed, decide, pick, settings
 from assistant.bandit.shadow import Bandit
-from tests.fakes import FakeNotifier
+from assistant.questions import Questions
+from tests.fakes import asked
 from tests.helpers import add_task
 
 CHI = ZoneInfo("America/Chicago")
@@ -97,9 +98,9 @@ async def test_the_log_says_what_got_done_afterwards(conn, units):
 
 
 async def test_free_logs_its_options_too(conn, units):
-    n = FakeNotifier()
-    await rules.free(conn, n, NOW, CHI, bandit=Bandit(CHI, seed=1))
-    assert "Laundry" in n.sent[0][0]
+    questions = Questions(CHI, None, None, Bandit(CHI, seed=1), None)
+    await questions.free(conn, NOW)
+    assert await asked(conn) == ["Start laundry?"]
     cur = await conn.execute("SELECT chance FROM bandit_options ORDER BY chance")
     assert [r["chance"] for r in await cur.fetchall()] == [0, 0, 1]
 

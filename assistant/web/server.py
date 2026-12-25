@@ -227,7 +227,7 @@ class Connection(H11Protocol):
 
 async def serve(api: Starlette, host: str, port: int) -> None:
     """Answer calls until the process is told to stop. A port that's taken raises OSError, so the
-    caller can report it and try again while Telegram and the timers carry on."""
+    caller can report it and try again while the timers carry on."""
     sock = socket.create_server((host, port))
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # otherwise every reply waits 40 ms for the end of itself
     config = uvicorn.Config(api, http=Connection, log_config=None, access_log=False, server_header=False,

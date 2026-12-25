@@ -8,11 +8,13 @@ from starlette.routing import Route
 
 from .. import nudge, settings, updates, views, weather
 from ..bandit import shadow
-from ..commands.nudges import CHOICES, NAMES
-from ..commands.rest import tonight_end
-from ..timeutil import is_quiet, parse_clock
+from ..timeutil import is_quiet, parse_clock, quiet_end
 from . import fields
 from .server import bad_field, read_json, route
+
+# What the app calls each engine: bandit/shadow.py has its own names.
+ENGINES = {"rules": "rules", "shadow": "shadow", "learned": "bandit"}
+NAMES = {engine: name for name, engine in ENGINES.items()}
 
 
 class Controls:
@@ -31,7 +33,7 @@ class Controls:
         if not (tonight is None or isinstance(tonight, bool)) or (minutes is None) == (not tonight):
             raise bad_field('Send either {"minutes": 120} or {"tonight": true}.')
         async with request.app.state.pool.connection() as conn:
-            until = await tonight_end(conn, now, self.tz) if tonight else now + timedelta(minutes=minutes)
+            until = await _tonight_end(conn, now, self.tz) if tonight else now + timedelta(minutes=minutes)
             until = until if until > now else None
             await settings.put(conn, "rest_until", until and until.isoformat())
         return {"rest_until": views.utc(until)}
@@ -42,9 +44,9 @@ class Controls:
         if data.get("quiet_hours") is not None:
             changes["quiet_hours"] = _quiet_hours(data["quiet_hours"])
         if data.get("nudge_engine") is not None:
-            if not isinstance(data["nudge_engine"], str) or data["nudge_engine"] not in CHOICES:
-                raise bad_field(f"nudge_engine must be one of: {', '.join(CHOICES)}.")
-            changes["nudge_engine"] = CHOICES[data["nudge_engine"]][0]
+            if not isinstance(data["nudge_engine"], str) or data["nudge_engine"] not in ENGINES:
+                raise bad_field(f"nudge_engine must be one of: {', '.join(ENGINES)}.")
+            changes["nudge_engine"] = ENGINES[data["nudge_engine"]]
         if data.get("updates") is not None:
             if data["updates"] not in ("on", "paused"):
                 raise bad_field("updates must be on or paused.")
@@ -67,7 +69,7 @@ class Controls:
     async def _status(self, conn, now: datetime) -> dict:
         start, end = await settings.quiet_hours(conn)
         rest = await settings.rest_until(conn)
-        copy, monitor = self.service.copy, self.service.copy.monitor
+        copy, monitor, phone = self.service.copy, self.service.copy.monitor, self.service.pusher.phone
         return {"rest_until": views.utc(rest) if rest and rest > now else None,
                 "quiet_hours": {"start": f"{start:%H:%M}", "end": f"{end:%H:%M}"},
                 "quiet_now": is_quiet(now, start, end, self.tz),
@@ -76,9 +78,22 @@ class Controls:
                 "nudge_engine": NAMES[await shadow.engine(conn)],
                 "asana": {"on": copy.asana is not None, "last_sync": views.utc(monitor.last_success),
                           "failures": monitor.failures},
+                "pushes": "off" if phone.firebase is None else "refused" if phone.refused else "on",
                 "weather_updated_at": views.utc(await weather.last_fetch(conn)),
                 "updates": "paused" if await updates.paused(conn) else "on",
                 "versions": [{**v, "seen_at": views.utc(v["seen_at"])} for v in await updates.versions(conn)]}
+
+
+async def _tonight_end(conn, now: datetime, tz) -> datetime:
+    """The end of the next quiet hours (tomorrow morning, normally)."""
+    start, end = await settings.quiet_hours(conn)
+    if is_quiet(now, start, end, tz):
+        return quiet_end(now, start, end, tz)
+    local = now.astimezone(tz)
+    next_start = datetime.combine(local.date(), start, tzinfo=tz)
+    if next_start <= local:
+        next_start += timedelta(days=1)
+    return quiet_end(next_start, start, end, tz)
 
 
 def _quiet_hours(value) -> dict[str, str]:

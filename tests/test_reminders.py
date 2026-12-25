@@ -1,4 +1,4 @@
-"""Laundry and deadline reminders: in the app if it can show them, in Telegram if not, never in both."""
+"""Laundry and deadline reminders in the app."""
 from __future__ import annotations
 
 import asyncio
@@ -28,10 +28,10 @@ def google():
 
 
 @pytest.fixture
-async def world(conn, monkeypatch, google):
+async def world(conn, google):
     google.pushes.clear()
     google.status, google.good = 200, ""
-    async with live_world(conn, monkeypatch, add_tasks, start=NOON, firebase=google) as w:
+    async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.sent = Phone(w), google.pushes
         await connect(w)
         await put(w, "nudges_a_day", 0)
@@ -93,7 +93,7 @@ async def test_a_whole_load_in_the_app(world):
     (put_away,) = await listed(world)
     assert ids(put_away) == ["put_away", "snooze", "not_today"]
     await world.phone.answer(put_away, "put_away")
-    assert await activity(world) == [] and len(world.sent) == 3 and world.replies() == []
+    assert await activity(world) == [] and len(world.sent) == 3
     assert [n for n, in await rows(world, "SELECT name FROM crossed_off ORDER BY id")] == [
         "laundry: started", "laundry: moved to dryer", "laundry: got them out", "laundry: put away"]
 
@@ -194,59 +194,53 @@ async def test_unknown_workflows(world, body):
     assert await activity(world) == []
 
 
-# ---------- one place only ----------
+# ---------- when they can't be pushed ----------
 
 @pytest.mark.parametrize("kinds", [None, [], ["nudge", "deadline"]])
-async def test_an_app_that_cannot_show_laundry_leaves_it_in_telegram(world, kinds):
+async def test_an_app_that_does_not_name_it_still_gets_it(world, kinds):
+    """It has nowhere else to go."""
     await connect(world, kinds)
     await start(world)
     await world.tick(minutes=2)
-    assert await listed(world) == [] and world.sent == []
-    assert world.replies() == ["Washer's done."]
-    await world.tap_label("Moved to dryer")
+    (q,) = await listed(world)
+    await world.phone.answer(q, "dryer")
     assert (await activity(world))[0]["text"] == "Drying"
-
-
-async def test_the_app_is_updated_halfway_through_a_load(world):
-    """Every step arrives exactly once, and the old Telegram buttons still work until it moves on."""
-    await connect(world, None)
-    await start(world)
-    await world.tick(minutes=2)
-    await connect(world)
-    await world.tick(minutes=30)
-    assert world.replies() == ["Washer's done."] and texts(await listed(world)) == ["Reminder: Washer's done."]
-    await world.tap_label("Moved to dryer")
-    assert await listed(world) == []   # answered in Telegram, so gone from the app
-    await world.tick(minutes=2)
-    assert world.replies() == ["Washer's done."] and texts(await listed(world)) == ["Dryer's done."]
 
 
 async def test_the_phone_is_gone_and_nothing_is_lost(world):
     await start(world)
     world.firebase.status = 404
     await world.tick(minutes=2)
-    assert world.replies() == ["I can't reach the app on your phone any more. Open it once to connect it again.\nWasher's done."]
     await world.tick(minutes=30)
-    assert world.replies()[1:] == ["Reminder: Washer's done."]
-    await world.tap_label("Moved to dryer")
+    world.firebase.status = 200
+    await connect(world)   # you open the app again
+    await world.tick(seconds=30)
+    assert len(world.sent) == 1 and texts(await listed(world)) == ["Reminder: Washer's done."]
 
 
 async def test_google_refuses_the_pushes_and_nothing_is_lost(world):
     await start(world)
     world.firebase.status = 403
     await world.tick(minutes=2)
-    (told,) = world.replies()
-    assert told.startswith("Google refuses to wake your phone") and told.endswith("\nWasher's done.")
-    await world.tick(minutes=30)   # the next one comes with its buttons, and nowhere else
-    assert world.replies()[1:] == ["Reminder: Washer's done."] and world.sent == []
-    await world.tap_label("Moved to dryer")
+    assert await world.asked("workflow") == ["Washer's done."]
     world.firebase.status = 200
-    await world.tick(minutes=2)   # still within the hour
-    assert world.replies()[-1] == "Dryer's done."
-    await world.tick(minutes=61)
+    await world.tick(minutes=30)   # still within the hour
     assert world.sent == []
-    await world.tick(minutes=31)   # and then in the app again
-    assert len(world.sent) == 1 and texts(await listed(world)) == ["Reminder: Dryer's done."]
+    await world.tick(minutes=31)
+    assert len(world.sent) == 1 and await world.asked("workflow") == ["Reminder: Washer's done."]
+
+
+async def test_with_no_phone_they_wait_in_the_app(world):
+    """Before the app is connected, or if it never is: nothing is lost, and nothing breaks."""
+    async with world.pool.connection() as c:
+        await c.execute("DELETE FROM phone")
+    await world.rules()
+    await start(world)
+    await world.tick(minutes=2)
+    assert world.sent == [] and await world.asked() == ["Due at Sat 14:30: Report", "Washer's done."]
+    await connect(world)
+    await world.tick(seconds=30)
+    assert len(world.sent) == 2
 
 
 async def test_several_reminders_at_once_are_all_pushed(world):
@@ -270,7 +264,6 @@ async def test_a_deadline_in_the_app(world):
     assert q["options"] == [{"id": "completed", "label": "Completed"}, {"id": "snooze", "label": "Snooze 1 hour"},
                             {"id": "dismiss", "label": "Dismiss"}]
     assert [t["gid"] for t in q["tasks"]] == ["1"] and q["tasks"][0]["url"] == "https://app.asana.com/0/0/1"
-    assert world.replies() == []
 
 
 async def test_the_one_hour_reminder_replaces_the_three_hour_one(world):
@@ -320,7 +313,7 @@ async def test_snoozing_it_for_an_hour(world):
     await world.tick(minutes=59)
     assert await listed(world) == []
     await world.tick(minutes=1)
-    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"] and world.replies() == []
+    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"]
 
 
 async def test_a_snooze_counts_from_when_you_tapped(world):
@@ -388,19 +381,19 @@ async def test_a_job_from_an_earlier_step_does_nothing(world):
     """It fired just as you answered."""
     engine, now = world.parts.engine, world.clock.now
     async with world.pool.connection() as c:
-        await engine.start(c, "laundry", now)
+        await engine.begin(c, "laundry", now)
         wf = await engine.open_one(c, "laundry")
         old = {"payload": {"workflow_id": wf["id"], "seq": wf["data"]["seq"] - 1, "count": 1}}
         for job in (engine.on_step, engine.on_prompt, engine.on_renudge):
             await job(c, old, False, now)
         assert await engine.open_one(c, "laundry") == wf
-    assert await listed(world) == [] and world.replies() == []
+    assert await listed(world) == []
 
 
 async def test_a_new_address_right_after_the_old_one_stopped_working(world):
-    """The app had already told us where it is now, so there's nothing to tell you."""
-    await world.parts.service.pusher._gone("phone-0", world.clock.now)
-    assert await rows(world, "SELECT push_token FROM phone") == [("phone-1",)] and world.replies() == []
+    """The app had already told us where it is now."""
+    await world.parts.service.pusher._gone("phone-0")
+    assert await rows(world, "SELECT push_token FROM phone") == [("phone-1",)]
 
 
 async def test_more_than_twenty_at_once(world):

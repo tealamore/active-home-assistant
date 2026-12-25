@@ -3,12 +3,15 @@ The phone reads them over real HTTP, and the pushes go to a stand-in for Google.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pytest
 
 from assistant import crossed, nudge, settings
+from assistant.bandit.model import LinearTS
 from assistant.nudge import Clock
 from assistant.pick import Unit
 from tests.live import live_world
@@ -21,8 +24,8 @@ MORNING = datetime(2026, 12, 12, 14, 30, tzinfo=timezone.utc)   # Saturday 8:30 
 
 
 @pytest.fixture
-async def world(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, add_tasks, start=MORNING, firebase=StubFirebase()) as w:
+async def world(conn):
+    async with live_world(conn, add_tasks, start=MORNING, firebase=StubFirebase()) as w:
         w.phone, w.seen = Phone(w), set()
         await connect(w)
         await put(w, "explore_percent", 0)
@@ -166,26 +169,14 @@ async def test_a_snoozed_one_does_not_get_company(world):
     assert [text for _, text in await times(world, 1)] == ["Laundry?"]
 
 
-async def test_no_phone_no_nudge_and_telegram_as_before(world):
+async def test_no_phone_no_nudge_but_reminders_wait_in_the_app(world):
     async with world.pool.connection() as c:
         await c.execute("DELETE FROM phone")
-    for gid in "1245":   # one task left, so that reminders about the others don't use up the day's messages
-        world.asana.tasks[gid]["completed"] = True
-    await world.sync()
-    await world.tick(hours=2)
-    for _ in range(12):
-        world.clock.advance(minutes=50)
+    for _ in range(8):
+        await world.tick(minutes=50)
         await world.rules()
-    assert any(t.startswith("Got a few minutes?") for t in world.replies())
-    assert await rows(world, "SELECT count(*) FROM questions") == [(0,)]
-
-
-async def test_with_a_phone_telegram_stops_suggesting_but_still_reminds(world):
-    for _ in range(26):
-        world.clock.advance(minutes=30)
-        await world.rules()
-    assert world.replies() and not any(t.startswith("Got a few minutes?") for t in world.replies())
-    assert any(t.startswith("Due today") for t in world.replies())
+    kinds = {k for k, in await rows(world, "SELECT kind FROM questions")}
+    assert "nudge" not in kinds and "deadline" in kinds
 
 
 async def test_nothing_due(world):
@@ -243,6 +234,22 @@ async def test_the_models_decide_when_they_are_on(world):
     await times(world, 10 * 60, 5)
     log = await rows(world, "SELECT DISTINCT mode FROM nudge_log")
     assert log == [("live",)]
+
+
+async def test_eager_models_still_obey_the_limits(world):
+    """A timing model certain that every moment is perfect, for two days."""
+    await put(world, "nudge_engine", "bandit")
+    bandit = world.parts.service.bandit
+    async with world.pool.connection() as c:
+        learner = (await bandit.ensure_loaded(c, world.clock.now))["timing"]
+    names = learner.encoder.names()
+    learner.model = LinearTS(np.array([2.0 if n == "bias" else 0.0 for n in names]), np.full(len(names), 1e6))
+    await times(world, 2 * 24 * 60, 5)
+    sent = [at for at, in await rows(world, "SELECT sent_at FROM suggestions WHERE rule = 'nudge' ORDER BY sent_at")]
+    days = Counter(at.astimezone(CHI).date() for at in sent)
+    assert len(days) >= 2 and max(days.values()) <= 6
+    assert all(time(8, 30) <= at.astimezone(CHI).time() < time(22, 30) for at in sent)
+    assert all(b - a >= timedelta(minutes=45) for a, b in zip(sent, sent[1:]))
 
 
 async def test_asana_changes_while_deciding(world, monkeypatch):

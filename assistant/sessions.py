@@ -226,7 +226,7 @@ class Sessions:
         early = (s["watched"] < await self._minutes(conn, "video_minutes") if video
                  else now - s["started_at"] < await self._seconds(conn, "game_seconds"))
         if (s["asked"] or s["paused"] or s["muted"] or early
-                or await self._quiet_until(conn, now) is not None or not await self.questions.shown_by_app(conn, "how_long")):
+                or await self._quiet_until(conn, now) is not None or not await self.questions.phone.shows(conn, "how_long")):
             return None
         hold = await settings.held_until(conn)
         cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND NOT reminder AND session_id IS NULL"

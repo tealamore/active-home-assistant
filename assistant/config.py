@@ -29,13 +29,11 @@ def _required(env: dict[str, str], name: str) -> str:
 
 @dataclass(frozen=True)
 class Config:
-    telegram_token: str = field(repr=False)
-    telegram_chat_id: int
     asana_pat: str | None = field(repr=False)  # None when Asana is turned off
     database_url: str = field(repr=False)
     tz: ZoneInfo
     # Feature flag for the whole Asana integration. Off means no client is built,
-    # so nothing calls Asana: no sync, no /today refresh, no completions.
+    # so nothing calls Asana: no sync and no completions.
     asana_enabled: bool = True
     asana_workspace_gid: str | None = None
     asana_project_gids: tuple[str, ...] = ()
@@ -68,11 +66,6 @@ class Config:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
         env = dict(os.environ if env is None else env)
-        chat_id = _required(env, "TELEGRAM_CHAT_ID")
-        try:
-            chat_id_int = int(chat_id)
-        except ValueError:
-            raise ConfigError("TELEGRAM_CHAT_ID must be a number") from None
         tz_name = env.get("TZ", "").strip() or "UTC"
         try:
             tz = ZoneInfo(tz_name)
@@ -81,8 +74,6 @@ class Config:
         asana_enabled = _flag(env, "ASANA_ENABLED", default=True)
         projects = tuple(p.strip() for p in env.get("ASANA_PROJECT_GIDS", "").split(",") if p.strip())
         return cls(
-            telegram_token=_required(env, "TELEGRAM_TOKEN"),
-            telegram_chat_id=chat_id_int,
             asana_pat=_required(env, "ASANA_PAT") if asana_enabled else None,
             database_url=_required(env, "DATABASE_URL"),
             tz=tz,

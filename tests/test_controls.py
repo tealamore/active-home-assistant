@@ -12,8 +12,8 @@ from tests.test_questions import DAY, UTC, Phone, add_tasks, ids, labels, nudge,
 
 
 @pytest.fixture
-async def world(conn, monkeypatch):
-    async with live_world(conn, monkeypatch, add_tasks) as w:   # Saturday 15:00 in Chicago
+async def world(conn):
+    async with live_world(conn, add_tasks) as w:   # Saturday 15:00 in Chicago
         w.phone = Phone(w)
         yield w
 
@@ -76,6 +76,8 @@ async def test_rest_and_back(world):
     assert (await call(world, "GET", "/v1/status"))["rest_until"] == until
     assert await call(world, "PUT", "/v1/rest", {"minutes": 0}) == {"rest_until": None}
     assert await call(world, "PUT", "/v1/rest", {"tonight": True}) == {"rest_until": "2026-12-13T14:30:00Z"}   # 8:30
+    world.clock.advance(hours=8)   # 23:00: tonight ends at the same time
+    assert await call(world, "PUT", "/v1/rest", {"tonight": True}) == {"rest_until": "2026-12-13T14:30:00Z"}
     world.clock.advance(days=1)
     assert (await call(world, "GET", "/v1/status"))["rest_until"] is None
 
@@ -92,7 +94,7 @@ async def test_bad_rests(world, body):
 async def test_status(world):
     assert await call(world, "GET", "/v1/status") == {
         "rest_until": None, "quiet_hours": {"start": "22:30", "end": "08:30"}, "quiet_now": False, "nudges_today": 0,
-        "nudge_cap": 6, "nudge_engine": "shadow",
+        "nudge_cap": 6, "nudge_engine": "shadow", "pushes": "off",
         "asana": {"on": True, "last_sync": world.clock.now.strftime(UTC), "failures": 0}, "weather_updated_at": None,
         "updates": "on", "versions": [{"part": "assistant", "device": None, "version": 0, "seen_at": None}]}
 

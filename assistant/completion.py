@@ -1,114 +1,38 @@
-"""Completing things, and telling Asana: the assistant's only writes to Asana.
+"""Completing things from the app and the plugin: a task, one subtask, or a 30-minute block.
 
-- `complete` is /today's: you pick a task and confirm, and it goes to Asana at once.
-- `save` is for the app and the plugin: a task, one subtask, or a 30-minute block. It's
-  saved first, so it counts right away and survives a restart. Asana hears of it once
-  the time to `undo` it is over.
-
-If Asana is down either is retried (scheduler.BACKOFF). /today's gives up after about a day and
-tells you. A saved one is never given up on, and you hear after a day that it's still waiting.
-Until Asana has it, `apply_unsent` keeps a sync from bringing it back. What you have to hear is a job
-of its own, so it still arrives if Telegram is out of reach at the same time.
+`save` saves it first, so it counts right away and survives a restart. Asana hears of it once the
+time to `undo` it is over. If Asana is down it's tried again (scheduler.BACKOFF), and never given up
+on: you hear after a day that it's still waiting. Until Asana has it, `apply_unsent` keeps a sync from
+bringing it back.
 """
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from . import crossed, scheduler, settings
 from .asana.client import AsanaError
 from .asana.parse import chunks, one_fewer, open_subtasks, parse_subtask_estimate, subtask_name, tick_subtask
-from .notify import SendError
+from .messages import notice
 
 log = logging.getLogger(__name__)
-KIND = "asana_complete"   # /today's retries
-SEND = "completion"       # sending a saved completion once it can't be undone any more
-MESSAGE = "message"       # telling you something about one
+SEND = "completion"   # the job that sends it, once it can't be undone any more
 # A sync that was already reading from Asana when a completion got there can still show it open.
 SYNC_OVERLAP = timedelta(minutes=5)
 
 
-async def _mark_done(conn, task_id: int, now: datetime) -> None:
-    """Completed in Asana from Telegram, just now."""
-    cur = await conn.execute("SELECT * FROM tasks WHERE id = %s FOR UPDATE", (task_id,))
-    task = await cur.fetchone()
-    if task is None or task["completed_at"] is not None:
-        return   # it left Asana, or was completed some other way, while we were retrying
-    record = await crossed.record(conn, "task", task, task["name"], task["minutes"], now, now)
-    await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (now, task_id))
-    await conn.execute(
-        "INSERT INTO completions (id, via, task_gid, name, completed_at, received_at, state, sent_at, crossed_off_id)"
-        " VALUES (%s, 'telegram', %s, %s, %s, %s, 'sent', %s, %s)",
-        (uuid4(), task["external_id"], task["name"], now, now, now, record))
-
-
-async def _already_queued(conn, task_id: int) -> bool:
-    cur = await conn.execute(
-        "SELECT 1 FROM scheduled_events WHERE kind = %s AND status = 'pending'"
-        " AND (payload->>'task_id')::bigint = %s", (KIND, task_id))
-    return await cur.fetchone() is not None
-
-
-async def complete(conn, client, task: dict, now: datetime) -> str:
-    """Try now; queue retries if Asana is temporarily unavailable."""
-    if client is None:
-        return "Asana is turned off, so I can't complete tasks there."
-    if task["source"] != "asana":
-        return "That task isn't from Asana."
-    if task["completed_at"] is not None:
-        return "That task is already done."
-    if await _already_queued(conn, task["id"]):
-        return "Already on it: I'm still retrying that one."
-    try:
-        await client.complete_task(task["external_id"])
-    except AsanaError as e:
-        if not e.transient:
-            log.warning("Asana refused completion: %s", e)
-            return f"Asana refused that ({e}). It's still open there."
-        await scheduler.schedule(conn, KIND, now + timedelta(minutes=1), {
-            "task_id": task["id"], "gid": task["external_id"], "name": task["name"]})
-        return ("Asana isn't answering right now. I'll keep retrying for about a day "
-                "and tell you if it doesn't go through.")
-    await _mark_done(conn, task["id"], now)
-    return f"Completed in Asana: {task['name']}"
-
-
-def handler(client, notifier):
-    """Scheduler handler for queued completions."""
-    async def handle(conn, ev, late, now):
-        p = ev["payload"]
-        if client is None:  # queued before Asana was turned off
-            await notifier.send(f"Asana is turned off, so \"{p['name']}\" wasn't completed there.")
-            return
-        try:
-            await client.complete_task(p["gid"])
-        except AsanaError as e:
-            if e.transient:
-                raise scheduler.Retry(str(e)) from None
-            await notifier.send(f"Asana refused to complete \"{p['name']}\" ({e}). It's still open there.")
-            return
-        await _mark_done(conn, p["task_id"], now)
-        await notifier.send(f"Asana is back. Completed: {p['name']}")
-    return handle
-
-
-def failed_hook(notifier):
-    """Told once when a queued completion runs out of retries."""
-    async def on_failed(conn, ev):
-        if ev["kind"] == SEND:
-            cur = await conn.execute("SELECT COALESCE(subtask, name) AS name FROM completions WHERE id = %s"
-                                     " AND state = 'waiting'", (ev["payload"]["id"],))
-            c = await cur.fetchone()
-            if c is not None:
-                await tell(conn, f"I haven't been able to complete \"{c['name']}\" in Asana for about a day. "
-                                 "It's saved here, and I'll keep trying.", ev["due_at"])
-        if ev["kind"] == KIND:
-            await notifier.send(
-                f"I couldn't reach Asana to complete \"{ev['payload']['name']}\" after retrying for "
-                "about a day. It's still open there; please complete it in Asana.")
-    return on_failed
+async def on_failed(conn, ev: dict) -> None:
+    """Told once when a completion has waited about a day."""
+    if ev["kind"] != SEND:
+        return
+    cur = await conn.execute("SELECT COALESCE(subtask, name) AS name FROM completions WHERE id = %s"
+                             " AND state = 'waiting'", (ev["payload"]["id"],))
+    c = await cur.fetchone()
+    if c is not None:
+        await notice(conn, f"I haven't been able to complete \"{c['name']}\" in Asana for about a day. "
+                           "It's saved here, and I'll keep trying.", ev["due_at"])
 
 
 # ---------- completions from the app and the plugin ----------
@@ -270,20 +194,6 @@ async def _fail(conn, id: str) -> str:
     return (await cur.fetchone())["name"]
 
 
-async def tell(conn, text: str, now: datetime) -> None:
-    """Something you have to hear, as a job that's tried until it gets through."""
-    await scheduler.schedule(conn, MESSAGE, now, {"text": text})
-
-
-def message_handler(notifier):
-    async def handle(conn, ev, late, now):
-        try:
-            await notifier.send(ev["payload"]["text"])
-        except SendError as e:
-            raise scheduler.Retry(str(e)) from None
-    return handle
-
-
 def send_handler(client):
     """Scheduler handler: tell Asana about a saved completion. Doing it twice (after a crash between
     Asana's answer and ours being saved) changes nothing: the task is already completed, or the
@@ -302,7 +212,7 @@ def send_handler(client):
         if client is not None and await cur.fetchone() is not None:
             raise scheduler.Retry("an earlier one for this task hasn't been sent yet")
         if client is None:
-            await tell(conn, f"Asana is turned off, so \"{await _fail(conn, c['id'])}\" wasn't completed there.", now)
+            await notice(conn, f"Asana is turned off, so \"{await _fail(conn, c['id'])}\" wasn't completed there.", now)
             return
         try:
             if c["subtask"] is None:
@@ -315,7 +225,7 @@ def send_handler(client):
         except AsanaError as e:
             if e.transient:
                 raise scheduler.Retry(str(e)) from None
-            await tell(conn, f"Asana refused to complete \"{await _fail(conn, c['id'])}\" ({e}). It's still open there.", now)
+            await notice(conn, f"Asana refused to complete \"{await _fail(conn, c['id'])}\" ({e}). It's still open there.", now)
             return
         await conn.execute("UPDATE completions SET state = 'sent', sent_at = %s WHERE id = %s", (now, c["id"]))
     return handle

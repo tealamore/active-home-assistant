@@ -35,10 +35,10 @@ def google():
 
 
 @pytest.fixture
-async def world(conn, monkeypatch, google):
+async def world(conn, google):
     google.pushes.clear()
     google.good = ""
-    async with live_world(conn, monkeypatch, add_tasks, start=TEN, firebase=google) as w:
+    async with live_world(conn, add_tasks, start=TEN, firebase=google) as w:
         w.phone = Phone(w)
         await connect(w)
         await put(w, "nudges_a_day", 0)
@@ -220,7 +220,7 @@ async def test_only_todays_open_tasks_can_be_moved(world):
     assert [gid for gid, _ in world.asana.writes] == ["2"] and after is not None
 
 
-async def test_asana_refuses_a_move(world, monkeypatch):
+async def test_asana_refuses_a_move(world):
     q = await eleven(world)
     del world.asana.tasks["2"]   # deleted a moment ago
     after = await answer(world, q, "move", task_gids=["2"])

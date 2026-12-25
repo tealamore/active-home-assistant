@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from .asana.parse import base_name, subtask_name
 
-# What sync compares the new copy with. The lock makes a completion from Telegram wait
+# What sync compares the new copy with. The lock makes a completion wait
 # until the sync has written its rows, rather than be overwritten unseen.
 BEFORE = """
 SELECT t.external_id, t.completed_at, t.synced_at,

@@ -26,7 +26,7 @@ phone ring.
 | Someone copies the database or a backup | It holds only SHA-256 hashes of the keys. The backup still has your tasks and habits, so keep it private. |
 | Huge, endless or slow requests | 256 KB a body, 10 seconds to send it, 600 calls a minute for each key. 50 connections at once, and one that makes no call for 10 seconds is closed. A download may take longer, as long as it moves. |
 | Odd input | Bodies with text or numbers that can't be stored are refused. Handlers check each field. Database values are always passed as parameters. |
-| Errors or logs give something away | Errors sent back never include details, and Telegram gets only the error's type. Keys, bodies and full paths are never logged. The traceback of an unexpected error does go to the container's log, and it can quote data. |
+| Errors or logs give something away | Errors sent back never include details, and the app gets only the error's type. Keys, bodies and full paths are never logged. The traceback of an unexpected error does go to the container's log, and it can quote data. |
 | A hole in the server itself | The container has no root user, no Linux capabilities, a read-only filesystem and no way to gain rights. |
 
 **Not covered:** malware running as you on the PC can read `.env`, the browser and
@@ -135,7 +135,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 | `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |
 | `PUT /v1/rest` | `{"minutes"}` or `{"tonight": true}` starts a rest, 0 ends it: `{"rest_until"}` |
-| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
+| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` when Google won't take them), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
@@ -155,8 +155,9 @@ the assistant hands them out, so no other device has to reach GitHub.
 - A `morning` question stays open after `move`, `bump` or `undo`: the reply holds
   its new version under a new id. A 503 `asana_down` means part of it may be done
   already. Send the same answer again, and it carries on.
-- A reminder of a kind the app didn't name in `kinds` goes to Telegram instead.
-  Each one arrives in one place.
+- `kinds` decides whether the assistant nudges you or asks about a game. Reminders
+  come either way, since they have nowhere else to go, so show the text of a kind you
+  don't know.
 - `subtask` is matched exactly as written. After finishing one of
   `study (30x2)`, the next is `study (30)`, so read `/v1/tasks` again.
 
@@ -178,5 +179,5 @@ Anything else is a 400 or 404, and never reaches Asana.
 ## Trying a program against it
 
 [`scripts/dev_server.py`](../scripts/dev_server.py) runs the real server with a
-fake Asana and a fake Telegram, a clock you can move forward, and a fresh key for
+fake Asana and a fake Google, a clock you can move forward, and a fresh key for
 each program. Its header says how.
