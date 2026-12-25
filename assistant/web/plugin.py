@@ -182,8 +182,13 @@ class Plugin:
             await asana.set_due_on(gid, due_on)
             async with request.app.state.pool.connection() as conn:
                 # Asana drops the time of day when it's given only a date.
-                await conn.execute("UPDATE tasks SET due_on = %s, due_at = NULL WHERE source = 'asana'"
-                                   " AND external_id = %s", (due_on, gid))
+                # Moving something that was due already makes it late: minutes done since then still count.
+                today = request.app.state.now().astimezone(self.service.tz).date()
+                await conn.execute(
+                    "UPDATE tasks SET first_due_on = CASE WHEN due_on <= %(today)s AND %(to)s > due_on"
+                    "   THEN COALESCE(first_due_on, due_on) WHEN %(to)s > first_due_on THEN first_due_on END,"
+                    " due_on = %(to)s, due_at = NULL WHERE source = 'asana' AND external_id = %(gid)s",
+                    {"today": today, "to": date.fromisoformat(due_on), "gid": gid})
 
     async def _describe(self, request: Request, asana: AsanaClient, gid: str, copied: bool, notes: str) -> None:
         async with self.service.sync_lock:   # as in _move; a pomodoro would even be counted twice
