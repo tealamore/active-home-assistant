@@ -252,8 +252,9 @@ async def test_how_long_ignored(world):
     session, shown = await now(world)
     assert shown is None and (session["ring_at"], session["heads_up_at"], session["chore"]["name"]) == (
         (begun + timedelta(minutes=90)).strftime(UTC), None, "Laundry")
+    await passes(world, 2)
     assert (await world.phone.post(q, "60")).json()["status"] == "ignored"
-    await passes(world, 85)
+    await passes(world, 83)
     assert (await now(world))[1]["text"] == "Pause for Laundry, then come back."
 
 
@@ -828,3 +829,153 @@ async def test_the_watchers_settings(world):
             assert "python -m assistant.watcher add" in await watcher.run(c, wrong)
         assert await watcher.run(c, ["add", "blocked_words", "x" * 201]) == "That's too long."
     assert (await get("/v1/watcher/settings")).json() == first
+
+
+# ---------- answers that arrive after the question ran out ----------
+
+async def late(world, question, option, minutes, **fields):
+    """You tap now, with no signal. The answer arrives when it's back."""
+    tapped = world.clock.now
+    await passes(world, minutes)
+    return await world.phone.post(question, option, at=tapped, **fields)
+
+
+async def test_doing_it_with_no_signal(world):
+    q = await ringing(world)
+    r = (await late(world, q, "doing", 8)).json()
+    assert (r["status"], r["session"]["state"], r["question"]["kind"]) == ("accepted", "paused", "in_progress")
+    assert await rings(world, 40) == 0
+
+
+async def test_how_long_with_no_signal(world):
+    """It had made a plan of its own by then. What you chose takes its place, from when you tapped."""
+    q, ends = await asked(world), at(world, 60)
+    r = (await late(world, q, "60", 7)).json()
+    assert (r["status"], r["session"]["ring_at"], r["question"]["kind"]) == ("accepted", ends, "pick_chore")
+    await passes(world, 53)
+    assert (await now(world))[1]["kind"] == "time_up"
+
+
+async def test_a_chore_picked_with_no_signal(world):
+    session, q = await reply(world, await asked(world), "60")
+    r = (await late(world, q, "task", 15, task_gid="2")).json()
+    assert (r["status"], r["session"]["ring_at"], r["session"]["chore"]["name"]) == ("accepted", session["ring_at"], "Gym")
+
+
+async def test_stop_for_now_with_no_signal(world):
+    """You were back in the game within the hour, and only the signal wasn't."""
+    _, doing = await reply(world, await ringing(world), "doing")
+    await passes(world, 58)
+    r = (await late(world, doing, "stop", 10)).json()
+    assert (r["status"], r["session"]["state"], r["question"]["kind"]) == ("accepted", "playing", "how_long")
+
+
+@pytest.mark.parametrize("why", [None, "rest", "quiet hours", "hungry"])
+async def test_stop_for_now_arrives_when_it_should_be_quiet(world, why):
+    """It had set a ring by then. That's gone, and "How long?" waits until it's fine to ask."""
+    _, doing = await reply(world, await ringing(world), "doing")   # at 13:00
+    await passes(world, 50)
+    tapped = world.clock.now
+    await passes(world, 20)
+    session, _ = await now(world)
+    assert session["ring_at"] is not None
+    if why == "rest":
+        assert (await world.phone.http.put("/v1/rest", json={"minutes": 60})).status_code == 200
+    elif why == "quiet hours":
+        await put(world, "quiet_hours", {"start": "14:00", "end": "15:10"})
+    elif why == "hungry":
+        await put(world, "nudge_hold", {"until": at(world, 60), "reason": "hungry"})
+    r = await world.phone.post(doing, "stop", at=tapped)
+    assert (r.status_code, r.json()["status"]) == (200, "accepted")
+    if why is not None:
+        assert r.json()["question"] is None
+        await passes(world, 40)
+        assert await now(world) == (None, None)
+        await passes(world, 22)
+    session, q = await now(world)
+    assert (session["ring_at"], q["kind"]) == (None, "how_long")
+    assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'time_up' AND status = 'open'") == [(0,)]
+
+
+async def test_stop_for_now_arrives_while_it_asks_how_long(world):
+    """You've started a rest, so it takes the question back until that's over."""
+    _, doing = await reply(world, await ringing(world), "doing")
+    await passes(world, 58)
+    tapped = world.clock.now
+    await passes(world, 4)
+    assert (await now(world))[1]["kind"] == "how_long"
+    assert (await world.phone.http.put("/v1/rest", json={"minutes": 60})).status_code == 200
+    r = (await world.phone.post(doing, "stop", at=tapped)).json()
+    assert (r["status"], r["question"]) == ("accepted", None)
+    assert await now(world) == (None, None)
+    await passes(world, 62)
+    session, q = await now(world)
+    assert (session["ring_at"], q["kind"]) == (None, "how_long")
+    assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'time_up' AND status = 'open'") == [(0,)]
+
+
+@pytest.mark.parametrize("option", ["snooze", "doing"])
+async def test_an_answer_that_arrives_hours_late(world, option):
+    """The game is still open, but it's the middle of the night by now."""
+    q, tapped = await ringing(world), world.clock.now
+    await passes(world, 61)
+    session, _ = await now(world)
+    assert (await world.phone.post(q, option, at=tapped)).json()["status"] == "ignored"
+    assert (await now(world))[0] == session
+
+
+async def test_the_same_late_answer_again(world):
+    q, id = await ringing(world), str(uuid4())
+    tapped = world.clock.now
+    first = (await late(world, q, "snooze", 8, answer_id=id)).json()
+    assert first["session"]["ring_at"] == (tapped + timedelta(minutes=15)).strftime(UTC)
+    assert first["session"]["snoozes_left"] == 1   # the ring that you did answer took no other
+    await passes(world, 1)
+    assert (await world.phone.post(q, "snooze", at=tapped, answer_id=id)).json() == first
+    assert (await world.phone.post(q, "snooze", at=tapped)).json()["status"] == "ignored"   # from another phone
+    assert (await now(world))[0]["ring_at"] == first["session"]["ring_at"]
+
+
+async def test_no_signal_for_all_three_rings(world):
+    """Nobody seemed to be there, so it had gone quiet. You were, so it asks again after the chore."""
+    q = await ringing(world)
+    r = (await late(world, q, "doing", 50)).json()
+    assert (r["status"], r["session"]["state"]) == ("accepted", "paused")
+    _, after = await reply(world, r["question"], "stop")
+    assert after["kind"] == "how_long"
+
+
+@pytest.mark.parametrize("days", [3, -3])
+async def test_a_wrong_clock_after_the_question_ran_out(world, days):
+    """Nothing says that you tapped in time, so what follows from no answer stays."""
+    q = await ringing(world)
+    await passes(world, 8)
+    session, _ = await now(world)
+    r = await world.phone.post(q, "doing", at=world.clock.now + timedelta(days=days))
+    assert r.json()["status"] == "ignored" and (await now(world))[0] == session
+
+
+async def test_a_clock_that_is_a_little_off(world):
+    q = await ringing(world)
+    tapped = world.clock.now - timedelta(seconds=40)   # before it rang, by the phone
+    await passes(world, 8)
+    assert (await world.phone.post(q, "doing", at=tapped)).json()["status"] == "accepted"
+
+
+async def test_a_late_answer_does_not_undo_what_you_said_since(world):
+    q, tapped = await ringing(world), world.clock.now
+    await passes(world, 20)
+    _, again = await now(world)
+    session, _ = await reply(world, again, "snooze")
+    r = (await world.phone.post(q, "doing", at=tapped)).json()
+    assert (r["status"], r["session"]) == ("ignored", session)
+
+
+@pytest.mark.parametrize("closed", ["for now", "for good"])
+async def test_the_game_closed_before_the_answer_arrived(world, closed):
+    q, tapped = await ringing(world), world.clock.now
+    await passes(world, 6)
+    await world.pc.close()
+    await passes(world, 2 if closed == "for now" else 15)
+    assert (await world.phone.post(q, "snooze", at=tapped)).json()["status"] == "ignored"
+    assert await rings(world, 30) == 0

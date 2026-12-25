@@ -319,7 +319,38 @@ async def test_ignored_for_a_minute_is_not_today(world):
     assert await world.phone.current() is None
     assert await held_minutes(world) == 90
     assert await rows(world, "SELECT response FROM suggestions WHERE rule = 'app'") == [("dismissed",)]
+    await world.tick(minutes=2)
     assert await world.phone.answer(q, "shower", "ignored") is None
+
+
+async def test_what_blocks_you_said_in_time(world):
+    """No signal for 10 minutes. It isn't Not today any more, so laundry is asked about after the shower."""
+    q, tapped = await blocked(world), world.clock.now
+    await world.tick(minutes=10)
+    assert await held_minutes(world) == 81
+    doing = await world.phone.answer(q, "shower", at=tapped)
+    assert await held_minutes(world) is None
+    after = await world.phone.answer(doing, "done")
+    assert after["text"] == "Laundry now, or in 1 or 2 hours?"
+
+
+@pytest.mark.parametrize("minutes,status", [(20, "accepted"), (59, "accepted"), (61, "ignored")])
+async def test_doing_it_with_no_signal(world, minutes, status):
+    """A tap on a nudge counts for as long as "Doing it" would still be showing."""
+    q = await nudge(world, lasts=timedelta(hours=1))
+    await world.tick(minutes=50)
+    tapped = world.clock.now
+    await world.tick(minutes=minutes)
+    assert (await world.phone.get(q["id"]))["status"] == "expired"
+    doing = await world.phone.answer(q, "doing", status, at=tapped)
+    assert (doing and doing["kind"]) == (None if status == "ignored" else "in_progress")
+
+
+async def test_a_tap_from_before_you_crossed_it_off(world):
+    q, tapped = await nudge(world), world.clock.now
+    await world.tick(minutes=61)
+    assert (await world.http["plugin"].put("/asana/tasks/1", json={"data": {"completed": True}})).status_code == 200
+    assert await world.phone.answer(q, "doing", "ignored", at=tapped + timedelta(minutes=30)) is None
 
 
 # ---------- chores that run by themselves ----------
@@ -419,8 +450,10 @@ async def test_answers_saved_offline_arrive_in_order(world):
     blocking = await world.phone.answer(q, "not_this")
     start = world.clock.now
     await world.tick(minutes=30)   # it has given up on that question by now
-    assert await world.phone.answer(blocking, "hungry", "ignored", at=start + timedelta(seconds=20)) is None
-    assert await held_minutes(world) == 61   # Not today, from when the minute was up
+    assert await world.phone.answer(blocking, "hungry", at=start + timedelta(seconds=20)) is None
+    await world.tick(seconds=20)
+    assert (await world.phone.current())["text"] == "Laundry?"   # half an hour to eat, from the tap
+    assert await world.phone.answer(q, "doing", "ignored", at=start) is None   # you said Not this after that
 
 
 async def test_crossed_off_in_obsidian_meanwhile(world):
