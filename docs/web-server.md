@@ -110,7 +110,7 @@ device needs a GitHub key.
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 
-| `GET /v1/tasks` | `{"day", "tasks"}`: what's due today, once for each part you can pick, chores that run by themselves first |
+| `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Late tasks count as today's unless the start of the day is on, since that moves them. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, pinned, or left on an old date. Their `pick` is null, and `blocked` says which are blocked. |
 | `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed`. `not_found` means that the subtask was renamed or taken off the list, so nothing was completed. |
 | `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
 | `PUT /v1/device` | Where to wake the phone: `push_token`, `app_version` and `kinds`, the question kinds this version can show. The last phone to call it gets the pushes. |
