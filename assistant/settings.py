@@ -25,6 +25,10 @@ NUMBERS = {
     "new_day": 0,
     "done_share_percent": 66,            # of a task's estimate counts as done: two thirds, so 80 of 120 minutes
     "bump_without_asking": 10,           # more tasks than this at once, and it asks first
+    # Adding up the day (morning.py).
+    "add_up_hour": 11,
+    "add_up_until_hour": 15,             # not after this, if the PC was off
+    "day_limit_minutes": 600,
     # What the app's questions do, in minutes unless they say otherwise.
     "snooze_minutes": 15,
     "second_snooze_minutes": 5,

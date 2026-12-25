@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from assistant import new_day, settings
+from assistant import new_day, settings, tasks
 from assistant.asana.client import AsanaError
 from tests.conftest import TEST_DB
 from tests.live import live_world
@@ -322,16 +322,15 @@ async def test_what_it_just_finished_is_not_moved_too(world, monkeypatch):
 
 
 async def test_a_crash_between_asanas_answer_and_ours_being_saved(world, monkeypatch):
-    service = world.parts.service.new_day
-    real = service._change_copy
+    real = tasks.moved
 
     async def crash(*args):
         raise RuntimeError("power cut")
-    monkeypatch.setattr(service, "_change_copy", crash)
+    monkeypatch.setattr(tasks, "moved", crash)
     await midnight(world)
     assert len(world.asana.writes) == 1 and {s for _, _, s in await changes(world)} == {"planned"}
     assert world.replies() == ["Unexpected error in the start of the day: RuntimeError. Details are in docker compose logs."]
-    monkeypatch.setattr(service, "_change_copy", real)
+    monkeypatch.setattr(tasks, "moved", real)
     await world.tick(seconds=30)
     assert len(world.asana.writes) == 3 and {s for _, _, s in await changes(world)} == {"done"}
 

@@ -24,7 +24,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.rows import dict_row
 
-from . import crossed, settings
+from . import crossed, settings, tasks
 from .asana.client import AsanaError
 
 log = logging.getLogger(__name__)
@@ -39,10 +39,10 @@ async def mostly_done(conn, day: date, tz) -> list[dict]:
         "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %s AND minutes > 0"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
         "                 AND c.state = 'undone') ORDER BY due_on, id", (day,))
-    tasks = await cur.fetchall()
+    earlier = await cur.fetchall()
     share = await settings.number(conn, "done_share_percent")
-    worked = await crossed.minutes_worked(conn, tasks, tz) if tasks else {}
-    return [{**t, "worked": worked[t["external_id"]]} for t in tasks
+    worked = await crossed.minutes_worked(conn, earlier, tz) if earlier else {}
+    return [{**t, "worked": worked[t["external_id"]]} for t in earlier
             if worked[t["external_id"]] * 100 >= t["minutes"] * share]
 
 
@@ -117,13 +117,13 @@ class NewDay:
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT 1 FROM day_changes WHERE day = %s AND kind = 'bumped' LIMIT 1", (day,))
             # Once it's planned, only those move: what turned up during an outage waits for tomorrow.
-            tasks = [] if await cur.fetchone() is not None else [
+            late = [] if await cur.fetchone() is not None else [
                 t for t in await left_over(conn, day) if mine is None or t["external_id"] in mine]
-            if len(tasks) > await settings.number(conn, "bump_without_asking"):
-                log.info("start of the day: %s tasks would move, so it asks first", len(tasks))
+            if len(late) > await settings.number(conn, "bump_without_asking"):
+                log.info("start of the day: %s tasks would move, so it asks first", len(late))
                 await conn.execute("UPDATE new_days SET too_many = true, bumped_at = %s WHERE day = %s", (now, day))
                 return
-            for t in tasks:
+            for t in late:
                 log.info("start of the day: moving task %s from %s", t["external_id"], t["due_on"])
                 await self._plan(conn, day, "bumped", t, day)
         await self._carry_out(day, "bumped", now)
@@ -145,7 +145,7 @@ class NewDay:
             planned = await cur.fetchall()
         for change in planned:
             async with self.lock, self.pool.connection() as conn:
-                cur = await conn.execute("SELECT completed_at, due_on FROM tasks WHERE source = 'asana'"
+                cur = await conn.execute("SELECT * FROM tasks WHERE source = 'asana'"
                                          " AND external_id = %s FOR UPDATE", (change["task_gid"],))
                 task, state = await cur.fetchone(), "skipped"
                 if task is not None and (task["completed_at"] is not None if kind == "finished"
@@ -154,8 +154,12 @@ class NewDay:
                 elif task is not None and task["completed_at"] is None and task["due_on"] == change["from_on"]:
                     # Otherwise you got to it first.
                     try:
-                        await self._tell_asana(change)
-                        await self._change_copy(conn, change, now)
+                        if kind == "finished":
+                            await self.asana.complete_task(change["task_gid"])
+                            # Our copy too, so that the next one shows nothing new: you didn't cross it off.
+                            await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (now, task["id"]))
+                        else:
+                            await tasks.reschedule(conn, self.asana, task, change["to_on"], day, self.tz)
                         state = "done"
                     except AsanaError as e:
                         if e.transient:
@@ -163,30 +167,29 @@ class NewDay:
                         log.warning("start of the day: Asana refused task %s: %s", change["task_gid"], e)
                 await conn.execute("UPDATE day_changes SET state = %s WHERE id = %s", (state, change["id"]))
 
-    async def _tell_asana(self, change: dict) -> None:
-        gid = change["task_gid"]
-        if change["kind"] == "finished":
-            await self.asana.complete_task(gid)
-        elif change["from_at"] is None:
-            await self.asana.set_due_on(gid, change["to_on"].isoformat())
-        else:   # the same time of day. Giving Asana only a date would drop it.
-            await self.asana.set_due_at(gid, self._same_time(change).isoformat())
-
-    def _same_time(self, change: dict) -> datetime:
-        clock = change["from_at"].astimezone(self.tz).time()
-        return datetime.combine(change["to_on"], clock, tzinfo=self.tz).astimezone(timezone.utc)
-
-    async def _change_copy(self, conn, change: dict, now: datetime) -> None:
-        """Ours too, so that the next copy shows nothing new: this isn't you crossing something off."""
-        where = " WHERE source = 'asana' AND external_id = %s"
-        if change["kind"] == "finished":
-            await conn.execute("UPDATE tasks SET completed_at = %s" + where, (now, change["task_gid"]))
-        else:
-            await conn.execute(
-                "UPDATE tasks SET first_due_on = COALESCE(first_due_on, due_on), due_on = %s, due_at = %s" + where,
-                (change["to_on"], change["from_at"] and self._same_time(change), change["task_gid"]))
-
     # ---------- answers to the morning question ----------
+
+    async def bump_these(self, gids: tuple[str, ...], now: datetime) -> None:
+        """You picked which late tasks to move, so only those do. They're saved first: if Asana is down
+        this raises, so that you hear it isn't done yet, and `run` carries on with them by itself."""
+        day = now.astimezone(self.tz).date()
+        async with self._one_at_a_time:
+            mine = await self._mine()
+            async with self.pool.connection() as conn:
+                for t in await left_over(conn, day):
+                    if t["external_id"] in gids and (mine is None or t["external_id"] in mine):
+                        await self._plan(conn, day, "bumped", t, day)
+                cur = await conn.execute(
+                    "UPDATE new_days SET too_many = false, bumped_at = NULL WHERE day = %s AND EXISTS (SELECT 1"
+                    " FROM day_changes c WHERE c.day = new_days.day AND c.kind = 'bumped' AND c.state = 'planned')"
+                    " RETURNING 1", (day,))
+                if await cur.fetchone() is None:
+                    return   # they're moved already, by you or by the first of two taps
+            if not await self.copy_asana(now):
+                raise AsanaError("couldn't copy Asana", transient=True)
+            await self._carry_out(day, "bumped", now)
+            async with self.pool.connection() as conn:
+                await conn.execute("UPDATE new_days SET bumped_at = %s WHERE day = %s", (now, day))
 
     async def undo(self, id: UUID, now: datetime) -> str | None:
         """Take one change back in Asana. Returns something to tell you, if there is anything."""
@@ -195,11 +198,12 @@ class NewDay:
             change = await cur.fetchone()
             if change is None or change["state"] != "done":
                 return None
-            gid, where = change["task_gid"], " WHERE source = 'asana' AND external_id = %s"
+            gid = change["task_gid"]
             told = None
             if change["kind"] == "finished":
                 await self.asana.reopen_task(gid)
-                await conn.execute("UPDATE tasks SET completed_at = NULL" + where, (gid,))
+                await conn.execute("UPDATE tasks SET completed_at = NULL WHERE source = 'asana' AND external_id = %s",
+                                   (gid,))
                 cur = await conn.execute("SELECT 1 FROM tasks WHERE source = 'asana' AND name = %s AND external_id <> %s"
                                          " AND completed_at IS NULL LIMIT 1", (change["name"], gid))
                 if await cur.fetchone() is not None:
@@ -209,8 +213,7 @@ class NewDay:
                     await self.asana.set_due_on(gid, change["from_on"].isoformat())
                 else:
                     await self.asana.set_due_at(gid, change["from_at"].astimezone(timezone.utc).isoformat())
-                await conn.execute("UPDATE tasks SET due_on = %s, due_at = %s, first_due_on = NULLIF(first_due_on, %s)"
-                                   + where, (change["from_on"], change["from_at"], change["from_on"], gid))
+                await tasks.moved(conn, gid, change["from_on"], change["from_at"], now.astimezone(self.tz).date())
             await conn.execute("UPDATE day_changes SET state = 'undone' WHERE id = %s", (id,))
             return told
 

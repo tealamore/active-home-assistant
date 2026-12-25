@@ -76,6 +76,10 @@ docker compose exec assistant python -m assistant.new_day       # what it would 
 docker compose exec assistant python -m assistant.new_day on    # or off
 ```
 
+At 11 AM, if today's tasks add up to more than 10 hours, the app asks once which
+to move to tomorrow. That works with or without the above. It also lists what was
+finished and moved, each with an Undo.
+
 It only touches tasks assigned to you. `Bump: no` in a description keeps a task on
 its date. If more than 10 would move at once, it leaves them for you to decide.
 The minutes come from what you crossed off, never from ticked boxes.
@@ -117,10 +121,10 @@ plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(bl
 `Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
 if a same-named task was done in the last 3 days).
 
-It writes to Asana only when you ask, or at the start of the day once you've
-turned that on: completing a task you confirmed in
+It writes to Asana only when you ask: completing a task you confirmed in
 `/today`, and passing on what you do in Obsidian (below). If Asana is down, a
-completion is kept and tried until it gets there.
+completion is kept and tried until it gets there. The start of each day writes there
+too, once you turn it on, and so does moving tasks to tomorrow when you ask for it.
 
 `/today` syncs with Asana before it answers, since Asana is the source of
 truth. If Asana can't be reached it shows the last sync and says so. Setting

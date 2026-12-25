@@ -72,6 +72,7 @@ async def one(conn, gid: str, now: datetime, tz, subtask: str | None, block_minu
     unit = next((u for u in pick.units(task, now.astimezone(tz).date())
                  if (u.subtask, u.block_minutes) == (subtask, block_minutes)), None)
     if unit is None:   # finished since, or never had an estimate
-        unit = Unit(task, "", 0.0, block_minutes, pick.name_of(task, subtask), subtask, block_minutes)
+        minutes = block_minutes or (None if subtask else task["minutes"])
+        unit = Unit(task, "", 0.0, minutes, pick.name_of(task, subtask), subtask, block_minutes)
     (await pick.Machines.load(conn, now)).place(unit)   # marks it if it runs by itself
     return [_task(unit, await _worked(conn, [unit], tz))]
