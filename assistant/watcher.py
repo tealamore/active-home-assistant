@@ -32,6 +32,7 @@ SITE = re.compile(r"\d+(\.\d+){3}|(?!.*\.\d+$)([^\W_]|-){1,63}(\.([^\W_]|-){1,63
 PROGRAM = re.compile(r"(?!.*\.exe.)(?!\.exe$)[^<>:\"|?*,;/\\]+")   # witcher3.exe, not a.exe,b.exe
 KINDS = ("game", "browser", "other", "blocked", "none")
 POLL_SECONDS, REPORT_SECONDS = 5, 30
+FRESH = timedelta(seconds=90)   # three reports missed: it's not there any more
 LONGEST = timedelta(hours=24)   # a game can't have been in front longer than this
 
 
@@ -58,6 +59,27 @@ async def save(conn, device: str, r: Report, now: datetime) -> bool:
         " WHERE watchers.run_id <> EXCLUDED.run_id OR watchers.seq < EXCLUDED.seq RETURNING 1",
         (device, r.run_id, r.seq, now, r.stopping, r.kind, r.game, since))
     return await cur.fetchone() is not None
+
+
+@dataclass(frozen=True)
+class Seen:
+    """What all your computers show together."""
+    watching: bool                  # at least one watcher is there to say
+    game: str | None = None
+    since: datetime | None = None   # None if no game is in front
+    at: datetime | None = None      # when that was reported
+
+
+async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
+    """`last_words` is a watcher that just said it's stopping: what it saw still counts this once."""
+    cur = await conn.execute("SELECT * FROM watchers WHERE received_at > %s AND (NOT stopping OR device = %s)",
+                             (now - FRESH, last_words))
+    seen = await cur.fetchall()
+    games = [w for w in seen if w["front_kind"] == "game"]
+    if not games:
+        return Seen(bool(seen))
+    first = min(games, key=lambda w: w["game_since"])
+    return Seen(True, first["game"], first["game_since"], max(w["received_at"] for w in games))
 
 
 async def lists(conn) -> dict[str, list[str]]:

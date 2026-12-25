@@ -1,6 +1,6 @@
 """Nothing crossed off for a while: nudge you back to your list, in the app.
 
-The clock starts when you cross something off, get a nudge, or when quiet hours or a rest end.
+The clock starts when you cross something off, get a nudge, or when quiet hours, a rest or a game end.
 There's a decision 45 minutes later, at 90 minutes, and then every hour. The rules wait at the
 first and nudge from the second on; decide.py makes the choice, so the learned models can take
 over without anything here changing. Quiet hours, rest and the other limits below come first, for
@@ -43,7 +43,9 @@ async def clock(conn, now: datetime, tz) -> Clock:
     if woke > now:
         woke -= timedelta(days=1)
     rested = await settings.rest_until(conn)
-    starts = [t for t in (done, nudged, woke, rested) if t is not None and t <= now]
+    cur = await conn.execute("SELECT max(ended_at) AS at FROM sessions")   # a game ends
+    played = (await cur.fetchone())["at"]
+    starts = [t for t in (done, nudged, woke, rested, played) if t is not None and t <= now]
     started = max(starts)
     return Clock(started, done if done == started else None)
 
@@ -55,6 +57,10 @@ async def held_back(conn, now: datetime, tz) -> bool:
         return True
     until = await settings.held_until(conn)   # hungry, tired, out or Not today
     if until is not None and until > now:
+        return True
+    # A game has its own questions, if your app can show them.
+    cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
+    if await cur.fetchone() is not None:
         return True
     # A chore you're doing, a question still open, or one that will come back by itself.
     cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND NOT reminder"
