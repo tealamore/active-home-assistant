@@ -83,8 +83,7 @@ docker compose exec assistant python -m assistant.watcher add game_programs emul
 ## Updates
 
 The updater, a program on this PC, puts each new build in the `updates` folder, and
-the assistant hands them out. The repositories stay private, because no other
-device needs a GitHub key.
+the assistant hands them out, so no other device has to reach GitHub.
 
 | Call | Key | What it does |
 | --- | --- | --- |
