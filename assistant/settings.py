@@ -39,6 +39,11 @@ NUMBERS = {
     "out_minutes": 120,
     "tiny_minutes": 5,                   # the longest tiny task
     "in_progress_minutes": 60,           # Done never pressed: the note goes away
+    # Videos (sessions.py), in minutes. The rest is as for games.
+    "video_minutes": 15,                 # of watching before asking
+    "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
+    "video_away_minutes": 5,             # using something else this long: you've stopped watching
+    "working_minutes": 60,               # "I'm working": no questions about videos
     # Games (sessions.py), in minutes unless they say otherwise.
     "game_seconds": 20,                  # in a game before asking
     "how_long_lasts_minutes": 5,         # "How long?" ignored this long counts as No plan
@@ -103,6 +108,12 @@ async def let_go(conn, reason: str) -> None:
 async def held_until(conn) -> datetime | None:
     raw = await get(conn, "nudge_hold")
     return datetime.fromisoformat(raw["until"]) if raw else None
+
+
+async def working_until(conn) -> datetime | None:
+    """You said "I'm working" about a video. Only videos stay quiet: games and nudges don't."""
+    raw = await get(conn, "working_until")
+    return datetime.fromisoformat(raw) if raw else None
 
 
 async def resting(conn, now) -> bool:

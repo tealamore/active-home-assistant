@@ -43,7 +43,8 @@ async def clock(conn, now: datetime, tz) -> Clock:
     if woke > now:
         woke -= timedelta(days=1)
     rested = await settings.rest_until(conn)
-    cur = await conn.execute("SELECT max(ended_at) AS at FROM sessions")   # a game ends
+    cur = await conn.execute(   # a game ends, or a video that was long enough to ask about
+        "SELECT max(ended_at) AS at FROM sessions WHERE kind = 'game' OR asked OR version > 0")
     played = (await cur.fetchone())["at"]
     starts = [t for t in (done, nudged, woke, rested, played) if t is not None and t <= now]
     started = max(starts)
@@ -58,7 +59,7 @@ async def held_back(conn, now: datetime, tz) -> bool:
     until = await settings.held_until(conn)   # hungry, tired, out or Not today
     if until is not None and until > now:
         return True
-    # A game has its own questions, if your app can show them.
+    # A game or a video has its own questions, if your app can show them.
     cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
     if await cur.fetchone() is not None:
         return True

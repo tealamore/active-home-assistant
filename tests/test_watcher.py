@@ -203,7 +203,7 @@ async def test_the_command_saves_what_it_says(conn, monkeypatch, capsys):
     monkeypatch.setenv("DATABASE_URL", TEST_DB)
     monkeypatch.setattr(sys, "argv", ["watcher", "add", "blocked_words", "Payslip"])
     await conn.commit()
-    await asyncio.to_thread(runpy.run_path, watcher.__file__, run_name="__main__")
+    await asyncio.to_thread(runpy.run_module, "assistant.watcher", run_name="__main__")
     assert capsys.readouterr().out == "Added to blocked_words: payslip\n"
     assert (await watcher.lists(conn))["blocked_words"] == ["payslip"]
 
