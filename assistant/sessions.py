@@ -284,6 +284,15 @@ class Sessions:
         s = await self._open(conn)
         return s if s is not None and s["ring_question_id"] is not None and not s["closed"] else None
 
+    async def hold_ring(self, conn, until: datetime, now: datetime) -> None:
+        """Nothing rings before then. A later ring stays as you planned it."""
+        s = await self.ringing(conn)
+        if s is not None and s["ring_at"] < until:
+            cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (s["ring_question_id"],))
+            q = await cur.fetchone()
+            await self.ring(conn, s, until, self._chore(s), now, snoozes_left=q["snoozes_left"],
+                            asked_already=q["asked_already"])
+
     async def unanswered(self, conn, q: dict) -> bool:
         """You did answer this, and it only arrives now. Whether the game is still where you left it."""
         s = await self.of(conn, q)

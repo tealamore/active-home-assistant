@@ -212,19 +212,12 @@ class Questions(Asker):
 
     async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
         """You're doing it: a quiet note until you say how it went."""
-        q = await self._during(conn, q)
-        s = await self.sessions.of(conn, q)
+        s = await self.sessions.of(conn, q) or await self.sessions.ringing(conn)   # you tapped "I'm free" in a game
         if s is not None:
             await self.sessions.pause(conn, s)
         text = f"{chore.name} first." if then else f"Paused for {chore.name}" if s else f"Doing: {chore.name}"
         return await self.ask(conn, "in_progress", chore, text, now, alert="silent", then=then, session_id=s and s["id"],
                               lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
-
-    async def _during(self, conn, q: dict) -> dict:
-        """The question, as part of the game that's on: you may have tapped "I'm free" while playing, and the
-        game shouldn't ring for something else meanwhile."""
-        s = await self.sessions.ringing(conn) if q["session_id"] is None else None
-        return q if s is None else {**q, "session_id": s["id"]}
 
     async def _time(self, conn, key: str) -> timedelta:
         return timedelta(minutes=await settings.number(conn, key))
@@ -448,7 +441,6 @@ class Questions(Asker):
         if a.option == "not_today":
             await self._not_today(conn, q, at, now)
             return None
-        q = await self._during(conn, q)
         # The task was fine and the moment wasn't, or the other way round for "other".
         outcome = "rerolled" if a.option == "other" else "snoozed"
         if a.option in ("shower", "other"):
@@ -456,9 +448,10 @@ class Questions(Asker):
             return await self._start(conn, q, named or Chore(None, "Shower"), now, then=chore)
         until, s = at + await self._time(conn, f"{a.option}_minutes"), await self.sessions.of(conn, q)
         await self._respond(conn, q, "snoozed", outcome, now, until)
-        if a.option == "hungry" or s is None:
-            await settings.hold(conn, until, a.option)
-        else:
+        await settings.hold(conn, until, a.option)
+        if s is None:
+            await self.sessions.hold_ring(conn, until, now)   # of a game that this wasn't about
+        elif a.option != "hungry":
             await self.sessions.mute(conn, s)   # for the rest of the game
         if a.option == "hungry":
             await self._again(conn, q, chore, until, now)

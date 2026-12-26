@@ -127,12 +127,6 @@ async def _held_back(conn, now, tz) -> bool:
             or (sent["last"] is not None and now - sent["last"] < SPACING))
 
 
-async def _waits(conn, now) -> bool:
-    """You're doing something else, or said that it's not a good moment."""
-    cur = await conn.execute("SELECT 1 FROM sessions WHERE ended_at IS NULL AND muted")   # tired, in a game
-    return await cur.fetchone() is not None or await settings.waits_until(conn, now) is not None
-
-
 async def _blocked_by_history(conn, c: Candidate, now) -> bool:
     """Dedup, snooze and dismiss/done for this subject."""
     cur = await conn.execute(
@@ -153,7 +147,7 @@ async def filter_candidates(conn, cands: list[Candidate], now, tz) -> list[Candi
     start, end = await settings.quiet_hours(conn)
     if is_quiet(now, start, end, tz):
         return []
-    if await _waits(conn, now):
+    if await settings.waits_until(conn, now) is not None:
         cands = [c for c in cands if c.rule in ("r1:1h", "r3")]
     if await _held_back(conn, now, tz):
         cands = [c for c in cands if c.critical or c.family in ("r2", "r3")]
@@ -208,11 +202,19 @@ def again_handler(asker):
         s = await cur.fetchone()
         if s is None or s["response"] != "snoozed" or not s["rule"].startswith("r1") or s["task_id"] is None:
             return
-        if (until := await settings.waits_until(conn, now)) is not None and s["rule"] != "r1:1h":
-            await scheduler.schedule(conn, "nudge_again", until, ev["payload"])
-            return
         task = await tasks.get(conn, s["task_id"])
-        if task is not None and task["completed_at"] is None:
+        last = s["rule"] == "r1:1h"   # snoozed for an hour, so it always comes after the time
+        if task is None or task["completed_at"] is not None:
+            return
+        if not last and (task["due_at"] is None or task["due_at"] <= now):
+            return
+        cur = await conn.execute("SELECT 1 FROM suggestions WHERE subject_key = %s AND rule LIKE 'r1%%' AND id > %s LIMIT 1",
+                                 (s["subject_key"], s["id"]))
+        if await cur.fetchone() is not None:
+            return   # a later one has been sent since
+        if (until := await settings.waits_until(conn, now)) is not None and not last:
+            await scheduler.schedule(conn, "nudge_again", until, ev["payload"])
+        else:
             await ask(conn, asker, Candidate(s["rule"], s["subject_key"], s["text"], s["critical"], task), now)
     return handle
 
