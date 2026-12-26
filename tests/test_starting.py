@@ -425,6 +425,24 @@ async def test_another_one_during_the_break(world):
     assert (session["state"], asked["kind"]) == ("playing", "how_long")
 
 
+@pytest.mark.parametrize("then", ["doing", "shower"])
+async def test_im_free_during_the_break(world, then):
+    """It takes the place of the first one too, so only one of them asks whether you're still on it."""
+    _, first = await reply(world, await ringing(world), "doing")
+    free = (await world.phone.http.post("/v1/free", json={})).json()["question"]
+    if then == "shower":
+        free = await world.phone.answer(free, "not_this")
+    second = await world.phone.answer(free, then)
+    assert (await world.phone.get(first["id"]))["status"] == "replaced" and len(await running(world)) == 1
+    session, _ = await now(world)
+    assert (session["state"], second["session_id"]) == ("paused", session["id"])
+    if then == "shower":
+        assert (await reply(world, second, "done"))[1]["kind"] == "after_blocker"
+    else:
+        session, asked = await reply(world, second, "completed")
+        assert (session["state"], asked["kind"]) == ("playing", "how_long")
+
+
 async def test_a_game_opened_afterwards_waits(world):
     q = await start(world)
     await world.pc.open()
