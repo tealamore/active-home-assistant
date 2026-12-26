@@ -1,0 +1,1 @@
+tests/test_doing_in_obsidian.py tests/test_plugin_calls.py tests/test_starting.py tests/test_whats_next.py tests/test_questions.py tests/test_app_calls.py tests/test_sessions.py tests/test_reminders.py
