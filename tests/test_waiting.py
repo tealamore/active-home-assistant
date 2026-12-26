@@ -126,8 +126,9 @@ async def test_the_log_says_what_was_asked_answered_and_held_back(world, caplog)
     async with world.pool.connection() as c:
         await settings.put(c, "nudges_a_day", 1)
     await world.tick(minutes=1)
-    q = await world.phone.answer(await world.phone.current(), "not_this")
-    first = await world.phone.answer(q, "shower")
+    asked = await world.phone.current()
+    task = asked["tasks"][0]["gid"]   # it picks at random
+    first = await world.phone.answer(await world.phone.answer(asked, "not_this"), "shower")
     await came(world, 20)
     await world.phone.answer(first, "done")
     await came(world, 61)
@@ -138,13 +139,13 @@ async def test_the_log_says_what_was_asked_answered_and_held_back(world, caplog)
     lines = [re.sub(r" [0-9a-f]{8}\b", "", r.getMessage()) for r in caplog.records
              if r.name in ("assistant.nudge", "assistant.questions")]
     assert lines == [
-        "nudge asked about task 2: nothing crossed off for 9 hours, and it's number 1 today",
-        "blocked_by asked about task 2",
+        f"nudge asked about task {task}: nothing crossed off for 9 hours, and it's number 1 today",
+        f"blocked_by asked about task {task}",
         f"nudge answered: not_this. Nothing else asks before {clock(1)}",
         "in_progress asked",
         f"blocked_by answered: shower. Nothing else asks before {clock(60)}",
         f"a nudge is due, but it waits for: your last answer, until {clock(60)}",
-        "after_blocker asked about task 2",
+        f"after_blocker asked about task {task}",
         f"in_progress answered: done. Nothing else asks before {clock(80)}",
         f"a nudge is due, but it waits for: your last answer, until {clock(80)}",
         "after_blocker ran out without an answer",
