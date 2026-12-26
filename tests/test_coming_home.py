@@ -189,7 +189,7 @@ async def test_a_rest_and_quiet_hours(world, path, body):
     assert await came(world, 60) == []
 
 
-async def test_nudges_turned_off(world):
+async def test_with_nudges_off(world):
     await put(world, "nudges", 0)
     await goes_out_and_back(world)
     assert await came(world, 60) == []
