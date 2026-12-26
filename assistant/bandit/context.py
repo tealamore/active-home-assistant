@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from .. import crossed, settings, weather
 from .sun import daylight
 
-ENGINE_RULES = ("r1", "r2", "r3", "r4", "r5")  # r2 and r4 are no longer sent
+ENGINE_RULES = ("r1", "r2", "r3", "r4", "r5")   # each one is explained in docs/bandit.md, "The engine rules"
 
 
 async def base_context(conn, now: datetime, tz, location: tuple[float, float] | None,
