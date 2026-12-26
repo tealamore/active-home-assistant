@@ -3,7 +3,7 @@
 Each task due today counts by the time left on it: its own estimate less the minutes done, or, with
 no estimate of its own, its open subtasks. Over 10 hours it suggests the fewest tasks to move to
 tomorrow. The same question lists what the start of the day changed, with an Undo for each, and asks
-about late tasks when there were too many to move without asking.
+about yesterday's tasks when there were too many to move without asking.
 """
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ async def compose(conn, now: datetime, tz) -> Message | None:
     if await cur.fetchone() is not None:
         late = await left_over(conn, day)
         if late:
-            return Message(f"{len(late)} tasks are from earlier days. Move them all to today?", "normal",
+            return Message(f"{len(late)} tasks are left over. Move them all to today?", "normal",
                            [t["external_id"] for t in late])
     due = await time_left(conn, now, tz)
     total, limit = sum(t["left"] for t in due), await settings.number(conn, "day_limit_minutes")

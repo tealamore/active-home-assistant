@@ -25,7 +25,7 @@ RESEARCH = "Subtasks:\n" + "\n".join(f"- [ ] part {n} (30x2)" for n in "abcd")
 def add_tasks(asana):
     asana.add("1", "Research (120)", RESEARCH, due_on=SAT)
     asana.add("2", "Gym (60)", due_on=SAT)
-    asana.add("3", "Taxes", due_on="2026-12-10")
+    asana.add("3", "Taxes", due_on=SAT)
     asana.add("4", "Tomorrow (5)", due_on=SUN)
     asana.add("5", "Someday (5)")
 
@@ -75,8 +75,8 @@ async def test_three_of_four_pomodoros_finish_research(world):
     await midnight(world)
     assert world.asana.writes[0] == ("1", {"completed": True})
     assert due(world) == {"2": SUN, "3": SUN, "4": SUN, "5": None}
-    assert await changes(world) == [("bumped", "Taxes", "done"), ("bumped", "Gym (60)", "done"),
-                                    ("finished", "Research (120)", "done")]
+    assert await changes(world) == [("bumped", "Gym (60)", "done"), ("finished", "Research (120)", "done"),
+                                    ("bumped", "Taxes", "done")]
     assert await world.asked() == []   # silent
 
 
@@ -157,6 +157,54 @@ async def test_once_a_day(world):
     assert len(world.asana.writes) == n
 
 
+async def test_older_tasks_stay_where_they_are(world):
+    """One from April, one from the day before yesterday, and one that's mostly done."""
+    world.asana.add("6", "Paint the shed (60)", due_on="2026-04-18")
+    world.asana.add("7", "Call mom", due_on="2026-12-11")
+    world.asana.add("8", "Read (30)", "Subtasks:\n- [ ] chapter (25)", due_on="2026-12-11")
+    await world.sync()
+    await complete(world, task_gid="8", subtask="chapter (25)")
+    for day in (SUN, "2026-12-14", "2026-12-15"):
+        await midnight(world)
+        assert due(world) == {"1": day, "2": day, "3": day, "4": SUN if day == SUN else day, "5": None,
+                              "6": "2026-04-18", "7": "2026-12-11", "8": "2026-12-11"}
+
+
+@pytest.mark.parametrize("ran, moved", [("2026-12-11", ["2", "7"]), ("2026-12-10", ["2", "7", "8"]), (None, ["2"])])
+async def test_the_days_that_the_pc_was_off_count_too(world, ran, moved):
+    """From the last day that it ran, and never what's older. Without one, only yesterday."""
+    world.asana.tasks.clear()
+    for gid, day in (("2", SAT), ("7", "2026-12-11"), ("8", "2026-12-10"), ("9", "2026-12-09")):
+        world.asana.add(gid, f"Task {gid}", due_on=day)
+    await world.sync()
+    async with world.pool.connection() as c:
+        await c.execute("DELETE FROM new_days")
+        if ran:
+            await c.execute("INSERT INTO new_days VALUES (%s, now(), now())", (ran,))
+    await midnight(world)
+    assert sorted(gid for gid, day in due(world).items() if day == SUN) == moved
+
+
+async def test_turning_it_on_again_starts_from_yesterday(world):
+    """It was off since Thursday, which isn't the same as the PC being off. Turning it on twice changes nothing."""
+    world.asana.add("7", "Call mom", due_on="2026-12-11")
+    await world.sync()
+    async with world.pool.connection() as c:
+        await c.execute("UPDATE new_days SET day = '2026-12-10'")
+        await new_day.command(c, ["off"], world.clock.now, CHI)
+    await midnight(world)
+    assert world.asana.writes == []
+    async with world.pool.connection() as c:
+        shown = await new_day.command(c, [], world.clock.now, CHI)
+        await new_day.command(c, ["on"], world.clock.now, CHI)
+        assert await new_day.command(c, [], world.clock.now, CHI) == shown.replace(
+            "It's off. If it were on, today it would:", "It's on.")
+        await new_day.command(c, ["on"], world.clock.now + timedelta(days=3), CHI)
+    await world.tick(seconds=30)
+    assert due(world) == {"1": SUN, "2": SUN, "3": SUN, "4": SUN, "5": None, "7": "2026-12-11"}
+    assert "Call mom" not in shown and shown.count("move") == 3
+
+
 async def test_after_three_days_off_everything_goes_straight_to_today(world):
     world.clock.now += timedelta(days=3, hours=11)   # Wednesday morning
     await asyncio.gather(world.tick(seconds=0), world.rules(), world.tick(seconds=30))   # everything starts at once
@@ -193,6 +241,7 @@ async def test_crossed_off_at_1159_is_done_not_moved(world):
 async def test_turning_it_on_in_the_afternoon_does_todays_at_once(world):
     async with world.pool.connection() as c:
         await c.execute("DELETE FROM new_days")
+    world.asana.tasks["3"]["due_on"] = "2026-12-11"
     await world.tick(seconds=30)
     assert world.asana.writes == [("3", {"due_on": SAT})]
 
@@ -210,14 +259,14 @@ async def test_a_task_due_at_a_time_keeps_it(world):
     world.asana.tasks["2"].update(due_at="2026-12-12T23:30:00.000Z")   # 5:30 PM
     await world.sync()
     await midnight(world)
-    assert world.asana.writes[-1] == ("2", {"due_at": "2026-12-13T23:30:00+00:00"})
+    assert ("2", {"due_at": "2026-12-13T23:30:00+00:00"}) in world.asana.writes
     assert await rows(world, "SELECT due_on::text, due_at FROM tasks WHERE external_id = '2'") == [
         (SUN, datetime(2026, 12, 13, 23, 30, tzinfo=timezone.utc))]
 
 
 async def test_more_than_ten_waits_for_you(world):
     for n in range(10, 19):
-        world.asana.add(str(n), f"Old {n} (5)", due_on="2026-12-01")
+        world.asana.add(str(n), f"Chore {n} (5)", due_on=SAT)
     await world.sync()
     await midnight(world)
     assert world.asana.writes == []
@@ -226,7 +275,7 @@ async def test_more_than_ten_waits_for_you(world):
     assert world.asana.writes == []   # and it doesn't try again by itself
 
 
-@pytest.mark.parametrize("theirs,moved", [("2", ["3", "1"]), ("1", ["2", "3"])])
+@pytest.mark.parametrize("theirs,moved", [("2", ["1", "3"]), ("1", ["2", "3"])])
 async def test_other_peoples_tasks_are_left_alone(conn, monkeypatch, theirs, moved):
     """ASANA_PROJECT_GIDS copies whole projects, with everyone's tasks. Research, which was mostly done,
     is theirs in the second."""
@@ -354,8 +403,8 @@ async def test_asana_refuses_one_and_the_rest_go_on(world, monkeypatch):
         await put_task(gid, data)
     monkeypatch.setattr(world.parts.asana, "_put", refuse)
     await midnight(world)
-    assert await changes(world) == [("bumped", "Taxes", "skipped"), ("bumped", "Gym (60)", "done"),
-                                    ("bumped", "Research (120)", "done")]
+    assert await changes(world) == [("bumped", "Gym (60)", "done"), ("bumped", "Research (120)", "done"),
+                                    ("bumped", "Taxes", "skipped")]
 
 
 async def test_you_got_to_it_first(world, monkeypatch):
@@ -398,6 +447,9 @@ async def test_a_repeating_task_whose_next_copy_still_has_the_old_ticks(world):
 
 
 async def test_a_next_copy_that_is_late_too_moves_to_today(world):
+    """The PC was off since Thursday, so the copy that Asana makes for Friday is late as well."""
+    async with world.pool.connection() as c:
+        await c.execute("UPDATE new_days SET day = '2026-12-10'")
     world.asana.add("8", "Practice (30)", "Subtasks:\n- [ ] scales (20)", due_on="2026-12-10", repeats_daily=True)
     await world.sync()
     await complete(world, task_gid="8", subtask="scales (20)")
@@ -418,12 +470,12 @@ async def test_undoing_a_bump(world):
     await world.sync()
     await midnight(world)
     assert await undo(world, "Gym (60)") is None and await undo(world, "Taxes") is None
-    assert world.asana.tasks["2"]["due_at"] == "2026-12-12T23:30:00+00:00" and due(world)["3"] == "2026-12-10"
+    assert world.asana.tasks["2"]["due_at"] == "2026-12-12T23:30:00+00:00" and due(world)["3"] == SAT
     n = len(world.asana.writes)
     await undo(world, "Taxes")   # twice
     assert len(world.asana.writes) == n
     await midnight(world)   # it stays where you put it back
-    assert due(world)["3"] == "2026-12-10" and due(world)["2"] == SAT
+    assert due(world)["3"] == SAT and due(world)["2"] == SAT
     assert await rows(world, "SELECT first_due_on FROM tasks WHERE external_id IN ('2', '3')") == [(None,), (None,)]
 
 
@@ -480,7 +532,7 @@ async def test_the_command_shows_what_it_would_do_and_changes_nothing(world):
     async with world.pool.connection() as c:
         assert (await new_day.command(c, [], now, CHI)).splitlines() == [
             "It's off. If it were on, today it would:", "  finish Research (120): 90 of 120 minutes done",
-            f"  move Taxes from 2026-12-10 to {SUN}", f"  move Gym (60) from {SAT} to {SUN}"]
+            f"  move Gym (60) from {SAT} to {SUN}", f"  move Taxes from {SAT} to {SUN}"]
         await settings.put(c, "bump_without_asking", 1)
         assert "ask before moving" in await new_day.command(c, [], now, CHI)
         assert "change nothing" in await new_day.command(c, [], now - timedelta(days=9), CHI)

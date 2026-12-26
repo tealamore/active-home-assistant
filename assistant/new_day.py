@@ -1,4 +1,4 @@
-"""The start of each day, at 12:01 AM: finish what was mostly done, and move the rest to today.
+"""The start of each day, at 12:01 AM: finish what was mostly done yesterday, and move the rest to today.
 
 This writes to Asana by itself, so it's off until you turn it on:
 
@@ -6,9 +6,12 @@ This writes to Asana by itself, so it's off until you turn it on:
     docker compose exec assistant python -m assistant.new_day on       (or off)
 
 1. Copy Asana.
-2. Finish each task from an earlier day that got two thirds of its own estimate or more.
+2. Finish each of yesterday's tasks that got two thirds of its own estimate or more.
 3. Copy Asana again, because a repeating task's next copy has just appeared.
-4. Move every other open task from an earlier day to today, unless that's more than 10.
+4. Move yesterday's other open tasks to today, unless that's more than 10.
+
+Older tasks stay on their date: you left them there. Only if the PC was off are the days it missed
+counted with yesterday.
 
 Both are silent. Each change is saved before Asana hears of it, and each part of a day is done
 once. So a restart, a crash or Asana being down halfway only means it carries on later.
@@ -33,13 +36,26 @@ STARTS = time(0, 1)
 RETRY = timedelta(minutes=10)
 
 
+async def first_day(conn, day: date) -> date:
+    """The earliest due date that `day` starts from: the last day this ran, or yesterday if it's new or
+    was off."""
+    yesterday = day - timedelta(days=1)
+    if not await settings.number(conn, "new_day"):
+        return yesterday
+    cur = await conn.execute("SELECT max(day) AS day FROM new_days WHERE bumped_at IS NOT NULL AND day < %s", (day,))
+    ran, on = (await cur.fetchone())["day"], await settings.get(conn, "new_day_on_since")
+    if ran is None:
+        ran = date.min if on else yesterday
+    return max(ran, date.fromisoformat(on) - timedelta(days=1)) if on else ran
+
+
 async def mostly_done(conn, day: date, tz) -> list[dict]:
-    """Open tasks from before `day` that got enough of their own estimate, with `worked` minutes. Not one
+    """Yesterday's open tasks (see `first_day`) that got enough of their own estimate, with `worked` minutes. Not one
     that you reopened after this finished it before."""
     cur = await conn.execute(
-        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %s AND minutes > 0"
+        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on >= %s AND due_on < %s AND minutes > 0"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
-        "                 AND c.state = 'undone') ORDER BY due_on, id", (day,))
+        "                 AND c.state = 'undone') ORDER BY due_on, id", (await first_day(conn, day), day))
     earlier = await cur.fetchall()
     share = await settings.number(conn, "done_share_percent")
     worked = await crossed.minutes_worked(conn, earlier, tz) if earlier else {}
@@ -48,14 +64,17 @@ async def mostly_done(conn, day: date, tz) -> list[dict]:
 
 
 async def left_over(conn, day: date) -> list[dict]:
-    """The other open tasks from before `day`. Not ones marked `Bump: no`, that you put back on that date, or
+    """Yesterday's other open tasks (see `first_day`), and one that this finished then and you reopened. Not ones marked `Bump: no`, that you put back on that date, or
     that this just finished: Asana's list can take a moment to show it."""
+    since = await first_day(conn, day)
     cur = await conn.execute(
-        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %s AND bump_ok"
+        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %(day)s AND bump_ok"
+        " AND (due_on >= %(since)s OR EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id"
+        "                                     AND c.kind = 'finished' AND c.state = 'undone' AND c.day >= %(since)s))"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'bumped'"
         "                 AND c.state = 'undone' AND c.from_on = t.due_on)"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
-        "                 AND c.state = 'done' AND c.day = %s) ORDER BY due_on, id", (day, day))
+        "                 AND c.state = 'done' AND c.day = %(day)s) ORDER BY due_on, id", {"day": day, "since": since})
     return await cur.fetchall()
 
 
@@ -117,7 +136,7 @@ class NewDay:
         mine = await self._mine()
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT 1 FROM day_changes WHERE day = %s AND kind = 'bumped' LIMIT 1", (day,))
-            # Once it's planned, only those move: what turned up during an outage waits for tomorrow.
+            # Once it's planned, only those move: what turned up during an outage stays on its date.
             late = [] if await cur.fetchone() is not None else [
                 t for t in await left_over(conn, day) if mine is None or t["external_id"] in mine]
             if len(late) > await settings.number(conn, "bump_without_asking"):
@@ -226,11 +245,13 @@ class NewDay:
 
 async def command(conn, args: list[str], now: datetime, tz) -> str:
     if args in (["on"], ["off"]):
+        if args == ["on"] and not await settings.number(conn, "new_day"):
+            await settings.put(conn, "new_day_on_since", now.astimezone(tz).date().isoformat())
         await settings.put(conn, "new_day", int(args == ["on"]))
         await conn.commit()
         if args == ["off"]:
             return "Off. Nothing is finished or moved by itself any more."
-        return "On. It finishes and moves tasks at 12:01 AM, and today's within a minute from now."
+        return "On. It finishes and moves yesterday's tasks at 12:01 AM, and today that's within a minute from now."
     if args:
         return __doc__.split("\n\n")[2]
     day = now.astimezone(tz).date()
@@ -242,7 +263,7 @@ async def command(conn, args: list[str], now: datetime, tz) -> str:
     lines += [f"  move {t['name']} from {t['due_on']} to {day}" for t in left]
     if len(left) > await settings.number(conn, "bump_without_asking"):
         lines.append("  (that's many, so it would ask before moving any)")
-    return "\n".join(lines) if done or left else lines[0] + "\n  change nothing: no open task is from an earlier day."
+    return "\n".join(lines) if done or left else lines[0] + "\n  change nothing: no open task is from yesterday."
 
 
 async def main(args: list[str]) -> None:

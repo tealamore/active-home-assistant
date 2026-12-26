@@ -300,7 +300,7 @@ async def many_late(world):
 
 async def test_more_than_ten_late_tasks(world):
     q, late = await many_late(world)
-    assert q["text"] == "12 tasks are from earlier days. Move them all to today?"
+    assert q["text"] == "12 tasks are left over. Move them all to today?"
     assert len(late) == 12 and ids(q) == ["bump", "keep"]
     after = await answer(world, q, "bump", task_gids=late)
     assert len(world.asana.writes) == 12
