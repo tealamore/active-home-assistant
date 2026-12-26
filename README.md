@@ -243,9 +243,9 @@ The phone says it again every few hours. If it hasn't for 12 hours, or can't tel
 suggested as if you were home.
 
 **When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
-task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" That's
-one of the day's 6 nudges, not an extra one, so quiet hours, a rest and everything else that holds
-nudges back hold this one back too.
+task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
+hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
+comes as long after it as after any other.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
