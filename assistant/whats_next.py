@@ -138,6 +138,8 @@ class WhatsNext:
                                                 why=f"in place of the last one, and it's number {number} today")
         unit = await self._part(conn, q, now)
         text = views.phrase(unit) if unit is not None and unit.minutes else f"{q['name']}?"
+        if unit is not None and unit.task["due_on"] is not None and unit.task["due_on"] > now.astimezone(self.tz).date():
+            text += views.getting_ahead(unit)
         return await self.questions.ask(
             conn, "nudge", Chore(q["gid"], q["name"], q["subtask"], q["block_minutes"]), f"How about now? {text}", now, lasts=await self._minutes(conn, "nudge_lasts_minutes"),
             **{key: q[key] for key in ("snoozes_left", "asked_already", "asked_for", "suggestion_id", "is_next", "finished_id")},

@@ -282,6 +282,13 @@ async def test_an_ordinary_nudge_and_im_free_too(world):
     assert minute == 15 and text == f"How about now? {free['text']}" and ids(q) == ids(free)
 
 
+async def test_it_says_so_each_time_if_it_is_for_another_day(world):
+    await leave_only(world, "4", "5")
+    text = "Taxes for 90 minutes? It's due Tuesday, so you'd be getting ahead."
+    assert (await finish(world))["text"] == f"Next: {text}"
+    assert await came(world, 15) == [(15, f"How about now? {text}")]
+
+
 @pytest.mark.parametrize("option", ["doing", "another", "snooze"])
 async def test_a_tap_that_crosses_with_asking_again(world, option):
     """You tapped the first one just before 15 minutes, and it arrives after."""
