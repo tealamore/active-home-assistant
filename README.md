@@ -260,9 +260,9 @@ The phone says it again every few hours. If it hasn't for 12 hours, or can't tel
 suggested as if you were home.
 
 **When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
-task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" That's
-a nudge like any other, so quiet hours, a rest and everything else that holds nudges back hold this
-one back too. It takes the place of one you haven't answered for 15 minutes.
+task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
+hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
+comes as long after it as after any other. One you haven't answered for 15 minutes makes way for it.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
