@@ -342,7 +342,12 @@ async def test_tired_is_for_the_rest_of_the_game(world, option):
     assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'how_long'") == [(1,)]
     await world.pc.close()
     await passes(world, 11)
-    await asked(world)   # the next game is a new one
+    await world.pc.open()   # the next game is a new one, and you're asked about it once you're rested or back
+    held = {"tired": 180, "out": 120}[option]
+    await passes(world, held - 80)
+    assert (await now(world))[1] is None
+    await passes(world, 10)
+    assert (await now(world))[1]["kind"] == "how_long"
 
 
 async def test_a_tiny_task_in_a_game(world):
@@ -364,15 +369,35 @@ async def test_not_today_brings_another_chore_in_90_minutes(world, how):
     assert (session["ring_at"], session["chore"]["name"]) == (at(world, 90), "Water plants")
 
 
+async def im_free(world, option) -> None:
+    """Ask for a chore during the game, and give this answer to it."""
+    q = (await world.phone.http.post("/v1/free", json={})).json()["question"]
+    if option != "doing":
+        _, q = await reply(world, q, "not_this")
+    await reply(world, q, option)
+
+
+@pytest.mark.parametrize("option, ring", [("hungry", 120), ("not_today", 120), ("out", 130), ("tired", 190)])
+async def test_a_chore_you_asked_for_in_a_game_keeps_its_ring(world, option, ring):
+    """You'll play for 2 hours, and tap "I'm free" after 10 minutes. The ring only moves if you're out or tired for longer."""
+    await reply(world, await asked(world), "120")
+    start = world.clock.now
+    await passes(world, 10)
+    await im_free(world, option)
+    session, _ = await now(world)
+    assert datetime.fromisoformat(session["ring_at"]) == start + timedelta(minutes=ring)
+    await passes(world, ring - 11)
+    assert (q := (await now(world))[1]) is None or q["alert"] != "ring"
+    await passes(world, 1)
+    assert (await now(world))[1]["kind"] == "time_up"
+
+
 @pytest.mark.parametrize("option, minutes", [("shower", 60), ("doing", 60), ("hungry", 30), ("tired", 180), ("out", 120)])
 async def test_a_chore_you_asked_for_in_a_game_holds_its_ring(world, option, minutes):
     """You tapped "I'm free" with the game still on, and the ring for another chore was 5 minutes away."""
     await reply(world, await asked(world), "60")
     await passes(world, 55)
-    q = (await world.phone.http.post("/v1/free", json={})).json()["question"]
-    if option != "doing":
-        _, q = await reply(world, q, "not_this")
-    await reply(world, q, option)
+    await im_free(world, option)
     for _ in range(minutes // 5 - 1):
         await passes(world, 5)
         session, q = await now(world)
