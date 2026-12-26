@@ -108,9 +108,9 @@ backs up the database first, and goes back if a new version doesn't answer.
 ## The start of each day
 
 At 12:01 AM the assistant can finish yesterday's tasks that got two thirds of their
-estimate or more, and move the other open ones to today. Older tasks stay where they are.
-If the PC was off for a few days, it does the same for the days it missed. **It's off
-until you turn it on**, because it changes Asana by itself:
+estimate or more, and move the other open ones to today. Anything older is ignored, also
+if the PC was off for a few days. **It's off until you turn it on**, because it changes
+Asana by itself:
 
 ```sh
 docker compose exec assistant python -m assistant.new_day       # what it would do now

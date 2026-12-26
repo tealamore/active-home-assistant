@@ -10,8 +10,7 @@ This writes to Asana by itself, so it's off until you turn it on:
 3. Copy Asana again, because a repeating task's next copy has just appeared.
 4. Move yesterday's other open tasks to today, unless that's more than 10.
 
-Older tasks stay on their date: you left them there. Only if the PC was off are the days it missed
-counted with yesterday.
+Older tasks are ignored.
 
 Both are silent. Each change is saved before Asana hears of it, and each part of a day is done
 once. So a restart, a crash or Asana being down halfway only means it carries on later.
@@ -36,26 +35,13 @@ STARTS = time(0, 1)
 RETRY = timedelta(minutes=10)
 
 
-async def first_day(conn, day: date) -> date:
-    """The earliest due date that `day` starts from: the last day this ran, or yesterday if it's new or
-    was off."""
-    yesterday = day - timedelta(days=1)
-    if not await settings.number(conn, "new_day"):
-        return yesterday
-    cur = await conn.execute("SELECT max(day) AS day FROM new_days WHERE bumped_at IS NOT NULL AND day < %s", (day,))
-    ran, on = (await cur.fetchone())["day"], await settings.get(conn, "new_day_on_since")
-    if ran is None:
-        ran = date.min if on else yesterday
-    return max(ran, date.fromisoformat(on) - timedelta(days=1)) if on else ran
-
-
 async def mostly_done(conn, day: date, tz) -> list[dict]:
-    """Yesterday's open tasks (see `first_day`) that got enough of their own estimate, with `worked`
-    minutes. Not one that you reopened after this finished it before."""
+    """Yesterday's open tasks that got enough of their own estimate, with `worked` minutes. Not one
+    that you reopened after this finished it before."""
     cur = await conn.execute(
-        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on >= %s AND due_on < %s AND minutes > 0"
+        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on = %s AND minutes > 0"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
-        "                 AND c.state = 'undone') ORDER BY due_on, id", (await first_day(conn, day), day))
+        "                 AND c.state = 'undone') ORDER BY id", (day - timedelta(days=1),))
     earlier = await cur.fetchall()
     share = await settings.number(conn, "done_share_percent")
     worked = await crossed.minutes_worked(conn, earlier, tz) if earlier else {}
@@ -64,18 +50,18 @@ async def mostly_done(conn, day: date, tz) -> list[dict]:
 
 
 async def left_over(conn, day: date) -> list[dict]:
-    """Yesterday's other open tasks (see `first_day`), and one that this finished and you reopened since.
+    """Yesterday's other open tasks, and one that this finished yesterday and you reopened since.
     Not ones marked `Bump: no`, that you put back on that date, or that this just finished: Asana's list
     can take a moment to show it."""
-    since = await first_day(conn, day)
     cur = await conn.execute(
-        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %(day)s AND bump_ok"
-        " AND (due_on >= %(since)s OR EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id"
-        "                                     AND c.kind = 'finished' AND c.state = 'undone' AND c.day >= %(since)s))"
+        "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND bump_ok"
+        " AND (due_on = %(yesterday)s OR EXISTS (SELECT 1 FROM day_changes c WHERE"
+        "      c.task_gid = t.external_id AND c.kind = 'finished' AND c.state = 'undone' AND c.day = %(yesterday)s))"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'bumped'"
         "                 AND c.state = 'undone' AND c.from_on = t.due_on)"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
-        "                 AND c.state = 'done' AND c.day = %(day)s) ORDER BY due_on, id", {"day": day, "since": since})
+        "                 AND c.state = 'done' AND c.day = %(day)s) ORDER BY due_on, id",
+        {"day": day, "yesterday": day - timedelta(days=1)})
     return await cur.fetchall()
 
 
@@ -246,8 +232,6 @@ class NewDay:
 
 async def command(conn, args: list[str], now: datetime, tz) -> str:
     if args in (["on"], ["off"]):
-        if args == ["on"] and not await settings.number(conn, "new_day"):
-            await settings.put(conn, "new_day_on_since", now.astimezone(tz).date().isoformat())
         await settings.put(conn, "new_day", int(args == ["on"]))
         await conn.commit()
         if args == ["off"]:

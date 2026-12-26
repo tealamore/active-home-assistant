@@ -170,48 +170,11 @@ async def test_older_tasks_stay_where_they_are(world):
                               "6": "2026-04-18", "7": "2026-12-11", "8": "2026-12-11"}
 
 
-@pytest.mark.parametrize("ran, moved", [("2026-12-11", ["2", "7"]), ("2026-12-10", ["2", "7", "8"]), (None, ["2"])])
-async def test_the_days_that_the_pc_was_off_count_too(world, ran, moved):
-    """From the last day that it ran, and never what's older. Without one, only yesterday."""
-    world.asana.tasks.clear()
-    for gid, day in (("2", SAT), ("7", "2026-12-11"), ("8", "2026-12-10"), ("9", "2026-12-09")):
-        world.asana.add(gid, f"Task {gid}", due_on=day)
-    await world.sync()
-    async with world.pool.connection() as c:
-        await c.execute("DELETE FROM new_days")
-        if ran:
-            await c.execute("INSERT INTO new_days VALUES (%s, now(), now())", (ran,))
-    await midnight(world)
-    assert sorted(gid for gid, day in due(world).items() if day == SUN) == moved
-
-
-async def test_turning_it_on_again_starts_from_yesterday(world):
-    """It was off since Thursday, which isn't the same as the PC being off. Turning it on twice changes nothing."""
-    world.asana.add("7", "Call mom", due_on="2026-12-11")
-    await world.sync()
-    async with world.pool.connection() as c:
-        await c.execute("UPDATE new_days SET day = '2026-12-10'")
-        await new_day.command(c, ["off"], world.clock.now, CHI)
-    await midnight(world)
-    assert world.asana.writes == []
-    async with world.pool.connection() as c:
-        shown = await new_day.command(c, [], world.clock.now, CHI)
-        await new_day.command(c, ["on"], world.clock.now, CHI)
-        assert await new_day.command(c, [], world.clock.now, CHI) == shown.replace(
-            "It's off. If it were on, today it would:", "It's on.")
-        await new_day.command(c, ["on"], world.clock.now + timedelta(days=3), CHI)
-    await world.tick(seconds=30)
-    assert due(world) == {"1": SUN, "2": SUN, "3": SUN, "4": SUN, "5": None, "7": "2026-12-11"}
-    assert "Call mom" not in shown and shown.count("move") == 3
-
-
-async def test_after_three_days_off_everything_goes_straight_to_today(world):
+async def test_after_three_days_off_nothing_moves(world):
     world.clock.now += timedelta(days=3, hours=11)   # Wednesday morning
     await asyncio.gather(world.tick(seconds=0), world.rules(), world.tick(seconds=30))   # everything starts at once
-    assert due(world) == {"1": "2026-12-16", "2": "2026-12-16", "3": "2026-12-16", "4": "2026-12-16", "5": None}
-    assert len(world.asana.writes) == 4
-    (brief,) = await world.asked("brief")
-    assert brief == "Good morning. 4 tasks today."   # none late: they were moved before it was sent
+    assert world.asana.writes == []
+    assert await world.asked("brief") == ["Good morning. Nothing is due today."]
 
 
 @pytest.mark.parametrize("evening,day", [("2026-03-08T05:00:00+00:00", "2026-03-08"), ("2026-11-01T04:00:00+00:00", "2026-11-01")])
@@ -444,18 +407,6 @@ async def test_a_repeating_task_whose_next_copy_still_has_the_old_ticks(world):
     assert (copy["due_on"], copy["completed"], "- [x] scales" in copy["notes"]) == (SUN, False, True)
     await midnight(world)
     assert copy["completed"] is False and copy["due_on"] == "2026-12-14"
-
-
-async def test_a_next_copy_that_is_late_too_moves_to_today(world):
-    """The PC was off since Thursday, so the copy that Asana makes for Friday is late as well."""
-    async with world.pool.connection() as c:
-        await c.execute("UPDATE new_days SET day = '2026-12-10'")
-    world.asana.add("8", "Practice (30)", "Subtasks:\n- [ ] scales (20)", due_on="2026-12-10", repeats_daily=True)
-    await world.sync()
-    await complete(world, task_gid="8", subtask="scales (20)")
-    await world.tick(seconds=31)
-    await midnight(world)
-    assert due(world)["80"] == SUN
 
 
 # ---------- undo ----------
