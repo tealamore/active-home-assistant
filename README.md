@@ -224,9 +224,11 @@ what's done at home, and is never written to Asana.
 ### While you're out
 
 If you tell the app where home is, it works out whether you're there, and tells the
-assistant only "home" or "out". Where home is and where you are stay on your phone, and only the
-last word is kept here. While you're out, at-home tasks aren't suggested: not in nudges, **I'm
-free** or a game's chores. They stay on your list, and set times are still reminded of. The
+assistant only "home" or "out". Where home is and where you are stay on your phone. The database
+keeps only the last word, since when, and when you last came home. A task that was offered because you
+came home is kept with that reason, like every suggestion, and the log on this PC can say that you were
+out or came home. While you're out, at-home tasks aren't suggested: not in nudges, **I'm free** or a
+game's chores. They stay on your list, and set times are still reminded of. The
 evening reminder is then about what you can do there, like "1 task is left today (10 minutes).
 3 more are for when you're home."
 

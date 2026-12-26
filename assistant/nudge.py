@@ -133,7 +133,7 @@ class Nudger:
         await self.copy_asana(now)
         async with self.pool.connection() as conn:
             home = await self._home(conn, now)
-            if home is not None and await self._welcome(conn, now, home):
+            if home is not None and await self._welcome(conn, now):
                 return True
             due = await self._due(conn, now)
             return due is not None and await self._decide(conn, now, *due)
@@ -143,7 +143,7 @@ class Nudger:
         home = await possible.came_home(conn, now)
         return home if home is not None and await held_back(conn, now, self.tz) is None else None
 
-    async def _welcome(self, conn, now: datetime, home: datetime) -> bool:
+    async def _welcome(self, conn, now: datetime) -> bool:
         """The shortest at-home task due today, if it's a short one."""
         await possible.welcomed(conn)
         units, ahead = await pick.candidates(conn, now, self.tz, self.bandit.location)
@@ -154,7 +154,7 @@ class Nudger:
             return False
         unit = min(short, key=lambda u: (u.minutes, u.name))
         await self._nudge(conn, now, unit, f"Welcome home. {views.phrase(unit)}",
-                          [f"You came home at {_clock_time(home, self.tz)}", f"It only takes {unit.minutes} minutes"], "you came home")
+                          ["You came home a little while ago", f"It only takes {unit.minutes} minutes"], "you came home")
         return True
 
     async def _nudge(self, conn, now: datetime, unit: Unit, text: str, reasons: list[str], why: str) -> int:
@@ -198,6 +198,8 @@ class Nudger:
         if decision.nudge:
             unit = decision.unit
             text, reasons = words(unit, any(unit is u for u in pick.first_choice(units)), counted, now, self.tz)
+            if ahead:
+                text += views.getting_ahead(unit)
             suggestion = await self._nudge(conn, now, unit, text, reasons, f"nothing crossed off for {_since(step)}")
         else:
             log.info("no nudge now, though nothing's been crossed off for %s", _since(step))

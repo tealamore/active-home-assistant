@@ -67,7 +67,8 @@ async def test_welcome_home(world):
     await goes_out_and_back(world)
     assert await came(world, 60) == [(10, WELCOME)]
     asked = await rows(world, "SELECT text FROM question_reasons ORDER BY position")
-    assert asked == [("You came home at 4:10",), ("It only takes 5 minutes",)]
+    assert asked == [("You came home a little while ago",), ("It only takes 5 minutes",)]
+    assert await rows(world, "SELECT came_home_at FROM whereabouts") == [(None,)]
     assert len(world.pushes) == 1 and set(world.pushes[0]["data"]) == {"type", "id"}
 
 
