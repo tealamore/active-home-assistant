@@ -23,7 +23,8 @@ ALL = [*KINDS, "timer", "brief", "notice"]
 
 def add_tasks(asana):
     asana.add("1", "Report (60)", due_on="2026-12-12")
-    asana.add("2", "Taxes (30)", due_on="2026-12-10")
+    asana.add("2", "Taxes (30)", due_on="2026-12-11")
+    asana.add("9", "From April", due_on="2026-04-18")
     asana.add("3", "Tomorrow", due_on="2026-12-13")
 
 
@@ -132,7 +133,7 @@ async def test_the_morning_brief(world):
     await world.rules()
     (q,) = await listed(world)
     assert (q["kind"], ids(q)) == ("brief", ["ok"])
-    assert q["text"] == "Good morning. 1 task today. 1 is past due. Laundry: Washing, next step at 08:32."
+    assert q["text"] == "Good morning. 1 task today. 1 is left from yesterday. Laundry: Washing, next step at 08:32."
     assert [t["name"] for t in q["tasks"]] == ["Report"]
     for _ in range(8):   # once, and no separate list of overdue tasks
         world.clock.advance(minutes=50)
