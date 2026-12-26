@@ -1,6 +1,7 @@
 """What the app asks, and what each answer does.
 
-A nudge suggests a chore. Doing it shows a quiet note until it's done. Not this asks what's
+A nudge suggests a chore. Doing it shows a quiet note until it's done, and asks "Still on it?"
+if that takes much longer than it should. Not this asks what's
 blocking you, once, and the answer decides what comes next: a shower or another chore first
 with this one after it, some quiet time, or nothing until tomorrow.
 
@@ -22,6 +23,7 @@ from psycopg.types.json import Jsonb
 from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
 from .sessions import Sessions
+from .asana.parse import parse_subtask_estimate
 from .timeutil import clock_time, is_quiet, quiet_end
 from .workflows import WORKFLOWS
 
@@ -31,6 +33,7 @@ MESSAGES = ["timer", "notice"]   # each of these stands by itself: a new one nev
 ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:], "deadline"]   # these go away once their task is done
 GAME = ["how_long", "pick_chore", "time_up"]
 CLOCKS = timedelta(minutes=1)   # your phone's clock and this one can differ
+STILL_ON_TIME = timedelta(minutes=5)
 LOUDNESS = {"ring": 0, "normal": 1, "silent": 2}
 LABELS = {
     "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this", "another": "Something else"},
@@ -45,7 +48,8 @@ LABELS = {
     "pick_chore": {"task": "This one"},
     # Your phone offers "stopped" by itself, when it rings and can't reach us.
     "time_up": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this", "stopped": "I've stopped"},
-    "in_progress": {"completed": "Completed", "stop": "Stop for now", "running": "It's running", "done": "Done"},
+    "in_progress": {"completed": "Done", "going": "Still going", "stop": "Stop for now", "running": "It's running",
+                    "done": "Done"},
 }
 
 
@@ -69,6 +73,10 @@ class NoQuestion(Exception):
     pass
 
 
+class NotStarted(Exception):
+    """This task can't be started, or it was started too long ago to still be going."""
+
+
 def labels(q: dict) -> dict[str, str]:
     if q["kind"] == "workflow":   # each step has its own
         return workflows.choices(q["workflow_state"])
@@ -88,7 +96,9 @@ def options(q: dict) -> list[str]:
         ids.remove("another")
     if q["kind"] == "in_progress":
         # Something that isn't on your list can't be completed in Asana, only finished.
-        ids = ["done"] if q["gid"] is None else ["completed", "stop", "running"]
+        ids = ["done"] if q["gid"] is None else ["completed", "going", "stop", "running"]
+        if q["gid"] is not None and not q["checks"]:
+            ids.remove("going")
         if q["reminder"]:
             ids.remove("running")   # it asks about one that was running
     return ids
@@ -114,11 +124,12 @@ class Asker:
 
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
-                  reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (), why: str | None = None, **more) -> UUID:
+                  id: UUID | None = None, reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (),
+                  why: str | None = None, **more) -> UUID:
         """Open a question. `why` is for the log. One that shows now takes the place of an earlier one about the same thing,
         but not of the reminder that another chore should be done by now: nothing else would tell you.
         `more` is for columns that only some kinds use."""
-        id, show_at = uuid4(), show_at or now
+        id, show_at = id or uuid4(), show_at or now
         chore, after = chore or Chore(None, ""), then or Chore(None, None)
         row = {"id": id, "kind": kind, "alert": alert, "text": text, "created_at": now, "show_at": show_at,
                "expires_at": show_at + lasts if lasts else None, **more,
@@ -199,6 +210,32 @@ class Questions(Asker):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
                                   asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"), why="you're free")
 
+    async def start(self, conn, id: UUID, gid: str, subtask: str | None, block_minutes: int | None, at: datetime,
+                    now: datetime) -> dict:
+        """You start a task yourself, at `at`. From then on it's the same as tapping "Doing it" on a nudge: it
+        takes the place of what you were doing, and of a game's ring. The phone makes the id, so sending one
+        twice starts it once."""
+        async with self._alone(conn):
+            cur = await conn.execute("SELECT 1 FROM questions WHERE id = %s", (id,))
+            if await cur.fetchone() is None:
+                chore, at = await self._to_start(conn, gid, subtask, block_minutes, now), min(at, now)
+                if at + (await self._doing_time(conn, chore))[1] <= now:
+                    raise NotStarted("That was too long ago to still be going.")
+                await self._start(conn, {"session_id": None, "suggestion_id": None}, chore, now, id=id, since=at,
+                                  why="you started it yourself")
+        return await self.get(conn, id, now)
+
+    async def _to_start(self, conn, gid: str, subtask: str | None, block_minutes: int | None, now: datetime) -> Chore:
+        task = await tasks.by_gid(conn, gid)
+        if task is None or not await self.still_open(conn, Chore(gid, "", subtask)):
+            raise NotStarted("That isn't on the list any more.")
+        for unit in pick.units(task, now.astimezone(self.tz).date()):
+            if (unit.subtask, unit.block_minutes) == (subtask, block_minutes):
+                return Chore.of(unit)
+        if block_minutes is not None:
+            raise NotStarted("That task has no such block.")
+        return Chore(gid, pick.name_of(task, subtask), subtask)   # with no estimate, say
+
     async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
         """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way.
         In a game it rings then."""
@@ -210,14 +247,56 @@ class Questions(Asker):
                               snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"],
                               lasts=await self._time(conn, "nudge_lasts_minutes"))
 
-    async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
-        """You're doing it: a quiet note until you say how it went."""
-        s = await self.sessions.of(conn, q) or await self.sessions.ringing(conn)   # you tapped "I'm free" in a game
+    async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None, *, id: UUID | None = None,
+                     since: datetime | None = None, began: datetime | None = None, why: str | None = None) -> UUID:
+        """You're doing it, `since` then or now: a quiet note until you say how it went. If you've been at it
+        for longer, `began` is when you started."""
+        s = (await self.sessions.of(conn, q)
+             # You tapped "I'm free" or Start in a game: during a break, or before the next one.
+             or await self.sessions.on_a_break(conn) or await self.sessions.ringing(conn))
         if s is not None:
             await self.sessions.pause(conn, s)
         text = f"{chore.name} first." if then else f"Paused for {chore.name}" if s else f"Doing: {chore.name}"
+        since = since or now
+        check, lasts = await self._doing_time(conn, chore)
         return await self.ask(conn, "in_progress", chore, text, now, alert="silent", then=then, session_id=s and s["id"],
-                              lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
+                              lasts=lasts, suggestion_id=q["suggestion_id"], id=id, show_at=since, why=why,
+                              check_at=check and since + check, doing_since=began or since)
+
+    async def _doing_time(self, conn, chore: Chore) -> tuple[timedelta | None, timedelta]:
+        """How long after you start a chore it asks whether you're still on it, and how long until its note goes
+        away and something else may ask. A mistyped estimate can't keep everything quiet for days."""
+        task = chore.gid and await tasks.by_gid(conn, chore.gid)
+        if not task:   # a shower, say
+            return None, await self._time(conn, "in_progress_minutes")
+        minutes = chore.block_minutes or (parse_subtask_estimate(chore.subtask)[0] if chore.subtask else task["minutes"])
+        check = await self._time(conn, "no_estimate_minutes")
+        if minutes:
+            estimate = min(timedelta(minutes=minutes), most := await self._time(conn, "longest_unasked_minutes"))
+            check = min(estimate + max(estimate / 2, await self._time(conn, "over_estimate_minutes")), most)
+        return check, check + 2 * await self._time(conn, "ask_again_minutes")
+
+    async def over_time(self, conn, now: datetime) -> bool:
+        """Whether it's time to ask if you're still on something."""
+        cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND check_at <= %s", (now,))
+        return await cur.fetchone() is not None
+
+    async def still_on_it(self, conn, now: datetime) -> None:
+        """Ask about what's taking long, and once more if you don't answer. In quiet hours or a rest it only
+        shows, without a sound, and isn't asked again."""
+        async with self._alone(conn):
+            cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND check_at <= %s", (now,))
+            for q in await cur.fetchall():
+                if not await self.still_open(conn, _chore(q)):
+                    continue   # `settle` closes it
+                quiet = await self._not_before(conn, now, "in_progress") is not None
+                wait, last = await self._time(conn, "ask_again_minutes"), quiet or q["checks"] == 1
+                since = q["check_at"] if now - q["check_at"] <= STILL_ON_TIME else now   # the PC may have been off
+                await self.ask(conn, "in_progress", _chore(q), f"Still on {q['name']}?", now,
+                               alert="silent" if quiet else "normal", then=_chore(q, "then_"),
+                               show_at=since, lasts=wait if last else 2 * wait, check_at=None if last else since + wait,
+                               checks=q["checks"] + 1, doing_since=q["doing_since"], session_id=q["session_id"],
+                               suggestion_id=q["suggestion_id"], why="it's taking longer than its estimate")
 
     async def _time(self, conn, key: str) -> timedelta:
         return timedelta(minutes=await settings.number(conn, key))
@@ -327,6 +406,10 @@ class Questions(Asker):
                     "SELECT * FROM questions WHERE status = 'open' AND workflow_id = %s AND workflow_seq = %s"
                     " AND workflow_state = %s", (q["workflow_id"], q["workflow_seq"], q["workflow_state"]))
                 q = await cur.fetchone() or q
+            if q["kind"] == "in_progress" and q["status"] == "replaced":   # asked whether you're still on it since
+                cur = await conn.execute("SELECT * FROM questions WHERE gid = %s AND doing_since = %s"
+                                         " ORDER BY show_at DESC, created_at DESC LIMIT 1", (q["gid"], q["doing_since"]))
+                q = await cur.fetchone() or q
             if q["status"] == "open" or await self._in_time(conn, q, a, now):
                 if a.option not in options(q) and a.option != "stopped":
                     raise BadAnswer("That option isn't offered on this question.")
@@ -361,7 +444,7 @@ class Questions(Asker):
             return False
         if a.option not in [*options(q), "stopped"]:
             return False
-        if not q["show_at"] - CLOCKS <= a.answered_at <= min(q["expires_at"] + CLOCKS, now):
+        if not (q["doing_since"] or q["show_at"]) - CLOCKS <= a.answered_at <= min(q["expires_at"] + CLOCKS, now):
             return False
         if now - a.answered_at > await self._time(conn, "in_progress_minutes"):
             return False   # whatever you started is over by now, and a ring could come at night
@@ -509,6 +592,8 @@ class Questions(Asker):
         return await self._not_this(conn, q, at, now)
 
     async def _on_in_progress(self, conn, q, a, at, now, named) -> UUID | None:
+        if a.option == "going":
+            return await self._start(conn, q, _chore(q), now, then=_chore(q, "then_"), since=at, began=q["doing_since"])
         if a.option == "running":
             return await self._running(conn, q, now)
         return await self._then(conn, q, now)
@@ -526,10 +611,12 @@ class Questions(Asker):
     async def _complete(self, conn, q: dict, a: Answer, at: datetime, now: datetime) -> bool:
         """Whether it's completed now. The answer's id becomes the completion's, so the app can undo it."""
         cur = await conn.execute(
-            "SELECT 1 FROM answers a WHERE question_id = %s AND option = 'completed' AND accepted"
-            " AND NOT EXISTS (SELECT 1 FROM completions c WHERE c.id = a.id AND c.state = 'undone') LIMIT 1", (q["id"],))
+            "SELECT 1 FROM answers a JOIN questions o ON o.id = a.question_id WHERE a.option = 'completed' AND a.accepted"
+            " AND (o.id = %s OR (o.gid = %s AND o.doing_since = %s))"
+            " AND NOT EXISTS (SELECT 1 FROM completions c WHERE c.id = a.id AND c.state = 'undone') LIMIT 1",
+            (q["id"], q["gid"], q["doing_since"]))
         if await cur.fetchone() is not None:
-            return True   # tapped on two phones: a block would count twice
+            return True   # tapped on two phones, or on the note and on "Still on it?": a block would count twice
         try:
             saved = await completion.save(conn, id=a.id, via="app", gid=q["gid"], subtask=q["subtask"],
                                           block_minutes=q["block_minutes"], completed_at=at, now=now)

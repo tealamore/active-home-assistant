@@ -148,6 +148,11 @@ class Service:
             fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter)
         async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
             await self.questions.settle(conn, now)
+            over_time = await self.questions.over_time(conn, now)
+        if over_time:
+            await self.copy.sync_once(now)   # you may have just crossed it off in Asana itself
+            async with self.pool.connection() as conn:
+                await self.questions.still_on_it(conn, now)
         await self.morning.run(now)
         await self.nudger.run(now)
         await self.pusher.run(now)
