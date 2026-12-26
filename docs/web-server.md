@@ -150,6 +150,8 @@ the assistant hands them out, so no other device has to reach GitHub.
   before the question was asked as the moment it was asked.
 - A chore that comes back (after a snooze, eating or a shower) is a new `nudge`
   question. It waits for quiet hours and rest to end.
+- An `in_progress` question that takes long is followed by another one, "Still on Litter?", with the
+  extra option `going`. An answer to the first one then counts for that one.
 - A 400 means the answer can't be given to that question. Drop it.
 - A pushed question is one the app hasn't seen: a reply that carries a question,
   or reading it, takes the place of the push. Each push holds only
