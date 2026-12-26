@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from assistant import settings
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import listing
@@ -27,13 +28,14 @@ def google():
 
 @pytest.fixture
 async def world(conn, google):
-    """3 PM on a Saturday, with a phone that can be woken."""
+    """3 PM on a Saturday, with a phone that can be woken, while you're out as far as nudges go."""
     google.pushes.clear()
     google.status, google.good = 200, ""
     async with live_world(conn, add_tasks, firebase=google) as w:
         w.phone, w.pushes, w.google = Phone(w), google.pushes, google
         await connect(w, KINDS)
-        await put(w, "explore_percent", 0)
+        async with w.pool.connection() as c:   # no nudges of its own in between
+            await settings.hold(c, w.clock.now + timedelta(hours=6), "out")
         w.pc = Computer(w, w.http["watcher"])
         w.plugin = PluginClient(w.port, w.http["plugin"].headers["Authorization"].removeprefix("Bearer "))
         yield w
