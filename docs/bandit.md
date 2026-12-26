@@ -46,6 +46,23 @@ never explore past it):
 suggestions. Learning the timing of the 24-hour heads-up is a possible later
 step once the suggestion models have proved themselves.
 
+### The engine rules
+
+The names are what the `rule` column of `suggestions` holds, `r1` with how long before: `r1:24h`,
+`r1:3h` or `r1:1h`. They're checked every 5 minutes, and one goes out at a time.
+
+| Rule | What you get | When | Daily cap and 45 minutes apart |
+| --- | --- | --- | --- |
+| `r1` | A deadline, for a task with a set time | A day, 3 hours and an hour before | Only the one a day before. The other two are critical |
+| `r2` | How many of today's tasks are left, and their minutes | Once a day, from 6 PM | Exempt |
+| `r3` | The morning brief: today's tasks, and what's running, like laundry | Once a day, when quiet hours end | Exempt |
+| `r4` | Retired in #66. It suggested a random task in the afternoon | Never | |
+| `r5` | "Still going?" for something like laundry | Once, after it's been open for a day | Yes |
+
+Old rows can mean something else: before #66, `r2` was a list of late tasks at 10 AM, and before #69,
+`r1:9`, `r1:18` and `r1:eve` were for tasks with only a date. What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say `nudge`, and it has
+limits of its own (above).
+
 ## The two decisions
 
 45 minutes after you last crossed something off, at 90 minutes, and then every
