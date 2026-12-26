@@ -51,13 +51,14 @@ async def mostly_done(conn, day: date, tz) -> list[dict]:
 
 
 async def left_over(conn, day: date) -> list[dict]:
-    """Yesterday's other open tasks, and one that this finished yesterday and you reopened since.
+    """Yesterday's other open tasks, and one that this finished yesterday, if you undid that and left its date.
     Not ones marked `Bump: no`, that you put back on that date, or that this just finished: Asana's list
     can take a moment to show it."""
     cur = await conn.execute(
         "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND bump_ok"
         " AND (due_on = %(yesterday)s OR EXISTS (SELECT 1 FROM day_changes c WHERE"
-        "      c.task_gid = t.external_id AND c.kind = 'finished' AND c.state = 'undone' AND c.day = %(yesterday)s))"
+        "      c.task_gid = t.external_id AND c.kind = 'finished' AND c.state = 'undone' AND c.day = %(yesterday)s"
+        "      AND c.from_on = t.due_on))"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'bumped'"
         "                 AND c.state = 'undone' AND c.from_on = t.due_on)"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
