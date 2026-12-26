@@ -221,8 +221,7 @@ class Questions(Asker):
                 chore, at = await self._to_start(conn, gid, subtask, block_minutes, now), min(at, now)
                 if at + (await self._doing_time(conn, chore))[1] <= now:
                     raise NotStarted("That was too long ago to still be going.")
-                s = await self.sessions.on_a_break(conn)
-                await self._start(conn, {"session_id": s and s["id"], "suggestion_id": None}, chore, now, id=id, since=at,
+                await self._start(conn, {"session_id": None, "suggestion_id": None}, chore, now, id=id, since=at,
                                   why="you started it yourself")
         return await self.get(conn, id, now)
 
@@ -252,7 +251,9 @@ class Questions(Asker):
                      since: datetime | None = None, began: datetime | None = None, why: str | None = None) -> UUID:
         """You're doing it, `since` then or now: a quiet note until you say how it went. If you've been at it
         for longer, `began` is when you started."""
-        s = await self.sessions.of(conn, q) or await self.sessions.ringing(conn)   # you tapped "I'm free" in a game
+        s = (await self.sessions.of(conn, q)
+             # You tapped "I'm free" or Start in a game: during a break, or before the next one.
+             or await self.sessions.on_a_break(conn) or await self.sessions.ringing(conn))
         if s is not None:
             await self.sessions.pause(conn, s)
         text = f"{chore.name} first." if then else f"Paused for {chore.name}" if s else f"Doing: {chore.name}"
