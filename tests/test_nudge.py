@@ -238,6 +238,8 @@ async def test_the_models_decide_when_they_are_on(world):
 
 async def test_eager_models_still_obey_the_limits(world):
     """A timing model certain that every moment is perfect, for two days."""
+    world.asana.add("40", "Dust (10)", due_on="2026-12-13")
+    await world.sync()
     await put(world, "nudge_engine", "bandit")
     bandit = world.parts.service.bandit
     async with world.pool.connection() as c:
