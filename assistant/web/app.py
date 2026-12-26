@@ -188,7 +188,7 @@ class App:
             await conn.execute(   # sent again because the reply got lost: the first one stands
                 "INSERT INTO scheduled_events (kind, due_at, payload) VALUES ('timer', %s, %s)"
                 " ON CONFLICT ((payload->>'id')) WHERE kind = 'timer' DO NOTHING",
-                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label, **from_home})))
+                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label, scheduler.SET_AT: now.isoformat(), **from_home})))
             return {"timer": _timer(await self._timer_event(conn, id))}
 
     async def cancel_timer(self, request: Request):

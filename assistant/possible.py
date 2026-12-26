@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import settings, weather
+from . import scheduler, settings, weather
 from .bandit.sun import Daylight, daylight
 
 if TYPE_CHECKING:   # pick needs this
@@ -37,6 +37,8 @@ async def told(conn, at_home: bool | None, since: datetime, now: datetime) -> No
         "   came_home_at = CASE WHEN EXCLUDED.at_home AND NOT w.at_home AND EXCLUDED.since - w.since >= %s"
         "                       THEN EXCLUDED.since ELSE w.came_home_at END",
         (at_home, min(since, now), now, a_while))
+    if at_home is False:
+        await scheduler.left_home(conn, min(since, now))
 
 
 async def came_home(conn, now: datetime) -> datetime | None:

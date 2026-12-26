@@ -249,10 +249,10 @@ comes as long after it as after any other.
 
 **Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
 you're out. It does within half a minute of the phone saying that you're home, before anything else
-is offered: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. One you start
-while you're out, like for a parking meter, goes off as usual, and so does everything when nobody
-knows where you are. If the phone says nothing for 12 hours, what waited goes off then, or at the
-end of quiet hours.
+is offered: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. A timer you
+set while you're out, or in the 10 minutes before the phone noticed that you left, goes off as usual,
+because it may be for a parking meter. So does everything when nobody knows where you are. If the
+phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask

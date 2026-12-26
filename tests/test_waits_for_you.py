@@ -58,6 +58,12 @@ async def passes(world, minutes: int, every: int = 10) -> None:
         await world.tick(minutes=every)
 
 
+async def goes_out(world) -> None:
+    """Well after the last timer you set."""
+    await world.tick(minutes=10)
+    await is_home(world, False)
+
+
 async def said(world) -> list[str]:
     return [text for text, in await rows(
         world, "SELECT text FROM questions WHERE kind IN ('timer', 'workflow') ORDER BY created_at, text")]
@@ -78,7 +84,7 @@ async def test_a_timer_and_a_washer_wait_until_you_are_home(world, caplog):
     caplog.set_level(logging.INFO, "assistant.scheduler")
     await laundry(world)
     await timer(world, 90)
-    await is_home(world, False)
+    await goes_out(world)
     await passes(world, 180)
     now = await running(world)
     assert await said(world) == [] and world.pushes == []
@@ -110,6 +116,31 @@ async def test_it_goes_off_as_usual_unless_you_are_known_to_be_out(world, at_hom
     assert await said(world) == ["Timer: Water"]
 
 
+@pytest.mark.parametrize("before, waits", [(3, False), (10, True), (9, False), (30, True)])
+async def test_a_timer_set_just_before_the_phone_noticed_that_you_left(world, before, waits):
+    """It may be for a parking meter. The laundry is at home whenever you start it."""
+    await timer(world, 60, "Meter")
+    await laundry(world)
+    await passes(world, before, 1)
+    await is_home(world, False)
+    await passes(world, 30)
+    await is_home(world, None)   # it loses track for a moment, and that isn't leaving again
+    await is_home(world, False)
+    await passes(world, 60, 1)
+    assert await said(world) == ([] if waits else ["Timer: Meter"])
+
+
+async def test_a_timer_set_after_you_left_without_a_signal(world):
+    """The phone could only say it later."""
+    left = world.clock.now
+    await world.tick(minutes=5)
+    await timer(world, 60, "Meter")
+    await world.tick(minutes=15)
+    await is_home(world, False, since=left)
+    await passes(world, 60, 1)
+    assert await said(world) == ["Timer: Meter"]
+
+
 async def test_when_nobody_knew_where_you_were(world):
     """Without that, there's no telling that it can wait."""
     await is_home(world, None)
@@ -131,14 +162,14 @@ async def test_home_before_it_is_done(world):
 async def test_a_phone_that_went_quiet_does_not_hold_it_for_good(world):
     """By then it's 3 AM, so it waits for the end of quiet hours. By day it goes off after those 12 hours."""
     await timer(world, 20)
-    await is_home(world, False)
+    await goes_out(world)
     await passes(world, 17 * 60, 30)
     assert await said(world) == []
     await world.tick(minutes=30)
     assert await said(world) == ["Timer: Water. It went off yesterday at 3:20 PM."]
     await is_home(world, True)
     await timer(world, 20)
-    await is_home(world, False)
+    await goes_out(world)
     await passes(world, 11 * 60 + 30, 30)
     assert len(await said(world)) == 1
     await world.tick(minutes=30)
@@ -147,6 +178,7 @@ async def test_a_phone_that_went_quiet_does_not_hold_it_for_good(world):
 
 async def test_the_next_day(world):
     await timer(world, 20)
+    await world.tick(minutes=10)
     for _ in range(4):
         await is_home(world, False)
         await passes(world, 6 * 60, 60)
@@ -159,7 +191,7 @@ async def test_many_at_once(world):
     """More than one pass takes. Something else that's due isn't stuck behind them."""
     for i in range(25):
         await timer(world, 20, f"Pot {i:02}")
-    await is_home(world, False)
+    await goes_out(world)
     await timer(world, 30, "Parking")
     await passes(world, 30)
     assert await said(world) == ["Timer: Parking"]
@@ -171,7 +203,7 @@ async def test_many_at_once(world):
 
 async def test_one_that_waits_can_be_cancelled(world):
     id = await timer(world, 20)
-    await is_home(world, False)
+    await goes_out(world)
     await passes(world, 30)
     assert (await world.phone.http.delete(f"/v1/timers/{id}")).status_code == 204
     await is_home(world, True)
@@ -241,8 +273,8 @@ async def test_in_quiet_hours(world):
     await put(world, "quiet_hours", {"start": "16:00", "end": "18:00"})
     await timer(world, 20)
     await laundry(world)
-    await is_home(world, False)
-    await passes(world, 90)
+    await goes_out(world)
+    await passes(world, 80)
     await is_home(world, True)   # half past 4
     await world.tick(seconds=30)
     assert await said(world) == ["Timer: Water. It went off at 3:20 PM.", "Washer's done. It finished at 4:00 PM."]
@@ -275,14 +307,13 @@ async def test_the_alarm_comes_before_the_offer(world, answered):
 
 async def test_updates_do_not_wait_for_it(world):
     await timer(world, 20)
-    await is_home(world, False)
+    await goes_out(world)
 
     async def in_the_way():
         async with world.pool.connection() as c:
             return await updates.in_the_way(c, world.clock.now)
-    await world.tick(minutes=10)
     assert await in_the_way() is not None
-    await world.tick(minutes=20)
+    await world.tick(minutes=30)
     assert await in_the_way() is None
 
 
