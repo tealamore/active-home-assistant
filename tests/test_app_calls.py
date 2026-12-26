@@ -488,9 +488,9 @@ async def test_without_firebase_the_app_still_works(conn):
         for minutes, label in ((1, "Eggs"), (2, "Rice")):   # reminders wait in the app until you open it
             await w.phone.http.post("/v1/timers", json={"id": str(uuid4()), "minutes": minutes, "label": label})
         await w.tick(minutes=2)
-        await w.rules()
-        await w.tick(hours=5)
-        assert {"Timer: Eggs", "Timer: Rice", "Due today: Laundry"} <= set(await w.asked())
+        await w.tick(hours=3)
+        await w.rules()   # past 6 PM
+        assert set(await w.asked()) >= {"Timer: Eggs", "Timer: Rice", "5 tasks are left today (205 minutes). 1 has no estimate."}
 
 
 @pytest.mark.parametrize("answer", [httpx.ConnectError("no route to 142.0.0.1"), httpx.Response(200, text="<html>"),
