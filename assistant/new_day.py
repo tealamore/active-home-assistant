@@ -50,8 +50,8 @@ async def first_day(conn, day: date) -> date:
 
 
 async def mostly_done(conn, day: date, tz) -> list[dict]:
-    """Yesterday's open tasks (see `first_day`) that got enough of their own estimate, with `worked` minutes. Not one
-    that you reopened after this finished it before."""
+    """Yesterday's open tasks (see `first_day`) that got enough of their own estimate, with `worked`
+    minutes. Not one that you reopened after this finished it before."""
     cur = await conn.execute(
         "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on >= %s AND due_on < %s AND minutes > 0"
         " AND NOT EXISTS (SELECT 1 FROM day_changes c WHERE c.task_gid = t.external_id AND c.kind = 'finished'"
@@ -64,8 +64,9 @@ async def mostly_done(conn, day: date, tz) -> list[dict]:
 
 
 async def left_over(conn, day: date) -> list[dict]:
-    """Yesterday's other open tasks (see `first_day`), and one that this finished then and you reopened. Not ones marked `Bump: no`, that you put back on that date, or
-    that this just finished: Asana's list can take a moment to show it."""
+    """Yesterday's other open tasks (see `first_day`), and one that this finished and you reopened since.
+    Not ones marked `Bump: no`, that you put back on that date, or that this just finished: Asana's list
+    can take a moment to show it."""
     since = await first_day(conn, day)
     cur = await conn.execute(
         "SELECT * FROM tasks t WHERE source = 'asana' AND completed_at IS NULL AND due_on < %(day)s AND bump_ok"
