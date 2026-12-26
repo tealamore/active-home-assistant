@@ -88,25 +88,193 @@ async def test_a_push_is_not_needed_for_what_you_did_yourself(world):
     assert world.pushes == []
 
 
-@pytest.mark.parametrize("name, minutes", [("Tidy up", 60), ("Tidy up (5)", 60), ("Tidy up (30)", 60), ("Tidy up (31)", 61),
-                                           ("Tidy up (90)", 120), ("Tidy up (210)", 240), ("Tidy up (900000)", 240),
-                                           ("Tidy up (t 200)", 60)])   # one block of 30
-async def test_how_long_it_stays_quiet(world, name, minutes):
+# ---------- "Still on it?" ----------
+
+async def goes_on(world, minutes: int) -> list[tuple[int, str, str]]:
+    """What it asks from now on: after how many minutes, the text and how loud."""
+    shown = "SELECT id, text, alert FROM questions WHERE kind = 'in_progress' AND show_at <= %s ORDER BY created_at"
+    seen, found = {id for id, *_ in await rows(world, shown, world.clock.now)}, []
+    for minute in range(1, minutes + 1):
+        await world.tick(minutes=1)
+        for id, *asked in await rows(world, shown, world.clock.now):
+            if id not in seen:
+                seen.add(id)
+                found.append((minute, *asked))
+    return found
+
+
+@pytest.mark.parametrize("name, minutes", [("Tidy up", 30), ("Tidy up (1)", 6), ("Tidy up (5)", 10), ("Tidy up (10)", 15),
+                                           ("Tidy up (30)", 45), ("Tidy up (90)", 135), ("Tidy up (210)", 240),
+                                           ("Tidy up (900000)", 240), ("Tidy up (t 200)", 45)])   # one block of 30
+async def test_when_it_asks(world, name, minutes):
+    """And once more, and then it lets go of it."""
     world.asana.add("9", name, due_on=DAY)
     await world.sync()
     block = 30 if "(t " in name else None
-    assert await lasts(world, await start(world, "9", block_minutes=block)) == minutes
+    q = await start(world, "9", block_minutes=block)
+    assert await lasts(world, q) == minutes + 30
+    await put(world, "quiet_hours", {"start": "02:00", "end": "03:00"})
+    await world.tick(minutes=minutes - 2)
+    assert await goes_on(world, 60) == [(2, "Still on Tidy up?", "normal"), (17, "Still on Tidy up?", "normal")]
+    assert await running(world) == [] and await rows(world, "SELECT id FROM answers") == []
 
 
-async def test_doing_it_on_a_nudge_gets_as_long(world):
-    assert await lasts(world, await world.phone.answer(await nudge(world, "Gym"), "doing")) == 90
-    shower = await world.phone.answer(await world.phone.answer(await nudge(world, "Gym"), "not_this"), "shower")
-    assert await lasts(world, shower) == 60
+async def test_it_reaches_your_phone(world):
+    doing = await world.phone.answer(await nudge(world, "Water plants"), "doing")   # Doing it gets one too
+    await world.tick(minutes=9)
+    assert world.pushes == []
+    await world.tick(minutes=1)
+    q = check_shape(await world.phone.current())
+    assert [p["data"] for p in world.pushes] == [{"type": "question", "id": q["id"]}]
+    assert (q["kind"], q["text"], ids(q), labels(q)) == (
+        "in_progress", "Still on Water plants?", ["completed", "going", "stop", "running"], ["Water plants"])
+    assert [o["label"] for o in q["options"]] == ["Done", "Still going", "Stop for now", "It's running"]
+    assert (await world.phone.get(doing["id"]))["status"] == "replaced"
+    await world.phone.answer(q, "completed")
+    await world.tick(seconds=31)
+    assert world.asana.completed == ["4"] and await goes_on(world, 60) == []
 
 
-async def test_never_finished_it_goes_away_and_nudges_come_back(world):
+async def test_still_going(world):
+    """The same wait again, from when you tapped."""
     await start(world, "4")
-    await world.tick(minutes=59)
+    for _ in range(3):
+        assert await goes_on(world, 10) == [(10, "Still on Water plants?", "normal")]
+        q = await world.phone.answer(await world.phone.current(), "going")
+        assert (q["text"], q["alert"], ids(q)) == ("Doing: Water plants", "silent", ["completed", "stop", "running"])
+    assert len(await running(world)) == 1
+    await world.tick(minutes=10)
+    q = await world.phone.current()
+    await world.tick(minutes=4)
+    await world.phone.answer(q, "going", at=world.clock.now - timedelta(minutes=3))
+    assert await goes_on(world, 8) == [(7, "Still on Water plants?", "normal")]
+
+
+async def test_stop_for_now(world):
+    await start(world, "4")
+    await world.tick(minutes=10)
+    assert await world.phone.answer(await world.phone.current(), "stop") is None
+    assert await goes_on(world, 60) == [] and "Water plants" in labels(await listing(world))
+
+
+async def test_nothing_else_asks_until_it_lets_go(world):
+    await complete(world, task_gid="2")   # the clock for nudges starts here
+    await world.tick(minutes=70)
+    await start(world, "4")
+    assert len(await goes_on(world, 39)) == 2
+    assert await rows(world, "SELECT id FROM questions WHERE kind = 'nudge'") == []
+    await goes_on(world, 2)
+    assert len(await rows(world, "SELECT id FROM questions WHERE kind = 'nudge'")) == 1
+
+
+@pytest.mark.parametrize("where", ["app", "asana"])
+async def test_not_about_one_you_crossed_off(world, where):
+    """In Asana it was a minute ago, so our copy doesn't have it yet."""
+    await start(world, "4")
+    await world.tick(minutes=9)
+    if where == "app":
+        await complete(world, task_gid="4")
+    else:
+        world.asana.tasks["4"].update(completed=True, completed_at=world.clock.now.isoformat())
+    assert await goes_on(world, 60) == [] and await running(world) == [] and world.pushes == []
+
+
+@pytest.mark.parametrize("path, body", [("/v1/rest", {"minutes": 60}),
+                                        ("/v1/settings", {"quiet_hours": {"start": "15:05", "end": "23:00"}})])
+async def test_quietly_in_a_rest_or_quiet_hours(world, path, body):
+    await start(world, "4")
+    assert (await world.phone.http.put(path, json=body)).status_code == 200
+    assert await goes_on(world, 24) == [(10, "Still on Water plants?", "silent")]
+    assert await goes_on(world, 30) == [] and await running(world) == []
+
+
+async def test_not_about_a_shower_or_a_machine(world):
+    shower = await world.phone.answer(await world.phone.answer(await nudge(world, "Gym"), "not_this"), "shower")
+    assert await lasts(world, shower) == 60 and await goes_on(world, 59) == []
+    await world.phone.answer(shower, "done")
+    world.asana.add("9", "Bread machine (10)", due_on=DAY)
+    await world.sync()
+    await world.phone.answer(await start(world, "9"), "running")
+    assert [text for _, text, _ in await goes_on(world, 200)] == ["Bread machine should be done by now."]
+
+
+async def test_what_was_waiting_on_it_still_is(world):
+    """Water plants first, and then the gym."""
+    blocked = await world.phone.answer(await nudge(world, "Gym"), "not_this")
+    await world.phone.answer(blocked, "other", task_gid="4")
+    await world.tick(minutes=10)
+    q = await world.phone.answer(await world.phone.current(), "going")
+    assert q["text"] == "Water plants first."
+    await world.tick(minutes=10)
+    after = await world.phone.answer(await world.phone.current(), "completed")
+    assert after["text"] == "Gym now, or in 1 or 2 hours?"
+
+
+@pytest.mark.parametrize("option", ["stop", "completed"])
+async def test_a_tap_on_the_note_that_it_replaced(world, option):
+    """The notification from before was still there. It counts, so it doesn't ask again."""
+    note = await start(world, "4")
+    assert len(await goes_on(world, 26)) == 2
+    await world.phone.answer(note, option)
+    assert await world.phone.current() is None and await running(world) == []
+
+
+async def test_a_block_done_on_both_counts_once(world):
+    world.asana.add("9", "Write (t 90)", due_on=DAY)
+    await world.sync()
+    note = await start(world, "9", block_minutes=30)
+    await world.tick(minutes=45)
+    asked = await world.phone.current()
+    for q in (note, asked, note):
+        assert await world.phone.answer(q, "completed") is None
+    assert await rows(world, "SELECT count(*) FROM completions") == [(1,)]
+    again = await start(world, "9", block_minutes=30)
+    await world.phone.answer(again, "completed")
+    assert await rows(world, "SELECT count(*) FROM completions") == [(2,)]
+
+
+async def test_answers_that_arrive_late(world):
+    """You tapped in time, on a phone without a signal."""
+    await start(world, "4")
+    await goes_on(world, 25)
+    q, tapped = await world.phone.current(), world.clock.now + timedelta(minutes=5)
+    await world.tick(minutes=20)
+    assert await running(world) == []
+    going = await world.phone.answer(q, "going", at=tapped)
+    assert going["text"] == "Doing: Water plants"
+    assert [m for m, *_ in await goes_on(world, 30)] == [1, 16]   # 10 minutes after the tap were over already
+
+
+async def test_a_tap_on_the_note_that_arrives_after_it_let_go(world):
+    """Your phone never heard of the two checks."""
+    note = await start(world, "4")
+    await goes_on(world, 45)
+    q = await nudge(world, "Gym")
+    late = await world.phone.answer(note, "going", at=world.clock.now - timedelta(minutes=30))
+    assert late["text"] == "Doing: Water plants"
+    assert (await world.phone.get(q["id"]))["status"] == "replaced"
+
+
+async def test_the_pc_was_off_when_it_was_time(world):
+    await start(world, "4")
+    world.clock.advance(minutes=20)
+    assert [m for m, *_ in await goes_on(world, 60)] == [1, 16]
+    await start(world, "2")
+    world.clock.advance(hours=5)
+    assert await goes_on(world, 30) == [] and await running(world) == []
+
+
+async def test_ten_checks_at_once_ask_once(world):
+    await start(world, "4")
+    world.clock.advance(minutes=10)
+    await asyncio.gather(*[world.parts.service.scheduler_once(world.clock.now) for _ in range(5)])
+    assert len(await running(world)) == 1
+    assert await rows(world, "SELECT count(*) FROM questions WHERE checks > 0") == [(1,)]
+
+
+async def test_never_finished_nudges_come_back(world):
+    await start(world, "4")
+    await goes_on(world, 39)
     assert await running(world) == [("Water plants",)]
     await world.tick(minutes=1)
     assert await running(world) == [] and "Water plants" in labels(await listing(world))
@@ -209,7 +377,9 @@ async def test_only_the_app_can_start_one(world):
 async def test_it_counts_from_when_you_tapped(world):
     q = await start(world, at=world.clock.now - timedelta(minutes=50))
     await world.tick(minutes=39)
-    assert await running(world) == [("Gym",)]   # 60 minutes and half an hour more, from the tap
+    assert await running(world) == [("Gym",)] and world.pushes == []
+    await world.tick(minutes=1)   # 90 minutes from the tap
+    assert (await world.phone.current())["text"] == "Still on Gym?" and len(world.pushes) == 1
     await world.phone.answer(q, "completed", at=world.clock.now - timedelta(minutes=70))
     ((crossed,),) = await rows(world, "SELECT crossed_at FROM crossed_off")
     assert crossed == world.clock.now - timedelta(minutes=70)   # not the moment it reached us
@@ -217,14 +387,14 @@ async def test_it_counts_from_when_you_tapped(world):
 
 async def test_too_long_ago_changes_nothing(world):
     asked = await nudge(world, "Laundry")
-    error = await start(world, status=409, at=world.clock.now - timedelta(minutes=90))
+    error = await start(world, status=409, at=world.clock.now - timedelta(minutes=120))
     assert error["code"] == "not_started" and (await world.phone.current())["id"] == asked["id"]
 
 
 async def test_a_clock_that_is_ahead(world):
     q = await start(world, at=world.clock.now + timedelta(days=3))
-    assert q["created_at"] == world.clock.now.strftime(UTC) and await lasts(world, q) == 90
-    await world.tick(minutes=90)
+    assert q["created_at"] == world.clock.now.strftime(UTC) and await lasts(world, q) == 120
+    await world.tick(minutes=120)
     assert await running(world) == []
 
 
@@ -235,8 +405,13 @@ async def test_in_a_game_it_is_the_break(world):
     q = await start(world, "4")
     session, asked = await now(world)
     assert (session["state"], session["ring_at"], asked["id"], q["text"]) == ("paused", None, q["id"], "Paused for Water plants")
-    await passes(world, 20)
+    await passes(world, 9)
     assert (await now(world))[1]["id"] == q["id"]   # no ring while you're at it
+    await passes(world, 2)
+    asked = (await now(world))[1]
+    assert (asked["text"], asked["session_id"]) == ("Still on Water plants?", session["id"])
+    session, q = await reply(world, asked, "going")
+    assert (session["state"], q["text"]) == ("paused", "Paused for Water plants")
     session, asked = await reply(world, q, "completed")
     assert (session["state"], asked["kind"]) == ("playing", "how_long")
 

@@ -148,9 +148,15 @@ deadline's reminder goes away after a day, the brief after 16 hours and the even
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
 your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes
 while you're doing a chore: after **Doing it**, or when you start one yourself with **Start** beside it
-in the app. That lasts until you say how it went, or for half an hour more than its estimate, an
-hour at least. Only a machine that's done, your own timers, the morning brief and the last hour
+in the app. Only a machine that's done, your own timers, the morning brief and the last hour
 before a set time get through.
+
+**If a task takes longer than it should**, it asks "Still on Litter?", with **Done**, **Still going**
+and **Stop for now**. That's half the estimate late and at least 5 minutes, so after 10 minutes for a
+5-minute task and after 90 for an hour. Without an estimate it's after 30 minutes, and it's never
+later than 4 hours. Still going starts the same wait again. If you don't answer, it asks once more
+15 minutes later, and 15 minutes after that it lets go of it and nudges can come again. In quiet
+hours or a rest it asks once, without a sound.
 
 **To see why it asked, or why it didn't**, run `docker compose logs --since 3h assistant`. It has
 a line for each question, what you answered and until when that holds the others off, and never
