@@ -37,8 +37,7 @@ never explore past it):
 | --- | --- |
 | Quiet hours | Nothing proactive is sent, ever. The models are not even asked. |
 | Rest mode | Only critical deadlines get through. |
-| Daily cap (`nudges_a_day`, default 6) | Bounds the worst case of a model that has learned something wrong. |
-| Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row. Spacing above the floor is learned. |
+| Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row, and bounds the worst case of a model that has learned something wrong. Spacing above the floor is learned. |
 | What you answered | Not today means "not again today"; Snooze means "not for a while". |
 | Pickability (`blocked`, `Early: no`, `Gap:`, pinned, due window) | These are the user's own markers on the task. |
 | What can't be done now: at home while you're out, outside in the dark or in bad weather | You asked for it, and there's nothing to learn from mowing in the snow. This was a lean at first (the priors below still have it), which let a model that explores suggest it now and then. |
@@ -47,6 +46,25 @@ never explore past it):
 ([`assistant/rules.py`](../assistant/rules.py)). They are commitments with fixed times, not
 suggestions. Learning the timing of the 24-hour heads-up is a possible later
 step once the suggestion models have proved themselves.
+
+### The engine rules
+
+The names are what the `rule` column of `suggestions` holds, `r1` with how long before: `r1:24h`,
+`r1:3h` or `r1:1h`. They're checked every 5 minutes, and one goes out at a time.
+
+| Rule | What you get | When | Daily cap and 45 minutes apart |
+| --- | --- | --- | --- |
+| `r1` | A deadline, for a task with a set time | A day, 3 hours and an hour before | Only the one a day before. The other two are critical |
+| `r2` | How many of today's tasks are left, and their minutes | Once a day, from 6 PM | Exempt |
+| `r3` | The morning brief: today's tasks, and what's running, like laundry | Once a day, when quiet hours end | Exempt |
+| `r4` | Retired in #66. It suggested a random task in the afternoon | Never | |
+| `r5` | "Still going?" for something like laundry | Once, after it's been open for a day | Yes |
+
+Old rows can mean something else: before #66, `r2` was a list of late tasks at 10 AM, and before #69,
+`r1:9`, `r1:18` and `r1:eve` were for tasks with only a date.
+
+What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say
+`nudge`, and it has limits of its own (above).
 
 ## The two decisions
 
@@ -407,9 +425,9 @@ log has something to compare them with.
 ## Exploration safety
 
 The hard constraints above bound what exploration can do: at worst it sends
-up to `daily_cap` reasonable nudges at moments the user wouldn't have chosen,
-never during quiet hours or rest, never two within 45 minutes, and never a
-dismissed task. Beyond that:
+a reasonable nudge every 45 minutes at moments the user wouldn't have chosen,
+never during quiet hours or rest, and never a dismissed task. There's no limit
+for the whole day (there was one of 6). Beyond that:
 
 - **Scores are clipped** to [-2, 2] before comparing, so one odd feature value
   can't dominate.
