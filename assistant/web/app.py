@@ -104,7 +104,8 @@ class App:
         async with request.app.state.pool.connection() as conn:
             await self.questions.settle(conn, now)
             try:
-                return {"question": await self.questions.start(conn, id, *part, at, now)}
+                await self.questions.start(conn, id, *part, at, now)
+                return {"question": await self.questions.get(conn, id, now)}
             except NotStarted as e:
                 raise ApiError(409, "not_started", str(e)) from None
 
