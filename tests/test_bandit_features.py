@@ -16,7 +16,7 @@ def feat(raw, name, enc=ENC):
 
 def full_raw(**overrides):
     raw = {
-        "local_hour": 15.5, "weekday": 5, "minutes_since_nudge": 90, "nudges_today": 2, "daily_cap": 6,
+        "local_hour": 15.5, "weekday": 5, "minutes_since_nudge": 90, "nudges_today": 2,
         "recent_negative": 1, "category": "Outside", "minutes": 30, "trackable": False, "has_subtasks": True,
         "getting_ahead": False, "overdue": True, "rerolled": False, "forecast_fresh": True,
         "precip_prob_3h": 0.7, "daylight_known": True, "dark": False, "minutes_to_sunset": 120,
@@ -54,6 +54,12 @@ def test_every_value_is_finite_and_bounded():
 
 
 # ---------- the missing-data rule ----------
+
+def test_a_decision_logged_with_the_old_daily_limit_reads_the_same():
+    """It was logged but never a feature, so taking it away changes no vector, and no model has to be rebuilt."""
+    assert "daily_cap" not in RAW_FIELDS and not any("cap" in name for name in ENC.names())
+    assert ENC.encode(full_raw(daily_cap=6)) == ENC.encode(full_raw())
+
 
 def test_empty_context_is_bias_only():
     """Absent data must encode to 0, so old decisions say nothing about a feature

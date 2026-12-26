@@ -1,7 +1,7 @@
 import psycopg
 import pytest
 
-from assistant import db
+from assistant import db, settings
 
 
 async def test_migrate_is_idempotent(conn):
@@ -13,7 +13,7 @@ async def test_migrate_is_idempotent(conn):
 async def test_default_settings(conn):
     cur = await conn.execute("SELECT key, value FROM settings ORDER BY key")
     s = {r["key"]: r["value"] for r in await cur.fetchall()}
-    assert s["daily_cap"] == 6
+    assert "daily_cap" not in s and "nudges" not in s
     assert s["quiet_hours"] == {"start": "22:30", "end": "08:30"}
     assert s["wash_minutes"] == 45 and s["dry_minutes"] == 60
 
@@ -39,6 +39,19 @@ async def test_more_laundry_words_when_you_marked_one_already(conn):
     found = {r["name"]: (r["whole"], r["machine"]) for r in await cur.fetchall()}
     assert found.pop("clean oven") == (True, "clean oven")
     assert found == {**{name: (True, "laundry") for name in words[:4]}, **{name: (False, "laundry") for name in words[4:]}}
+
+
+@pytest.mark.parametrize("limit, nudges", [(None, None), (0, 0), (6, None), (1000, None)])
+async def test_nudges_you_turned_off_stay_off_without_the_daily_limit(conn, limit, nudges):
+    """0 a day was how to turn them off."""
+    if limit is not None:
+        await settings.put(conn, "nudges_a_day", limit)
+    await settings.put(conn, "daily_cap", 6)
+    await conn.execute("DELETE FROM schema_migrations WHERE name = '030_no_daily_limit.sql'")
+    await conn.commit()
+    assert await db.migrate(conn) == ["030_no_daily_limit.sql"]
+    assert await settings.get(conn, "nudges") == nudges
+    assert await settings.get(conn, "nudges_a_day") is None and await settings.get(conn, "daily_cap") is None
 
 
 async def test_task_unique_per_source(conn):

@@ -64,7 +64,7 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
-        await put(w, "nudges_a_day", 0)
+        await put(w, "nudges", 0)
         w.pc = Computer(w, w.http["watcher"])
         yield w
 
@@ -647,7 +647,8 @@ async def test_not_while_you_do_a_chore(world):
 
 
 async def test_ordinary_nudges_wait_for_the_game_to_end(world):
-    await put(world, "nudges_a_day", 6)
+    await put(world, "nudges", 1)
+    await put(world, "nudge_again_minutes", 1000)
     await put(world, "explore_percent", 0)
     await reply(world, await asked(world), "120")
     await passes(world, 100)
@@ -671,7 +672,7 @@ async def test_an_app_that_cannot_show_it_yet(world):
     await world.pc.open()
     await passes(world, 5)
     assert await now(world) == (None, None)
-    await put(world, "nudges_a_day", 6)
+    await put(world, "nudges", 1)
     await put(world, "explore_percent", 0)
     await passes(world, 1)
     session, q = await now(world)

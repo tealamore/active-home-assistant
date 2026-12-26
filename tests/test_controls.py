@@ -34,11 +34,10 @@ async def test_free_then_something_else(world):
     q = await free(world)
     assert (q["kind"], q["text"], ids(q)) == ("nudge", "Start laundry?", ["doing", "snooze", "not_this", "another"])
     seen = labels(q)
-    while q is not None:   # each one is something new, until there's nothing left
-        q = await world.phone.answer(q, "another")
-        if q is not None:
-            assert labels(q)[0] not in seen or labels(q)[0] in ("study", "read")
-            seen += labels(q)
+    while (q := await world.phone.answer(q, "another"))["kind"] == "nudge":   # each one is something new
+        assert labels(q)[0] not in seen or labels(q)[0] in ("study", "read")
+        seen += labels(q)
+    assert (q["kind"], q["alert"], q["text"]) == ("notice", "silent", "That's everything I can suggest for now.")
     assert seen[0] == "Laundry" and {"Gym", "Water plants"} <= set(seen)
     assert await free(world) is None
 
@@ -94,8 +93,8 @@ async def test_bad_rests(world, body):
 async def test_status(world):
     assert await call(world, "GET", "/v1/status") == {
         "rest_until": None, "quiet_hours": {"start": "22:30", "end": "08:30"}, "quiet_now": False, "nudges_today": 0,
-        "nudge_cap": 6, "nudge_engine": "shadow", "pushes": "off",
-        "asana": {"on": True, "last_sync": world.clock.now.strftime(UTC), "failures": 0}, "weather_updated_at": None,
+        "nudge_cap": 1000, "nudge_engine": "shadow", "pushes": "off",
+        "asana": {"on": True, "last_sync": world.clock.now.strftime(UTC), "failures": 0}, "weather_updated_at": None, "at_home": None,
         "updates": "on", "versions": [{"part": "assistant", "device": None, "version": 0, "seen_at": None}]}
 
 
