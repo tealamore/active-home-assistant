@@ -21,7 +21,7 @@ from . import pick, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
-from .possible import OUT, Possible
+from .possible import OUT, Possible, is_home
 from .timeutil import is_quiet
 from .workflows import STALE
 
@@ -124,8 +124,11 @@ async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
 
 
 async def r5_stale(conn, now, tz) -> list[Candidate]:
+    out = await is_home(conn, now) is False
     cur = await conn.execute(
-        "SELECT * FROM workflows WHERE closed_at IS NULL AND started_at < %s", (now - STALE_AFTER,))
+        "SELECT * FROM workflows WHERE closed_at IS NULL AND started_at < %s"
+        " AND NOT (%s AND data ? %s)",   # out, you can't do anything about it, so it waits like its reminders
+        (now - STALE_AFTER, out, scheduler.FROM_HOME))
     return [Candidate("r5", f"workflow:{w['id']}:stale",
                       f"Your {w['kind']} has been open for over a day. Still going?", extra={"workflow": w})
             for w in await cur.fetchall()]

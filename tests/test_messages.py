@@ -56,7 +56,7 @@ async def running(world) -> list[dict]:
 
 async def test_a_timer(world):
     id, due = str(uuid4()), (world.clock.now + timedelta(minutes=20)).strftime(UTC)
-    expected = {"id": id, "label": "Water the plants", "due_at": due}
+    expected = {"id": id, "label": "Water the plants", "due_at": due, "waits_for_you": False}
     replies = await asyncio.gather(*(timer(world, id=id) for _ in range(5)))   # sent again and again
     assert all(r.json() == {"timer": expected} for r in replies) and await running(world) == [expected]
     await world.tick(minutes=19, seconds=59)

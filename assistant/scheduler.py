@@ -36,6 +36,10 @@ HOURLY = timedelta(hours=1)
 # 5 minutes or more past due means the server was down: the loop ticks every 30s.
 LATE_AFTER = timedelta(minutes=5)
 LATE_PREFIX = "(late, server was down) "
+# These wait while you're out, if what they're about was started at home: a timer, or a machine and its reminders.
+WAIT_FOR_YOU = ("timer", "wf_step", "wf_prompt", "wf_renudge")
+FROM_HOME = "from_home"   # in the payload: you were home when it was started
+HELD = "held"             # in the payload: it was due while you were out
 
 # handler(conn, event_row, late, now) -> None; raise Retry to try again later.
 Handler = Callable[[object, dict, bool, datetime], Awaitable[None]]
@@ -71,21 +75,35 @@ async def pending(conn, kind: str | None = None, limit: int = 50) -> list[dict]:
     return await cur.fetchall()
 
 
+async def _hold(conn, now: datetime) -> None:
+    """You're out. What's due and was started at home stays pending until you aren't."""
+    cur = await conn.execute(
+        "UPDATE scheduled_events SET payload = payload || %s WHERE status = 'pending' AND due_at <= %s AND kind = ANY(%s)"
+        " AND payload ? %s AND NOT payload ? %s RETURNING id",
+        (Jsonb({HELD: True}), now, list(WAIT_FOR_YOU), FROM_HOME, HELD))
+    for row in await cur.fetchall():
+        log.info("event %s waits until you're home", row["id"])
+
+
 async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
-               on_failed: FailedHook | None = None, reporter=None) -> int:
-    """Run due events. Returns how many fired."""
+               on_failed: FailedHook | None = None, reporter=None, home: bool | None = None) -> int:
+    """Run due events. Returns how many fired. `home` is whether you're home, or None when nobody knows."""
     fired = 0
     async with conn.transaction():
+        if home is False:
+            await _hold(conn, now)
+        q_start, q_end = await settings.quiet_hours(conn)
+        quiet = is_quiet(now, q_start, q_end, tz)
+        # When the phone loses track of you, what waited isn't lost, but it's no reason to wake you.
+        waits = home is False or (home is None and quiet)
         cur = await conn.execute(
-            "SELECT * FROM scheduled_events WHERE status = 'pending' AND due_at <= %s"
+            "SELECT * FROM scheduled_events WHERE status = 'pending' AND due_at <= %s AND NOT (%s AND payload ? %s)"
             " ORDER BY due_at, id LIMIT 20 FOR UPDATE SKIP LOCKED",
-            (now,),
+            (now, waits, HELD),
         )
         events = await cur.fetchall()
         if not events:
             return 0
-        q_start, q_end = await settings.quiet_hours(conn)
-        quiet = is_quiet(now, q_start, q_end, tz)
         for ev in events:
             if ev["payload"].get("follow_up") and quiet:
                 # Follow-up reminders wait for the end of quiet hours; explicit timers don't.
@@ -96,7 +114,7 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
                 log.error("no handler for event kind %r (id %s)", ev["kind"], ev["id"])
                 await _update(conn, ev["id"], status="failed")
                 continue
-            late = now - ev["due_at"] >= LATE_AFTER
+            late = now - ev["due_at"] >= LATE_AFTER and HELD not in ev["payload"]
             try:
                 async with conn.transaction():  # savepoint: a failing handler can't poison the rest
                     await handler(conn, ev, late, now)

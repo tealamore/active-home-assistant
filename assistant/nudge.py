@@ -24,6 +24,7 @@ from .timeutil import clock_time, is_quiet, last_quiet_end
 log = logging.getLogger(__name__)
 
 RULE = "nudge"   # in the suggestions table
+JUST_WENT_OFF = timedelta(minutes=10)   # a timer or a machine gets this long before a nudge, unless you answer it
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,11 @@ async def held_back(conn, now: datetime, tz) -> str | None:
     cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind = 'nudge' AND show_at > created_at LIMIT 1")
     if await cur.fetchone() is not None:
         return "the one you put off"
+    # It comes first, above all when you come home to it.
+    cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind IN ('timer', 'workflow') AND created_at > %s LIMIT 1",
+                             (now - JUST_WENT_OFF,))
+    if await cur.fetchone() is not None:
+        return "a timer or a machine that's just done"
     cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
     last, gap = (await cur.fetchone())["at"], timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
     if await sent_today(conn, now, tz) >= await settings.number(conn, "nudges_a_day"):

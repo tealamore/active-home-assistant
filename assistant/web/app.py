@@ -20,7 +20,8 @@ REFUSED = {"unknown": (404, "not_found"), "not_a_block": (400, "bad_field"), "to
 
 
 def _timer(event: dict) -> dict:
-    return {"id": event["payload"]["id"], "label": event["payload"].get("label", "Timer"), "due_at": views.utc(event["due_at"])}
+    return {"id": event["payload"]["id"], "label": event["payload"].get("label", "Timer"), "due_at": views.utc(event["due_at"]),
+            "waits_for_you": scheduler.HELD in event["payload"]}
 
 
 class App:
@@ -183,10 +184,11 @@ class App:
             raise bad_field("minutes is needed.")
         label = fields.typed(data.get("label"), "label") or "Timer"
         async with request.app.state.pool.connection() as conn:
+            from_home = {scheduler.FROM_HOME: True} if await possible.is_home(conn, now) else {}
             await conn.execute(   # sent again because the reply got lost: the first one stands
                 "INSERT INTO scheduled_events (kind, due_at, payload) VALUES ('timer', %s, %s)"
                 " ON CONFLICT ((payload->>'id')) WHERE kind = 'timer' DO NOTHING",
-                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label})))
+                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label, **from_home})))
             return {"timer": _timer(await self._timer_event(conn, id))}
 
     async def cancel_timer(self, request: Request):

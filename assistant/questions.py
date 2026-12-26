@@ -120,8 +120,8 @@ def _called(kind: str, id: UUID) -> str:
 class Asker:
     """Puts a question in the app. The parts that only ask need no more than this."""
 
-    def __init__(self, phone):
-        self.phone = phone
+    def __init__(self, phone, tz=None):
+        self.phone, self.tz = phone, tz
 
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
@@ -160,6 +160,8 @@ class Asker:
     async def timer(self, conn, event: dict, late: bool, now: datetime) -> None:
         """Scheduler handler: a timer went off."""
         text = f"Timer: {event['payload'].get('label', 'Timer')}"
+        if scheduler.HELD in event["payload"]:   # you were out
+            text += f". It went off {views.at_time(event['due_at'], now, self.tz)}."
         await self.ask(conn, "timer", None, (scheduler.LATE_PREFIX if late else "") + text, now)
 
     async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
@@ -174,8 +176,8 @@ class Questions(Asker):
     """What becomes of the questions: which one shows, what you answer, and what follows from that."""
 
     def __init__(self, tz, phone, engine, bandit, morning):
-        super().__init__(phone)
-        self.tz, self.workflows, self.bandit, self.morning = tz, engine, bandit, morning
+        super().__init__(phone, tz)
+        self.workflows, self.bandit, self.morning = engine, bandit, morning
         self.sessions = Sessions(self, tz)   # games and videos
 
     @asynccontextmanager
