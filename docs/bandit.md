@@ -38,7 +38,7 @@ never explore past it):
 | Quiet hours | Nothing proactive is sent, ever. The models are not even asked. |
 | Rest mode | Only critical deadlines get through. |
 | Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row, and bounds the worst case of a model that has learned something wrong. Spacing above the floor is learned. |
-| What you answered | Not today means "not again today"; Snooze means "not for a while". |
+| What you answered | Not today means "not again today"; Snooze means "not for a while"; Something else means "not until I've seen the rest". |
 | Pickability (`blocked`, `Early: no`, `Gap:`, pinned, due window) | These are the user's own markers on the task. |
 | What can't be done now: at home while you're out, outside in the dark or in bad weather | You asked for it, and there's nothing to learn from mowing in the snow. This was a lean at first (the priors below still have it), which let a model that explores suggest it now and then. |
 
@@ -52,7 +52,7 @@ step once the suggestion models have proved themselves.
 The names are what the `rule` column of `suggestions` holds, `r1` with how long before: `r1:24h`,
 `r1:3h` or `r1:1h`. They're checked every 5 minutes, and one goes out at a time.
 
-| Rule | What you get | When | Daily cap and 45 minutes apart |
+| Rule | What you get | When | 45 minutes apart |
 | --- | --- | --- | --- |
 | `r1` | A deadline, for a task with a set time | A day, 3 hours and an hour before | Only the one a day before. The other two are critical |
 | `r2` | How many of today's tasks are left, and their minutes | Once a day, from 6 PM | Exempt |
@@ -65,6 +65,10 @@ Old rows can mean something else: before #66, `r2` was a list of late tasks at 1
 
 What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say
 `nudge`, and it has limits of its own (above).
+
+"Nudges sent today" and "minutes since the last one" count `nudge`, `r1` (the one a day before) and
+`r5`. Until #78 they left out `nudge` itself and counted the brief and the evening reminder, so
+the decisions logged before that have those two wrong. They stay as they are, and fade like the rest.
 
 ## The two decisions
 
@@ -99,6 +103,25 @@ task, and it is dark" is a reason to wait, not only a reason to pick something
 else.
 
 I'm free and Something else skip the timing decision: the user asked.
+
+### What's next isn't a timing decision
+
+Finishing something brings the next task at once, and one without an answer is asked again every 15
+minutes ([`assistant/whats_next.py`](../assistant/whats_next.py)). The user asked for exactly that, so
+there's nothing to learn about the moment, and the 45 minutes between nudges don't apply:
+
+- **After finishing something** the choice model picks the task and learns from the answer, as for I'm
+  free. Nothing is logged for timing, and nothing is tried on purpose.
+- **Asking again** isn't a decision at all, since it's the same task. The answer, or completing it within
+  3 hours of the first time, counts for the first time.
+
+Logging each time as a decision instead would teach the timing model, from some 40 unanswered ones on a
+day away from the phone, never to nudge. What's left for timing is the first nudge of the day and
+after a break. That's far fewer decisions than before, so it learns more slowly.
+
+"Nudges sent today" and "minutes since the last one" count each first time, not the times it's asked
+again. In learned mode the starting belief that nudges should be 2 hours apart then still counts for the
+first one after a short break, so that one can come later than the rules would send it.
 
 ### Decision slots
 
@@ -317,7 +340,7 @@ contrary evidence moves them.
 | Hour buckets 12-14 through 20-22 | +0.6 | the 13:00-21:00 window (12:00-22:00 at bucket resolution) |
 | Other hour buckets | -0.6 | outside the window |
 | Since last nudge: under 45 min, 45-120 min | -1.5, -1.2 | the 2-hour gap |
-| Nudges today: 2, 3 or more | -1.2, -1.5 | at most 2 a day |
+| Nudges today | 0 | no opinion: its 2 a day went with the daily limit |
 | category x rain, category x dark, for `outside` | -0.5 | a lean, for what the plain rule lets through: a chance of rain under 50% |
 
 **Choice:**
@@ -332,7 +355,7 @@ contrary evidence moves them.
 A unit test (`tests/test_bandit_shadow.py`) checks that the prior alone
 reproduces that rule: with no data, timing says yes in over 90% of draws inside the
 window, just past the 2-hour gap, and no in over 90% outside the window,
-inside the gap, or after 2 nudges today. Choice favors short tasks and leans
+or inside the gap. Choice favors short tasks and leans
 away from outdoor tasks in rain.
 
 ## Persistence and restart safety

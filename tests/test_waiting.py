@@ -86,7 +86,8 @@ async def test_a_nudge_at_once_still_waits(world):
 async def test_doing_a_chore_holds_everything_off_too(world):
     doing = await world.phone.answer(await nudge(world, "Gym"), "doing")
     assert await came(world, 50) == []
-    await world.phone.answer(doing, "completed")
+    assert (await world.phone.answer(doing, "completed"))["text"] == "Next: Litter for 5 minutes?"
+    assert await came(world, 4) == []   # they don't land together
     assert await came(world, 1) == [("brief", "1 task is left today (5 minutes).")]
 
 

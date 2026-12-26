@@ -29,6 +29,9 @@ async def world(conn):
         w.phone, w.seen = Phone(w), set()
         await connect(w)
         await put(w, "explore_percent", 0)
+        # Only the 90 minutes here. Asking again and what's next are in test_whats_next.py.
+        await put(w, "nudge_again_minutes", 100_000)
+        await put(w, "next_within_minutes", 0)
         yield w
 
 
@@ -203,6 +206,17 @@ async def test_every_decision_is_logged_waiting_too(world):
     await times(world, 95, 5)
     log = await rows(world, "SELECT action, mode, chance FROM nudge_log ORDER BY made_at")
     assert log == [("wait", "shadow", 1.0), ("send", "shadow", 1.0)]
+
+
+async def test_each_decision_knows_how_many_came_before_it(world):
+    """Not counting itself, and in the morning brief's company."""
+    await put(world, "nudge_lasts_minutes", 30)   # so that none is still waiting for an answer at the next look
+    await world.rules()
+    await times(world, 4 * 60 + 35, 5)
+    log = await rows(world, "SELECT d.action, max(value_num) FILTER (WHERE name = 'nudges_today') AS sent,"
+                            " max(value_num) FILTER (WHERE name = 'minutes_since_nudge') AS since FROM bandit_decisions d"
+                            " JOIN bandit_context c ON c.decision_id = d.id WHERE d.model = 'timing' GROUP BY d.id ORDER BY d.id")
+    assert log == [("wait", 0, None), ("send", 0, None), ("wait", 1, 45), ("send", 1, 90), ("wait", 2, 45), ("send", 2, 90)]
 
 
 async def test_trying_things_on_purpose(world, monkeypatch):

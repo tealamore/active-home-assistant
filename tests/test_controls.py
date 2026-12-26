@@ -34,11 +34,10 @@ async def test_free_then_something_else(world):
     q = await free(world)
     assert (q["kind"], q["text"], ids(q)) == ("nudge", "Start laundry?", ["doing", "snooze", "not_this", "another"])
     seen = labels(q)
-    while q is not None:   # each one is something new, until there's nothing left
-        q = await world.phone.answer(q, "another")
-        if q is not None:
-            assert labels(q)[0] not in seen or labels(q)[0] in ("study", "read")
-            seen += labels(q)
+    while (q := await world.phone.answer(q, "another"))["kind"] == "nudge":   # each one is something new
+        assert labels(q)[0] not in seen or labels(q)[0] in ("study", "read")
+        seen += labels(q)
+    assert (q["kind"], q["alert"], q["text"]) == ("notice", "silent", "That's everything I can suggest for now.")
     assert seen[0] == "Laundry" and {"Gym", "Water plants"} <= set(seen)
     assert await free(world) is None
 

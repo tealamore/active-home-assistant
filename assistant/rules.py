@@ -8,7 +8,8 @@ Every 5 minutes the rules propose reminders, the guardrails filter them, and at 
 Guardrails, in order: rest mode (critical only), quiet hours (nothing), 45 min spacing
 (critical, evening and brief exempt), dedup/snooze/dismiss.
 While you're doing a chore, or said you're showering first, hungry, tired or out, only the brief and
-the last hour before a deadline get through. The rest comes after it.
+the last hour before a deadline get through. The rest comes after it. Right after a nudge, only the brief
+and what's critical do.
 When nothing's getting crossed off, nudge.py decides.
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from . import pick, scheduler, settings, tasks
+from . import nudge, pick, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
@@ -166,6 +167,9 @@ async def filter_candidates(conn, cands: list[Candidate], now, tz) -> list[Candi
         return []
     if await settings.waits_until(conn, now) is not None:
         cands = [c for c in cands if c.rule in ("r1:1h", "r3")]
+    nudged = await nudge.last_one(conn)
+    if nudged is not None and now - nudged < timedelta(minutes=await settings.number(conn, "apart_minutes")):
+        cands = [c for c in cands if c.critical or c.family == "r3"]   # the next look is in 5 minutes
     if await _too_soon(conn, now):
         cands = [c for c in cands if c.critical or c.family in ("r2", "r3")]
     return [c for c in cands if not await _blocked_by_history(conn, c, now)]

@@ -116,6 +116,8 @@ class App:
             saved = await self._try(completion.save(
                 conn, id=fields.uuid(data.get("id"), "id"), via="app", gid=gid, subtask=subtask, block_minutes=block,
                 completed_at=fields.moment(data.get("completed_at"), "completed_at"), now=now))
+            await self.questions.settle(conn, now)   # it may be what you were asked about
+            await self.questions.whats_next(conn, now)
         return {"status": saved.status, "undo_until": views.utc(saved.undo_until)}
 
     async def undo(self, request: Request):

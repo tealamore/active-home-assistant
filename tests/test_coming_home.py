@@ -39,6 +39,7 @@ async def world(conn, google):
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
         await put(w, "explore_percent", 0)
+        await put(w, "next_within_minutes", 0)   # finishing something brings nothing here (see test_whats_next.py)
         await complete(w, task_gid="4")
         w.pc = Computer(w, w.http["watcher"])
         yield w
@@ -52,11 +53,11 @@ async def goes_out_and_back(world, minutes=70) -> None:
 
 
 async def came(world, minutes: int) -> list[tuple[int, str]]:
-    """Each new nudge, and how many minutes from now it came."""
+    """Each new nudge, and how many minutes from now it came, without the times it asks again."""
     seen, found = {id for id, in await rows(world, "SELECT id FROM questions")}, []
     for minute in range(1, minutes + 1):
         await world.tick(minutes=1)
-        for id, text in await rows(world, "SELECT id, text FROM questions WHERE kind = 'nudge' ORDER BY created_at"):
+        for id, text in await rows(world, "SELECT id, text FROM questions WHERE kind = 'nudge' AND asked_again = 0 ORDER BY created_at"):
             if id not in seen:
                 seen.add(id)
                 found.append((minute, text))
@@ -65,7 +66,7 @@ async def came(world, minutes: int) -> list[tuple[int, str]]:
 
 async def test_welcome_home(world):
     await goes_out_and_back(world)
-    assert await came(world, 60) == [(10, WELCOME)]
+    assert await came(world, 20) == [(10, WELCOME)]
     asked = await rows(world, "SELECT text FROM question_reasons ORDER BY position")
     assert asked == [("You came home a little while ago",), ("It only takes 5 minutes",)]
     assert await rows(world, "SELECT came_home_at FROM whereabouts") == [(None,)]
@@ -188,20 +189,19 @@ async def test_a_rest_and_quiet_hours(world, path, body):
     assert await came(world, 60) == []
 
 
-async def test_with_nudges_off(world):
+async def test_nudges_turned_off(world):
     await put(world, "nudges", 0)
     await goes_out_and_back(world)
     assert await came(world, 60) == []
 
 
 async def test_right_after_another_nudge(world):
-    """At least 45 minutes between two."""
+    """It takes the place of one you didn't answer, when that would be asked again."""
     await is_home(world, False)
-    await came(world, 90)
-    ((first,),) = await rows(world, "SELECT count(*) FROM questions WHERE kind = 'nudge'")
-    assert first == 1   # Text Sam, on the bus
+    assert await came(world, 90) == [(90, "Nothing crossed off since 3:00. Text Sam for 2 minutes?")]   # on the bus
     await is_home(world, True)
-    assert await came(world, 50) == [(45, WELCOME)]
+    assert await came(world, 50) == [(15, WELCOME)]
+    assert len([q for q in (await world.phone.http.get("/v1/questions?status=open")).json()["questions"]]) == 1
 
 
 @pytest.mark.parametrize("option", ["shower", "hungry", "tired", "out", "not_today"])
