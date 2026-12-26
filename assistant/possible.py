@@ -40,12 +40,14 @@ async def told(conn, at_home: bool | None, since: datetime, now: datetime) -> No
 
 
 async def came_home(conn, now: datetime) -> datetime | None:
-    """When you came home, if that's just long enough ago to offer something to do."""
-    cur = await conn.execute("SELECT GREATEST(came_home_at, since) AS at FROM whereabouts"
+    """When you came home, if that's just long enough ago to offer something to do.
+
+    Only out again for a moment, you settle in anew, but it's still that same time you came home."""
+    cur = await conn.execute("SELECT came_home_at AS at, GREATEST(came_home_at, since) AS settled FROM whereabouts"
                              " WHERE at_home AND came_home_at IS NOT NULL AND heard_at > %s", (now - QUIET_PHONE,))
     row = await cur.fetchone()
     first, last = [timedelta(minutes=await settings.number(conn, key)) for key in ("settle_in_minutes", "home_offer_minutes")]
-    return row["at"] if row and first <= now - row["at"] < last else None
+    return row["at"] if row and now - row["settled"] >= first and now - row["at"] < last else None
 
 
 async def welcomed(conn) -> None:

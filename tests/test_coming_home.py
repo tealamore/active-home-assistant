@@ -109,6 +109,20 @@ async def test_out_again_before_the_10_minutes(world):
     assert await came(world, 30) == [(10, WELCOME)]   # from when you were really back
 
 
+@pytest.mark.parametrize("between", [False, None])
+async def test_not_offered_hours_later(world, between):
+    """Nothing could be offered when you came home. A walk to the mailbox, or a phone that lost track, doesn't bring it back."""
+    assert (await world.phone.http.put("/v1/rest", json={"minutes": 120})).status_code == 200
+    await goes_out_and_back(world, 60)
+    assert await came(world, 55) == []
+    await complete(world, task_gid="2")   # so that no other nudge is near either
+    assert await came(world, 7) == []     # the rest is over, and so is the hour in which it's offered
+    await is_home(world, between)
+    assert await came(world, 5) == []
+    await is_home(world, True)
+    assert await came(world, 30) == []
+
+
 async def test_the_phone_says_it_late(world):
     """It had no signal. It says when you came home, so it's offered right away, or not at all any more."""
     left = world.clock.now
