@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta
 from starlette.requests import Request
 from starlette.routing import Route
 
-from .. import nudge, settings, updates, views, weather
+from .. import nudge, possible, settings, updates, views, weather
 from ..bandit import shadow
 from ..timeutil import is_quiet, parse_clock, quiet_end
 from . import fields
@@ -79,6 +79,7 @@ class Controls:
                 "asana": {"on": copy.asana is not None, "last_sync": views.utc(monitor.last_success),
                           "failures": monitor.failures},
                 "pushes": "off" if phone.firebase is None else "refused" if phone.refused else "on",
+                "at_home": await possible.is_home(conn, now),
                 "weather_updated_at": views.utc(await weather.last_fetch(conn)),
                 "updates": "paused" if await updates.paused(conn) else "on",
                 "versions": [{**v, "seen_at": views.utc(v["seen_at"])} for v in await updates.versions(conn)]}

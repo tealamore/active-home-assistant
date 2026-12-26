@@ -177,9 +177,14 @@ chore and come back. A video in the background while you work doesn't count
 
 The assistant reads Asana task names and descriptions the same way as the Obsidian
 plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
-`Pick one:`, the Static Day project), plus two markers for getting ahead:
-`Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
-if a same-named task was done in the last 3 days).
+`Pick one:`, the Static Day project), plus some markers of its own:
+
+- `Early: no`: never suggest it before the due date.
+- `Gap: 3d`: don't suggest it if a same-named task was done in the last 3 days.
+- `At home: yes`: only suggest it while you're home. More below.
+
+Put them under `Category:` and `Blocked:`, because the plugin reads those two only at the
+very top of a description.
 
 It writes to Asana only when you ask: completing or adding a task in the app, and passing on
 what you do in Obsidian (above). If Asana is down, what you completed or added is kept and
@@ -213,8 +218,27 @@ it isn't running. A load the assistant doesn't know about has no steps, so start
 with **It's running** or the laundry button. The words are in the `machine_steps` table.
 
 A task with no `Category:` gets the category last seen on a task with the same
-name (ignoring case and the estimate). The guess is only used for learning here and
-is never written to Asana.
+name (ignoring case and the estimate). The guess is only used for learning and for
+what's done at home, and is never written to Asana.
+
+### While you're out
+
+If you tell the app where home is, it works out whether you're there, and tells the
+assistant only "home" or "out". Where home is and where you are stay on your phone, and only the
+last word is kept here. While you're out, at-home tasks aren't suggested: not in nudges, **I'm
+free** or a game's chores. They stay on your list, and set times are still reminded of. The
+evening reminder is then about what you can do there, like "1 task is left today (10 minutes).
+3 more are for when you're home."
+
+Which tasks are at-home ones:
+
+1. `At home: yes` or `At home: no` in the description always counts.
+2. Without it, everything in the categories `home` and `outside` is one, because outside is your
+   own yard. So is what runs by itself, like laundry and dishes.
+3. Anything else can be done anywhere.
+
+The phone says it again every few hours. If it hasn't for 12 hours, or can't tell, everything is
+suggested as if you were home.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask

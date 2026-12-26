@@ -212,7 +212,7 @@ class Sessions:
         await self._set(conn, s, ended_at=now, version=s["version"] + (s["asked"] or s["version"] > 0),
                         ring_at=None, heads_up_at=None)
         chore = self._chore(s)
-        if mention and promised and chore != NO_CHORE:
+        if mention and promised and chore != NO_CHORE and not await self.questions.why_not(conn, chore, now):
             wait = await settings.waits_until(conn, now)   # you're hungry, say, or in the shower
             done = "Done watching" if s["kind"] == "video" else "Done playing"
             await self.questions.ask(conn, "nudge", chore, f"{done}? Time for {chore.name}.", now, snoozes_left=2,
@@ -388,8 +388,8 @@ class Sessions:
         return (await cur.fetchone())["n"] >= await settings.number(conn, "ignored_rings")
 
     async def keep_going(self, conn, now: datetime) -> None:
-        """Keep the next ring true: its chore may be crossed off by now, and one without a plan
-        doesn't ring in quiet hours."""
+        """Keep the next ring true: its chore may be crossed off by now, or you've left home, and one without a
+        plan doesn't ring in quiet hours."""
         s = await self._open(conn)
         if s is None or s["ring_question_id"] is None or s["closed"]:
             return
@@ -404,6 +404,9 @@ class Sessions:
                 return
             await self.ring(conn, s, s["ring_at"], None, now, snoozes_left=q["snoozes_left"], heads_up_at=s["heads_up_at"],
                             asked_already=q["asked_already"])
+        elif q["show_at"] > now and not q["asked_already"] and await self.questions.why_not(conn, chore, now):
+            # Another one, unless you put this one off yourself.
+            await self.ring(conn, s, s["ring_at"], None, now, snoozes_left=q["snoozes_left"], heads_up_at=s["heads_up_at"])
         elif not s["planned"] and q["show_at"] <= now and q["told_at"] is None:
             quiet = await self._quiet_until(conn, now)
             if quiet is not None:

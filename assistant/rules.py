@@ -20,6 +20,7 @@ from . import pick, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
+from .possible import Possible
 from .timeutil import is_quiet
 from .workflows import STALE
 
@@ -73,11 +74,22 @@ async def r1_deadlines(conn, now, tz) -> list[Candidate]:
 
 async def r2_evening(conn, now, tz) -> list[Candidate]:
     """"4 tasks are left today (95 minutes). 1 has no estimate." Blocked ones don't count, as in the
-    Obsidian plugin. Its Static Day tasks do, and don't need an estimate."""
+    Obsidian plugin. Its Static Day tasks do, and don't need an estimate. While you're out it's about what you
+    can do there, or waits until there's something."""
     day = now.astimezone(tz).date()
     if now < _at(day, EVENING, tz):
         return []
-    items = [t for t in await time_left(conn, now, tz) if not t["blocked"]]
+    possible, machines = await Possible.load(conn, now), await pick.Machines.load(conn, now)
+    items, later = [], 0
+    for t in await time_left(conn, now, tz):
+        unit = pick.Unit(t, "", 0.0, t["left"])
+        machines.place(unit)   # marks what a machine does
+        if t["blocked"]:
+            continue
+        if possible.why_not(unit):
+            later += 1
+        else:
+            items.append(t)
     if not items:
         return []
     minutes = sum(t["left"] for t in items)
@@ -86,6 +98,8 @@ async def r2_evening(conn, now, tz) -> list[Candidate]:
                   for t in items)
     if unknown:
         text += f" {unknown} {'has' if unknown == 1 else 'have'} no estimate."
+    if later:
+        text += f" {later} more {'is' if later == 1 else 'are'} for when you're home."
     return [Candidate("r2", f"evening:{day}", text, extra={"tasks": items, "until": _at(day + timedelta(days=1), time(), tz)})]
 
 

@@ -17,6 +17,8 @@ Conventions (from the plugin's README):
     Early: no     never suggest before the due date
     Bump: no      never move it to the next day by itself
     Gap: 3d       don't suggest if a same-named task was completed in the last 3 days
+    At home: yes  only suggest it while you're home. "no" is for what's filed under home but can be done anywhere
+  The plugin reads Category and Blocked only at the very top, so these go below them.
 
 Everything here is pure functions so it can be tested without Asana.
 """
@@ -47,6 +49,9 @@ _SUBTASKS = re.compile(r"^\s*subtasks:\s*$", re.IGNORECASE)
 # "- kitchen" -> "kitchen"
 _BULLET = re.compile(r"^\s*[-*]\s+(\S.*)$")
 _BLOCKED = "(blocked)"
+_YES_OR_NO = {"": True, "yes": True, "true": True, "no": False, "false": False}
+# "At home" and "At-home": what can stand before the colon in "At home: yes"
+_AT_HOME = re.compile(r"at[ -]home", re.IGNORECASE)
 # "3d", "3 d" or "3" -> "3": 3 days
 _GAP = re.compile(r"^(\d{1,3})\s*d?$", re.IGNORECASE)
 
@@ -143,6 +148,7 @@ class Description:
     gap_days: int | None = None
     blocked: bool = False
     bump_ok: bool = True
+    at_home: bool | None = None   # None: it doesn't say
 
 
 def _without_blocked(text: str) -> tuple[str, bool]:
@@ -176,6 +182,9 @@ def parse_description(notes: str | None) -> Description:
             section = None
 
         key, colon, value = (part.strip() for part in line.partition(":"))
+        if colon and _AT_HOME.fullmatch(key):
+            d.at_home = _YES_OR_NO.get(value.casefold(), d.at_home)
+            continue
         if not colon or not _KEY.fullmatch(key):
             continue
         key = key.casefold()
