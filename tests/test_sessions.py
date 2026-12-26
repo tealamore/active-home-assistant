@@ -392,6 +392,16 @@ async def test_a_chore_you_asked_for_in_a_game_keeps_its_ring(world, option, rin
     assert (await now(world))[1]["kind"] == "time_up"
 
 
+async def test_a_ring_that_moves_does_not_move_into_the_night(world):
+    """Planned for 10 PM, and at 9:50 PM you're tired for 3 hours."""
+    await world.tick(hours=9)
+    await reply(world, await asked(world), "60")
+    await passes(world, 50)
+    await im_free(world, "tired")
+    session, _ = await now(world)
+    assert datetime.fromisoformat(session["ring_at"]) == NOON + timedelta(hours=20, minutes=30)   # quiet hours end
+
+
 @pytest.mark.parametrize("option, minutes", [("shower", 60), ("doing", 60), ("hungry", 30), ("tired", 180), ("out", 120)])
 async def test_a_chore_you_asked_for_in_a_game_holds_its_ring(world, option, minutes):
     """You tapped "I'm free" with the game still on, and the ring for another chore was 5 minutes away."""
