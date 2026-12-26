@@ -163,10 +163,10 @@ a line for each question, what you answered and until when that holds the others
 a task's name.
 
 When nothing's been crossed off for 90 minutes, the app nudges you: one
-task, at most 6 times a day, never in quiet hours, a rest or a chore you're
+task, as often as it takes, but never in quiet hours, a rest or a chore you're
 doing, or for a while after you say you're hungry, tired or out. Every number is
 in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
-`settings` table with the same key changes it. For example, `nudges_a_day` set
+`settings` table with the same key changes it. For example, `nudges` set
 to 0 turns these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
 which nudges work.
 
@@ -243,9 +243,9 @@ The phone says it again every few hours. If it hasn't for 12 hours, or can't tel
 suggested as if you were home.
 
 **When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
-task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" That's
-one of the day's 6 nudges, not an extra one, so quiet hours, a rest and everything else that holds
-nudges back hold this one back too.
+task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
+hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
+comes as long after it as after any other.
 
 **Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
 you're out. It does within half a minute of the phone saying that you're home, before anything else

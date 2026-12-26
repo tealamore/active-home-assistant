@@ -138,7 +138,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 | `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |
 | `PUT /v1/rest` | `{"minutes"}` or `{"tonight": true}` starts a rest, 0 ends it: `{"rest_until"}` |
-| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), `at_home` (`null` when nobody knows), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
+| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges (`nudge_cap` only means something to an older app: there's no limit), Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), `at_home` (`null` when nobody knows), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until

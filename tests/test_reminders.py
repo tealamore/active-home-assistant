@@ -34,7 +34,7 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.sent = Phone(w), google.pushes
         await connect(w)
-        await put(w, "nudges_a_day", 0)
+        await put(w, "nudges", 0)
         yield w
 
 
@@ -343,7 +343,7 @@ async def test_done_somewhere_else(world):
 
 
 async def test_a_deadline_does_not_hold_back_or_replace_a_nudge(world):
-    await put(world, "nudges_a_day", 6)
+    await put(world, "nudges", 1)
     await put(world, "explore_percent", 0)   # or it sometimes waits on purpose
     await deadline(world)
     world.asana.add("3", "Dishes (15)", due_on="2026-12-12")

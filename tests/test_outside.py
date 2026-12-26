@@ -194,14 +194,14 @@ async def test_one_you_snoozed_until_it_rains(world):
 
 
 async def test_the_evening_says_why(world):
-    await put(world, "nudges_a_day", 0)
+    await put(world, "nudges", 0)
     world.clock.advance(hours=3)
     assert await evening(world) == [("2 tasks are left today (75 minutes). 1 more is outside, and it's dark.",)]
 
 
 async def test_the_evening_while_you_are_out_in_the_dark(world):
     """Each is counted once: what's at home, outside or not, is for when you're home."""
-    await put(world, "nudges_a_day", 0)
+    await put(world, "nudges", 0)
     world.asana.add("4", "Walk the lake (40)", "Category: outside\nAt home: no", due_on=DAY)
     await world.sync()
     await is_home(world, False)
