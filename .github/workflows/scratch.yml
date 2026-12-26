@@ -1,0 +1,56 @@
+# Only on the scratch branch. It records results in the log and never fails, so it sends no email.
+name: Scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-retries 20
+          --tmpfs /var/lib/postgresql/data
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
+    steps:
+      - env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init -q --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements-dev.txt
+      - continue-on-error: true
+        run: |
+          set +e
+          if [ -f scratch_only ]; then python -m pytest -q $(cat scratch_only); echo "RESULT only $?"; else
+          scripts/test.sh; echo "RESULT tests $?"; coverage report | grep -v 100%; coverage report | tail -1; fi
+      - continue-on-error: true
+        run: |
+          set +e
+          test -f record_replies.py || exit 0
+          mkdir -p /tmp/r/tools /tmp/r/app/src/test/resources /tmp/replies; cp record_replies.py /tmp/r/tools/
+          PGPASSWORD=test createdb -h localhost -U postgres assistant_dev
+          export DEV_DATABASE_URL=postgresql://postgres:test@localhost:5432/assistant_dev TZ=America/New_York PYTHONPATH=$PWD
+          cd /tmp/replies; python -m scripts.dev_server > started.json 2> server.txt &
+          for i in $(seq 60); do [ -s /tmp/replies/started.json ] && break; sleep 1; done
+          python /tmp/r/tools/record_replies.py /tmp/replies/started.json /tmp/replies/updates "active-home-assistant $(cat recorded_from)"; echo "RESULT record $?"
+          tail -5 /tmp/replies/server.txt
+          echo "REPLIES $(gzip -9c /tmp/r/app/src/test/resources/assistant_replies.json | base64 -w0)"
