@@ -293,6 +293,11 @@ class Sessions:
             await self.ring(conn, s, until, self._chore(s), now, snoozes_left=q["snoozes_left"],
                             asked_already=q["asked_already"])
 
+    async def on_a_break(self, conn) -> dict | None:
+        """The session that's paused for a chore."""
+        s = await self._open(conn)
+        return s if s is not None and s["paused"] else None
+
     async def unanswered(self, conn, q: dict) -> bool:
         """You did answer this, and it only arrives now. Whether the game is still where you left it."""
         s = await self.of(conn, q)
