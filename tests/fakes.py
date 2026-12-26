@@ -34,7 +34,7 @@ class Idle:
 
 def make_service(conn, **parts) -> main.Service:
     """A Service with only the parts that a test needs."""
-    idle = {f.name: Idle() for f in fields(main.Service)}
+    idle = {f.name: Idle() for f in fields(main.Service) if f.name != "location"}
     return main.Service(**{**idle, "pool": FakePool(conn), "tz": ZoneInfo("America/Chicago"), "handlers": {},
                            "weather": None, **parts})
 

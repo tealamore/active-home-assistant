@@ -86,7 +86,8 @@ async def test_a_nudge_at_once_still_waits(world):
 async def test_doing_a_chore_holds_everything_off_too(world):
     doing = await world.phone.answer(await nudge(world, "Gym"), "doing")
     assert await came(world, 50) == []
-    await world.phone.answer(doing, "completed")
+    assert (await world.phone.answer(doing, "completed"))["text"] == "Next: Litter for 5 minutes?"
+    assert await came(world, 4) == []   # they don't land together
     assert await came(world, 1) == [("brief", "1 task is left today (5 minutes).")]
 
 
@@ -176,7 +177,7 @@ async def test_the_log_says_what_was_asked_answered_and_held_back(world, caplog)
     """In lines you can read, and without your tasks' names, since you may paste them somewhere."""
     caplog.set_level("INFO")
     async with world.pool.connection() as c:
-        await settings.put(c, "nudges_a_day", 1)
+        await settings.put(c, "nudge_gap_minutes", 240)
     await world.tick(minutes=1)
     asked = await world.phone.current()
     task = asked["tasks"][0]["gid"]   # it picks at random
@@ -201,6 +202,6 @@ async def test_the_log_says_what_was_asked_answered_and_held_back(world, caplog)
         f"in_progress answered: done. Nothing else asks before {clock(80)}",
         f"a nudge is due, but it waits for: your last answer, until {clock(80)}",
         "after_blocker ran out without an answer",
-        "a nudge is due, but it waits for: enough for today",
+        "a nudge is due, but it waits for: too soon after the last one",
         "brief asked"]
     assert not any(name in caplog.text for name in ("Gym", "Litter"))

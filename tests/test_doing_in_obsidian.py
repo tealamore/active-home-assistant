@@ -290,6 +290,24 @@ async def test_what_was_waiting_on_it_reaches_the_phone(world):
     assert (await world.phone.current())["text"] == "Gym now, or in 1 or 2 hours?"
 
 
+@pytest.mark.parametrize("how", ["doing", "tasks", "notes"])
+async def test_finishing_here_brings_the_next_one(world, how):
+    """What's next reaches the phone, whichever call it was finished with."""
+    async with world.pool.connection() as c:
+        await settings.let_go(c, "out")
+    task = await start(world, "3" if how == "notes" else "2", subtask="study (30x2)" if how == "notes" else None)
+    await pushed(world)
+    if how == "doing":
+        await finish(world, task)
+    elif how == "tasks":
+        await world.plugin.put("2", {"completed": True})
+    else:
+        await world.plugin.put("3", {"notes": STUDY.replace("(30x2)", "(30)")})
+    (id,) = await pushed(world)
+    q = await world.phone.current()
+    assert (q["id"], q["kind"]) == (id, "nudge") and q["text"].startswith("Next: ")
+
+
 async def test_in_a_game_it_is_the_break(world):
     async with world.pool.connection() as c:
         await settings.let_go(c, "out")   # then nothing asks about a game either

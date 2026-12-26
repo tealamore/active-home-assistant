@@ -2,24 +2,27 @@
 
 Every 5 minutes the rules propose reminders, the guardrails filter them, and at most one goes to the app:
   R1 deadlines   tasks with a set time: ~24h (normal), 3h and 1h (critical) before
-  R2 evening     18:00, once: how many of today's tasks are left (exempt from the cap)
-  R3 brief       end of quiet hours, today's tasks and open workflows (exempt from the cap)
+  R2 evening     18:00, once: how many of today's tasks are left
+  R3 brief       end of quiet hours, today's tasks and open workflows
   R5 stale       a workflow open more than 24h gets one reminder
-Guardrails, in order: rest mode (critical only), quiet hours (nothing), daily cap
-(critical, evening and brief exempt), 45 min spacing between non-critical, dedup/snooze/dismiss.
+Guardrails, in order: rest mode (critical only), quiet hours (nothing), 45 min spacing
+(critical, evening and brief exempt), dedup/snooze/dismiss.
 While you're doing a chore, or said you're showering first, hungry, tired or out, only the brief and
-the last hour before a deadline get through. The rest comes after it.
+the last hour before a deadline get through. The rest comes after it. Right after a nudge, only the brief
+and what's critical do.
 When nothing's getting crossed off, nudge.py decides.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from . import pick, scheduler, settings, tasks
+from . import nudge, pick, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
+from .possible import OUT, Possible, is_home
 from .timeutil import is_quiet
 from .workflows import STALE
 
@@ -71,13 +74,25 @@ async def r1_deadlines(conn, now, tz) -> list[Candidate]:
     return out
 
 
-async def r2_evening(conn, now, tz) -> list[Candidate]:
+async def r2_evening(conn, now, tz, location=None) -> list[Candidate]:
     """"4 tasks are left today (95 minutes). 1 has no estimate." Blocked ones don't count, as in the
-    Obsidian plugin. Its Static Day tasks do, and don't need an estimate."""
+    Obsidian plugin. Its Static Day tasks do, and don't need an estimate. It's about what you can do now, where
+    you are, and says how many more there are. With nothing to do now it waits until there's something."""
     day = now.astimezone(tz).date()
     if now < _at(day, EVENING, tz):
         return []
-    items = [t for t in await time_left(conn, now, tz) if not t["blocked"]]
+    possible, machines = await Possible.load(conn, now, location), await pick.Machines.load(conn, now)
+    items, not_now = [], []
+    for t in await time_left(conn, now, tz):
+        unit = pick.Unit(t, "", 0.0, t["left"])
+        machines.place(unit)   # marks what a machine does
+        if t["blocked"]:
+            continue
+        why = possible.why_not(unit)
+        if why:
+            not_now.append(why)
+        else:
+            items.append(t)
     if not items:
         return []
     minutes = sum(t["left"] for t in items)
@@ -86,6 +101,8 @@ async def r2_evening(conn, now, tz) -> list[Candidate]:
                   for t in items)
     if unknown:
         text += f" {unknown} {'has' if unknown == 1 else 'have'} no estimate."
+    for why, n in Counter(not_now).items():
+        text += f" {n} more {'is' if n == 1 else 'are'} " + ("for when you're home." if why == OUT else f"outside, and {why}.")
     return [Candidate("r2", f"evening:{day}", text, extra={"tasks": items, "until": _at(day + timedelta(days=1), time(), tz)})]
 
 
@@ -108,8 +125,11 @@ async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
 
 
 async def r5_stale(conn, now, tz) -> list[Candidate]:
+    out = await is_home(conn, now) is False
     cur = await conn.execute(
-        "SELECT * FROM workflows WHERE closed_at IS NULL AND started_at < %s", (now - STALE_AFTER,))
+        "SELECT * FROM workflows WHERE closed_at IS NULL AND started_at < %s"
+        " AND NOT (%s AND data ? %s)",   # out, you can't do anything about it, so it waits like its reminders
+        (now - STALE_AFTER, out, scheduler.FROM_HOME))
     return [Candidate("r5", f"workflow:{w['id']}:stale",
                       f"Your {w['kind']} has been open for over a day. Still going?", extra={"workflow": w})
             for w in await cur.fetchall()]
@@ -117,14 +137,12 @@ async def r5_stale(conn, now, tz) -> list[Candidate]:
 
 # ---------- guardrails ----------
 
-async def _held_back(conn, now, tz) -> bool:
-    """The daily cap is reached, or the last one was too recent. Critical ones and the brief don't count."""
+async def _too_soon(conn, now) -> bool:
+    """The last one was too recent. Critical ones, the evening's and the brief don't count."""
     cur = await conn.execute(
-        "SELECT max(sent_at) AS last, count(*) FILTER (WHERE sent_at >= %s) AS today FROM suggestions"
-        " WHERE split_part(rule, ':', 1) IN ('r1', 'r5') AND NOT critical", (_at(now.astimezone(tz).date(), time(), tz),))
-    sent = await cur.fetchone()
-    return (sent["today"] >= int(await settings.get(conn, "daily_cap", 6))
-            or (sent["last"] is not None and now - sent["last"] < SPACING))
+        "SELECT max(sent_at) AS last FROM suggestions WHERE split_part(rule, ':', 1) IN ('r1', 'r5') AND NOT critical")
+    last = (await cur.fetchone())["last"]
+    return last is not None and now - last < SPACING
 
 
 async def _blocked_by_history(conn, c: Candidate, now) -> bool:
@@ -149,7 +167,10 @@ async def filter_candidates(conn, cands: list[Candidate], now, tz) -> list[Candi
         return []
     if await settings.waits_until(conn, now) is not None:
         cands = [c for c in cands if c.rule in ("r1:1h", "r3")]
-    if await _held_back(conn, now, tz):
+    nudged = await nudge.last_one(conn)
+    if nudged is not None and now - nudged < timedelta(minutes=await settings.number(conn, "apart_minutes")):
+        cands = [c for c in cands if c.critical or c.family == "r3"]   # the next look is in 5 minutes
+    if await _too_soon(conn, now):
         cands = [c for c in cands if c.critical or c.family in ("r2", "r3")]
     return [c for c in cands if not await _blocked_by_history(conn, c, now)]
 
@@ -185,8 +206,8 @@ async def ask(conn, asker, c: Candidate, now) -> None:
                         task_gids=tuple(t["external_id"] for t in c.extra["tasks"] if t["source"] == "asana"))
 
 
-async def run_once(conn, asker, now, tz, workflow_lines: list[str] | None = None) -> Candidate | None:
-    cands = (await r1_deadlines(conn, now, tz) + await r2_evening(conn, now, tz)
+async def run_once(conn, asker, now, tz, workflow_lines: list[str] | None = None, location=None) -> Candidate | None:
+    cands = (await r1_deadlines(conn, now, tz) + await r2_evening(conn, now, tz, location)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz))
     chosen = best(await filter_candidates(conn, cands, now, tz))
     if chosen is not None:
@@ -223,7 +244,7 @@ def again_handler(asker):
 
 async def suggestion(conn, now, tz, bandit, kind: str = "free", rng=None) -> Candidate | None:
     """One pick for when you say you're free, by the model if it's live."""
-    units, ahead = await pick.candidates(conn, now, tz)
+    units, ahead = await pick.candidates(conn, now, tz, bandit.location)
     if not units:
         return None
     chosen = None

@@ -144,7 +144,7 @@ deadline's reminder goes away after a day, the brief after 16 hours and the even
 - **What's left**, once at 6 PM: "4 tasks are left today (95 minutes). 1 has no estimate."
   Blocked tasks don't count. Static Day tasks do, and don't need an estimate.
 - **Deadlines**, only for a task with a set time: a day, 3 hours and an hour before.
-- **Laundry and timers**, when they're done.
+- **Laundry and timers**, when they're done, or once you're home if you went out.
 - **Problems**, like Asana not answering for half an hour.
 
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
@@ -164,12 +164,29 @@ hours or a rest it asks once, without a sound.
 a line for each question, what you answered and until when that holds the others off, and never
 a task's name.
 
-When nothing's been crossed off for 90 minutes, the app nudges you: one
-task, at most 6 times a day, never in quiet hours, a rest or a chore you're
-doing, or for a while after you say you're hungry, tired or out. Every number is
+**As soon as you finish something, it tells you what's next**: "Next: Litter for 5 minutes?", with
+**Start**, **Something else**, **Not this** and **Snooze**.
+
+- **Finished in the app:** the next one is there at once. In Obsidian it takes half a minute, and in
+  Asana itself up to 10 minutes, because that's how often it's copied.
+- **You don't answer:** it asks about the same one again every 15 minutes (`nudge_again_minutes`), in place
+  of the last, so there's never more than one. If it wouldn't suggest that one any more, because you've
+  moved it to another day, blocked it or gone out, say, it picks another.
+- **Something else:** another one each time. With today's all passed over, it offers what's due in the
+  next 7 days, and then says that's everything. After 15 minutes it goes through them again, today's first.
+- **Stop for now:** it offers something 15 minutes later.
+- **Snooze:** that one comes back at its own time, also if you finish something else meanwhile.
+- **Undo:** what it offered goes away again.
+
+Nothing comes in quiet hours, a rest, a game or a chore you're doing, or for a while after you say you're
+hungry, tired, out or not today. It also keeps 5 minutes away from other reminders, unless you've just
+finished something.
+
+That's once you're going. At the start of the day, or after a break, the app nudges you when
+nothing's been crossed off for 90 minutes. There's no daily limit. Every number is
 in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
-`settings` table with the same key changes it. For example, `nudges_a_day` set
-to 0 turns these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
+`settings` table with the same key changes it. For example, `nudges` set
+to 0 turns all of these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
 which nudges work.
 
 When the PC watcher sees a game, or you've watched a video for 15 minutes, the app
@@ -179,9 +196,14 @@ chore and come back. A video in the background while you work doesn't count
 
 The assistant reads Asana task names and descriptions the same way as the Obsidian
 plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
-`Pick one:`, the Static Day project), plus two markers for getting ahead:
-`Early: no` (never suggest before the due date) and `Gap: 3d` (don't suggest
-if a same-named task was done in the last 3 days).
+`Pick one:`, the Static Day project), plus some markers of its own:
+
+- `Early: no`: never suggest it before the due date.
+- `Gap: 3d`: don't suggest it if a same-named task was done in the last 3 days.
+- `At home: yes`: only suggest it while you're home. More below.
+
+Put them under `Category:` and `Blocked:`, because the plugin reads those two only at the
+very top of a description.
 
 It writes to Asana only when you ask: completing or adding a task in the app, and passing on
 what you do in Obsidian (above). If Asana is down, what you completed or added is kept and
@@ -215,22 +237,62 @@ it isn't running. A load the assistant doesn't know about has no steps, so start
 with **It's running** or the laundry button. The words are in the `machine_steps` table.
 
 A task with no `Category:` gets the category last seen on a task with the same
-name (ignoring case and the estimate). The guess is only used for learning here and
-is never written to Asana.
+name (ignoring case and the estimate). The guess is only used for learning and for
+what's done at home, and is never written to Asana.
+
+### While you're out
+
+If you tell the app where home is, it works out whether you're there, and tells the
+assistant only "home" or "out". Where home is and where you are stay on your phone. The database
+keeps only the last word, since when, and when you last came home. A task that was offered because you
+came home is kept with that reason, like every suggestion, and the log on this PC can say that you were
+out or came home. While you're out, at-home tasks aren't suggested: not in nudges, **I'm free** or a
+game's chores. They stay on your list, and set times are still reminded of. The
+evening reminder is then about what you can do there, like "1 task is left today (10 minutes).
+3 more are for when you're home."
+
+Which tasks are at-home ones:
+
+1. `At home: yes` or `At home: no` in the description always counts.
+2. Without it, everything in the categories `home` and `outside` is one, because outside is your
+   own yard. So is what runs by itself, like laundry and dishes.
+3. Anything else can be done anywhere.
+
+The phone says it again every few hours. If it hasn't for 12 hours, or can't tell, everything is
+suggested as if you were home.
+
+**When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
+task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
+hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
+comes as long after it as after any other. One you haven't answered for 15 minutes makes way for it.
+
+**Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
+you're out. It does within half a minute of the phone saying that you're home, before anything else
+is offered: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. A timer you
+set while you're out, or in the 30 minutes before the phone noticed that you left, goes off as usual,
+because it may be for a parking meter. So does everything when nobody knows where you are. If the
+phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
 (`study (30x2)` becoming `study (30)`), and laundry steps. What you cross off
 in Asana or Obsidian is noticed by comparing each sync with the one before it.
-Nudges wait for a while after each one, and the start of the day counts the
+What's next comes after each one, and the start of the day counts the
 minutes from it.
 
-With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), it
-fetches an hourly rain forecast from Open-Meteo once an hour, for the learned
-suggestions in [docs/bandit.md](docs/bandit.md). The coordinates go only to
-Open-Meteo. The status has when the forecast was last updated. A forecast more
-than 3 hours old counts as unknown, never as dry. Leave both empty to turn
-weather off.
+### Outside chores
+
+A task in the category `outside` isn't suggested when it's dark, or would be before it's done, or
+when there's rain, snow or a storm by then. A chance of rain counts from 50% (`rain_percent`). This
+goes for everything above too: nudges, **I'm free**, a game's chores and the evening reminder,
+which then says "1 more is outside, and it's dark." The task stays on your list, so you can still
+start it yourself.
+
+It needs `LATITUDE` and `LONGITUDE` in `.env` (two decimals is enough). With them it works out
+sunrise and sunset by itself, and fetches an hourly forecast from Open-Meteo once an hour, which the
+learned suggestions in [docs/bandit.md](docs/bandit.md) use as well. The coordinates go only to
+Open-Meteo. The status has when the forecast was last updated. A forecast more than 3 hours old
+counts as unknown, and then it's suggested. Leave both empty to turn weather and daylight off.
 
 ## Back up
 

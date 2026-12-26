@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import settings
+from . import scheduler, settings
 
 log = logging.getLogger(__name__)
 
@@ -119,8 +119,9 @@ async def in_the_way(conn, now: datetime) -> datetime | None:
     a game's ring, also while it rings."""
     cur = await conn.execute(
         "SELECT max(at) AS at FROM (SELECT due_at AS at FROM scheduled_events WHERE status = 'pending' AND kind = ANY(%(kinds)s)"
+        "  AND NOT payload ? %(held)s"   # that one waits until you're home, however long that is
         " UNION ALL SELECT show_at FROM questions WHERE status = 'open' AND kind = 'time_up') soon WHERE at <= %(soon)s",
-        {"kinds": list(IN_THE_WAY), "soon": now + QUIET})
+        {"kinds": list(IN_THE_WAY), "soon": now + QUIET, "held": scheduler.HELD})
     last = (await cur.fetchone())["at"]
     return last and max(last, now) + timedelta(minutes=1)
 

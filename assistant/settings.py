@@ -11,16 +11,26 @@ from .timeutil import parse_clock
 # Every number that can be changed without touching code: a row in the settings table with
 # the same key replaces the default here.
 NUMBERS = {
+    "rain_percent": 50,                  # a chance of rain from here on keeps chores outside from being suggested
     "undo_seconds": 30,                  # to take back a completion before Asana hears of it
     "running_minutes": 120,              # how long a machine you started is left alone, before asking about it
     "explore_percent": 10,               # how often the rules do something else on purpose
+    "nudges": 1,                         # 0 turns them off
     # Nothing crossed off (nudge.py), in minutes.
     "first_look_minutes": 45,            # the first decision; the rules wait
     "nudge_minutes": 90,                 # the rules nudge from here on
     "look_again_minutes": 60,            # and then decide again this often
     "nudge_gap_minutes": 45,             # at least this long between two
-    "nudges_a_day": 6,
     "nudge_lasts_minutes": 60,           # unanswered, it goes away
+    # What's next (whats_next.py), in minutes.
+    "nudge_again_minutes": 15,           # unanswered, it asks again. Also how long after Stop for now it offers something
+    "next_within_minutes": 30,           # finished longer ago than this, say in Asana with the PC off, and nothing's offered for it
+    "apart_minutes": 5,                  # between a reminder and a nudge, unless you just finished something
+    # Coming home (nudge.py), in minutes.
+    "out_minutes_that_count": 60,        # out for less, like a walk to the mailbox, and nothing's offered
+    "settle_in_minutes": 10,             # from the door until it offers something
+    "home_offer_minutes": 60,            # and after this it's too late to
+    "home_task_minutes": 15,             # the longest it offers
     # The start of the day (new_day.py). It writes to Asana by itself, so it's off until you turn it on.
     "new_day": 0,
     "done_share_percent": 66,            # of a task's estimate counts as done: two thirds, so 80 of 120 minutes
