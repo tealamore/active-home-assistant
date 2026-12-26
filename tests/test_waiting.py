@@ -11,6 +11,7 @@ from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import connect
 from tests.test_questions import DAY, Phone, nudge, rows
+from tests.test_sessions import Computer
 
 EVENING = "2 tasks are left today (65 minutes)."
 
@@ -71,6 +72,17 @@ async def test_each_answer_holds_everything_off(world, option, minutes):
     assert await came(world, 6) != []
 
 
+async def test_a_nudge_at_once_still_waits(world):
+    """0 minutes is allowed: a nudge as soon as nothing holds it back."""
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Gym"), "doing"), "completed")
+    async with world.pool.connection() as c:
+        await settings.put(c, "first_look_minutes", 0)
+        await settings.put(c, "nudge_minutes", 0)
+        await settings.hold(c, world.clock.now + timedelta(minutes=30), "out")
+    assert await came(world, 29) == []
+    assert "nudge" in [kind for kind, _ in await came(world, 3)]
+
+
 async def test_doing_a_chore_holds_everything_off_too(world):
     doing = await world.phone.answer(await nudge(world, "Gym"), "doing")
     assert await came(world, 50) == []
@@ -107,6 +119,46 @@ async def test_a_deadline_you_snoozed_waits_as_well(world):
     assert await came(world, 30) == []
     await world.phone.answer(first, "done")
     assert "Due at Sat 20:44: Call the bank" in [text for _, text in await came(world, 61)]
+
+
+@pytest.mark.parametrize("option, minutes", [("out", 120), ("tired", 180)])   # until 10 minutes before its time, or 50 after
+async def test_a_deadline_you_snoozed_does_not_come_after_a_later_one(world, option, minutes):
+    due = world.clock.now + timedelta(hours=3)
+    world.asana.add("3", "Call the bank", due_on=DAY, due_at=due.isoformat())
+    await world.sync()
+    await world.rules()
+    (q,) = [q for q in (await world.phone.http.get("/v1/questions?status=open")).json()["questions"] if q["kind"] == "deadline"]
+    await world.phone.answer(q, "snooze")
+    await came(world, 50)
+    await in_the_way(world, option)
+    assert [kind for kind, _ in await came(world, minutes - 1)].count("deadline") == 1   # the one an hour before
+    assert "deadline" not in [kind for kind, _ in await came(world, 5)]
+
+
+async def test_the_last_hour_can_be_snoozed_past_the_time(world):
+    due = world.clock.now + timedelta(minutes=50)
+    world.asana.add("3", "Call the bank", due_on=DAY, due_at=due.isoformat())
+    await world.sync()
+    await world.rules()
+    (q,) = [q for q in (await world.phone.http.get("/v1/questions?status=open")).json()["questions"] if q["kind"] == "deadline"]
+    await world.phone.answer(q, "snooze")
+    assert "deadline" in [kind for kind, _ in await came(world, 61)]
+
+
+async def test_a_game_left_open_does_not_stop_the_evening_reminder(world):
+    """Nobody's there: three rings go by, and it stops ringing."""
+    async with world.pool.connection() as c:
+        for key in ("how_long_lasts", "check_in", "ring", "ring_again", "snooze", "second_snooze"):
+            await settings.put(c, f"{key}_minutes", 1)
+    pc = Computer(world, world.http["watcher"])
+    await pc.open()
+    kinds = []
+    for minute in range(40):
+        kinds += [kind for kind, _ in await came(world, 1)]
+        await pc.report()
+        if minute == 8:   # a minute before 6 PM
+            assert await rows(world, "SELECT muted FROM sessions") == [(True,)]
+    assert kinds.count("brief") == 1
 
 
 async def test_the_day_is_not_added_up_in_the_shower(world):
