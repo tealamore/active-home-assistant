@@ -43,7 +43,7 @@ HELD = "held"             # in the payload: it was due while you were out
 SET_AT = "set_at"         # in a timer's payload
 # Your phone notices a few minutes late that you left. A timer you set this long before that may be for where you are,
 # like a parking meter, so it doesn't wait.
-AS_YOU_LEFT = timedelta(minutes=10)
+AS_YOU_LEFT = timedelta(minutes=30)
 
 # handler(conn, event_row, late, now) -> None; raise Retry to try again later.
 Handler = Callable[[object, dict, bool, datetime], Awaitable[None]]

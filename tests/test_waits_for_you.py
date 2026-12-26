@@ -60,7 +60,7 @@ async def passes(world, minutes: int, every: int = 10) -> None:
 
 async def goes_out(world) -> None:
     """Well after the last timer you set."""
-    await world.tick(minutes=10)
+    await world.tick(minutes=30)
     await is_home(world, False)
 
 
@@ -116,14 +116,14 @@ async def test_it_goes_off_as_usual_unless_you_are_known_to_be_out(world, at_hom
     assert await said(world) == ["Timer: Water"]
 
 
-@pytest.mark.parametrize("before, waits", [(3, False), (10, True), (9, False), (30, True)])
+@pytest.mark.parametrize("before, waits", [(3, False), (29, False), (30, True), (45, True)])
 async def test_a_timer_set_just_before_the_phone_noticed_that_you_left(world, before, waits):
     """It may be for a parking meter. The laundry is at home whenever you start it."""
     await timer(world, 60, "Meter")
     await laundry(world)
     await passes(world, before, 1)
     await is_home(world, False)
-    await passes(world, 30)
+    await passes(world, 10)
     await is_home(world, None)   # it loses track for a moment, and that isn't leaving again
     await is_home(world, False)
     await passes(world, 60, 1)
@@ -161,14 +161,14 @@ async def test_home_before_it_is_done(world):
 
 async def test_a_phone_that_went_quiet_does_not_hold_it_for_good(world):
     """By then it's 3 AM, so it waits for the end of quiet hours. By day it goes off after those 12 hours."""
-    await timer(world, 20)
+    await timer(world, 40)
     await goes_out(world)
-    await passes(world, 17 * 60, 30)
+    await passes(world, 16 * 60 + 30, 30)
     assert await said(world) == []
     await world.tick(minutes=30)
-    assert await said(world) == ["Timer: Water. It went off yesterday at 3:20 PM."]
+    assert await said(world) == ["Timer: Water. It went off yesterday at 3:40 PM."]
     await is_home(world, True)
-    await timer(world, 20)
+    await timer(world, 40)
     await goes_out(world)
     await passes(world, 11 * 60 + 30, 30)
     assert len(await said(world)) == 1
@@ -177,20 +177,20 @@ async def test_a_phone_that_went_quiet_does_not_hold_it_for_good(world):
 
 
 async def test_the_next_day(world):
-    await timer(world, 20)
-    await world.tick(minutes=10)
+    await timer(world, 40)
+    await world.tick(minutes=30)
     for _ in range(4):
         await is_home(world, False)
         await passes(world, 6 * 60, 60)
     await is_home(world, True)
     await world.tick(minutes=1)
-    assert await said(world) == ["Timer: Water. It went off yesterday at 3:20 PM."]
+    assert await said(world) == ["Timer: Water. It went off yesterday at 3:40 PM."]
 
 
 async def test_many_at_once(world):
     """More than one pass takes. Something else that's due isn't stuck behind them."""
     for i in range(25):
-        await timer(world, 20, f"Pot {i:02}")
+        await timer(world, 40, f"Pot {i:02}")
     await goes_out(world)
     await timer(world, 30, "Parking")
     await passes(world, 30)
@@ -201,8 +201,26 @@ async def test_many_at_once(world):
     assert len(await said(world)) == 26
 
 
+async def test_a_restart_while_it_waits(world):
+    """Before it's due, while it waits, and with the assistant off as you come home. It isn't late, it waited."""
+    await timer(world, 90)
+    await laundry(world)
+    await goes_out(world)
+    await world.restart()
+    await passes(world, 90)
+    assert await said(world) == []
+    await world.restart()
+    await passes(world, 30)
+    assert await said(world) == []
+    await is_home(world, True)
+    world.clock.advance(minutes=20)
+    await world.restart()
+    await world.tick(seconds=30)
+    assert await said(world) == ["Timer: Water. It went off at 4:30 PM.", "Washer's done. It finished at 4:00 PM."]
+
+
 async def test_one_that_waits_can_be_cancelled(world):
-    id = await timer(world, 20)
+    id = await timer(world, 40)
     await goes_out(world)
     await passes(world, 30)
     assert (await world.phone.http.delete(f"/v1/timers/{id}")).status_code == 204
@@ -271,13 +289,13 @@ async def test_still_going_waits_as_well(world):
 async def test_in_quiet_hours(world):
     """A machine that's done rings then, like one that finishes then. A reminder waits for the morning, as usual."""
     await put(world, "quiet_hours", {"start": "16:00", "end": "18:00"})
-    await timer(world, 20)
+    await timer(world, 40)
     await laundry(world)
     await goes_out(world)
-    await passes(world, 80)
+    await passes(world, 60)
     await is_home(world, True)   # half past 4
     await world.tick(seconds=30)
-    assert await said(world) == ["Timer: Water. It went off at 3:20 PM.", "Washer's done. It finished at 4:00 PM."]
+    assert await said(world) == ["Timer: Water. It went off at 3:40 PM.", "Washer's done. It finished at 4:00 PM."]
     await passes(world, 60)
     assert len(await said(world)) == 2
 
@@ -352,7 +370,7 @@ async def test_the_alarm_comes_before_what_is_next(world):
 # ---------- around it ----------
 
 async def test_updates_do_not_wait_for_it(world):
-    await timer(world, 20)
+    await timer(world, 40)
     await goes_out(world)
 
     async def in_the_way():
@@ -370,6 +388,19 @@ async def test_the_morning_brief_says_it_is_done(world):
         wf = await engine.open_one(c, "laundry")
     assert engine.describe(wf, world.clock.now) == "Laundry: Washing, next step at 16:00."
     assert engine.describe(wf, world.clock.now + timedelta(hours=2)) == "Laundry: Washing, done at 16:00."
+
+
+async def test_a_restart_can_not_make_it_late_when_it_was_due_with_the_assistant_off(world):
+    """Nobody marked it as waiting then. That comes with the first look, if you're still out."""
+    await timer(world, 60)
+    await goes_out(world)
+    world.clock.advance(minutes=60)
+    await world.restart()
+    await world.tick(minutes=1)
+    assert await said(world) == []
+    await is_home(world, True)
+    await world.tick(seconds=30)
+    assert await said(world) == ["Timer: Water. It went off at 4:00 PM."]
 
 
 def test_only_these_wait():
