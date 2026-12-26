@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from .. import crossed, settings, weather
+from .. import crossed, weather
 from .sun import daylight
 
 ENGINE_RULES = ("r1", "r2", "r3", "r4", "r5")  # r2 and r4 are no longer sent
@@ -38,7 +38,6 @@ async def base_context(conn, now: datetime, tz, location: tuple[float, float] | 
         "local_hour": local.hour + local.minute / 60,
         "weekday": local.weekday(),
         "nudges_today": row["today"],
-        "daily_cap": int(await settings.get(conn, "daily_cap", 6)),
         "recent_negative": negative,
     }
     # Only nudges sent today count as recent; none today reads as "no recent nudge" (absent = 0).

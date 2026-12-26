@@ -36,8 +36,7 @@ never explore past it):
 | --- | --- |
 | Quiet hours | Nothing proactive is sent, ever. The models are not even asked. |
 | Rest mode | Only critical deadlines get through. |
-| Daily cap (`nudges_a_day`, default 6) | Bounds the worst case of a model that has learned something wrong. |
-| Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row. Spacing above the floor is learned. |
+| Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row, and bounds the worst case of a model that has learned something wrong. Spacing above the floor is learned. |
 | What you answered | Not today means "not again today"; Snooze means "not for a while". |
 | Pickability (`blocked`, `Early: no`, `Gap:`, pinned, due window) | These are the user's own markers on the task. |
 
@@ -405,9 +404,9 @@ log has something to compare them with.
 ## Exploration safety
 
 The hard constraints above bound what exploration can do: at worst it sends
-up to `daily_cap` reasonable nudges at moments the user wouldn't have chosen,
-never during quiet hours or rest, never two within 45 minutes, and never a
-dismissed task. Beyond that:
+a reasonable nudge every 45 minutes at moments the user wouldn't have chosen,
+never during quiet hours or rest, and never a dismissed task. There's no limit
+for the whole day (there was one of 6). Beyond that:
 
 - **Scores are clipped** to [-2, 2] before comparing, so one odd feature value
   can't dominate.

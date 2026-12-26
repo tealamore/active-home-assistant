@@ -122,7 +122,7 @@ async def test_a_slow_tick_is_not_marked_late(world):
     assert await world.asked() == ["Timer: tea"]
 
 
-# ---------- rest, quiet hours and the daily cap ----------
+# ---------- rest, quiet hours and spacing ----------
 
 async def due_in(world, gid: str, name: str, hours: float):
     at = world.clock.now + timedelta(hours=hours)
@@ -150,17 +150,16 @@ async def test_quiet_hours_silence_reminders_but_not_timers(world):
     assert await world.asked() == ["Timer: tea"]
 
 
-async def test_the_daily_cap(world):
-    await put(world, "daily_cap", 2)
-    for i in range(4):
+async def test_as_many_reminders_a_day_as_there_are(world):
+    for i in range(8):
         world.asana.add(str(50 + i), f"Chore {i} (5)", due_on="2026-12-13", due_at="2026-12-13T19:00:00+00:00")
     await world.sync()
     counts = []
-    for _ in range(4):
+    for _ in range(16):
         await world.rules()
         counts.append(len(await world.asked("deadline")))
-        world.clock.advance(minutes=46)  # past the 45-min spacing
-    assert counts == [1, 2, 2, 2]
+        world.clock.advance(minutes=23)   # two of these are past the 45-min spacing
+    assert counts == [n for n in range(1, 9) for _ in range(2)]
 
 
 # ---------- weather: fetched by its own loop, and never a reason to message you ----------
