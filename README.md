@@ -136,7 +136,7 @@ it can ask for.
 These come by themselves. They wait in the app until you've answered them, except that a
 deadline's reminder goes away after a day, the brief after 16 hours and the evening's at midnight:
 
-- **The morning brief**, when quiet hours end: today's tasks, and how many are past due.
+- **The morning brief**, when quiet hours end: today's tasks, and how many are left from yesterday.
 - **What's left**, once at 6 PM: "4 tasks are left today (95 minutes). 1 has no estimate."
   Blocked tasks don't count. Static Day tasks do, and don't need an estimate.
 - **Deadlines**, only for a task with a set time: a day, 3 hours and an hour before.
