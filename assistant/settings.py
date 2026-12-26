@@ -112,6 +112,16 @@ async def held_until(conn) -> datetime | None:
     return datetime.fromisoformat(raw["until"]) if raw else None
 
 
+async def waits_until(conn, now: datetime) -> datetime | None:
+    """When something else may ask for your attention again, or None for now. Until then you're doing a
+    chore, taking a shower first, being asked what's in the way, or hungry, tired, out or done for today."""
+    cur = await conn.execute(
+        "SELECT max(expires_at) AS until FROM questions WHERE status = 'open' AND NOT reminder AND show_at <= %s"
+        " AND kind IN ('in_progress', 'blocked_by', 'after_blocker', 'tiny_task')", (now,))
+    until = max(filter(None, ((await cur.fetchone())["until"], await held_until(conn))), default=None)
+    return until if until is not None and until > now else None
+
+
 async def said_working(conn, now: datetime, key: str) -> bool:
     """Whether you said "I'm working" about a video less than this many minutes ago. Games don't care."""
     at = await get(conn, "working_since")

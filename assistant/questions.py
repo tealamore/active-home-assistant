@@ -202,7 +202,7 @@ class Questions(Asker):
 
     async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
         """You're doing it: a quiet note until you say how it went."""
-        s = await self.sessions.of(conn, q)
+        s = await self.sessions.of(conn, q) or await self.sessions.ringing(conn)   # you tapped "I'm free" in a game
         if s is not None:
             await self.sessions.pause(conn, s)
         text = f"{chore.name} first." if then else f"Paused for {chore.name}" if s else f"Doing: {chore.name}"
@@ -435,9 +435,10 @@ class Questions(Asker):
             return await self._start(conn, q, named or Chore(None, "Shower"), now, then=chore)
         until, s = at + await self._time(conn, f"{a.option}_minutes"), await self.sessions.of(conn, q)
         await self._respond(conn, q, "snoozed", outcome, now, until)
-        if a.option == "hungry" or s is None:
-            await settings.hold(conn, until, a.option)
-        else:
+        await settings.hold(conn, until, a.option)
+        if s is None:
+            await self.sessions.hold_ring(conn, until, now)   # of a game that this wasn't about
+        elif a.option != "hungry":
             await self.sessions.mute(conn, s)   # for the rest of the game
         if a.option == "hungry":
             await self._again(conn, q, chore, until, now)
@@ -622,12 +623,11 @@ class Questions(Asker):
             await self.sessions.keep_going(conn, now)
 
     async def _not_before(self, conn, now: datetime, kind: str) -> datetime | None:
-        """When quiet hours or rest end, if it's either now. For a nudge, also when you're no longer
-        hungry, tired or out, or it's no longer Not today."""
+        """When quiet hours or rest end, if it's either now. For a nudge, also when you're done with what
+        you're doing, or no longer hungry, tired or out, or it's no longer Not today."""
         start, end = await settings.quiet_hours(conn)
         if is_quiet(now, start, end, self.tz):
             return quiet_end(now, start, end, self.tz)
         if await settings.resting(conn, now):
             return await settings.rest_until(conn)
-        held = await settings.held_until(conn) if kind == "nudge" else None
-        return held if held is not None and held > now else None
+        return await settings.waits_until(conn, now) if kind == "nudge" else None

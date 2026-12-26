@@ -1,12 +1,14 @@
 """Reminders, and one suggestion when you're free.
 
 Every 5 minutes the rules propose reminders, the guardrails filter them, and at most one goes to the app:
-  R1 deadlines   timed tasks ~24h (normal), 3h and 1h (critical) before;
-                 date-only tasks 09:00 and 18:00 (critical) on the day; 19:00 heads-up the day before
+  R1 deadlines   tasks with a set time: ~24h (normal), 3h and 1h (critical) before
+  R2 evening     18:00, once: how many of today's tasks are left (exempt from the cap)
   R3 brief       end of quiet hours, today's tasks and open workflows (exempt from the cap)
   R5 stale       a workflow open more than 24h gets one reminder
 Guardrails, in order: rest mode (critical only), quiet hours (nothing), daily cap
-(critical and brief exempt), 45 min spacing between non-critical, dedup/snooze/dismiss.
+(critical, evening and brief exempt), 45 min spacing between non-critical, dedup/snooze/dismiss.
+While you're doing a chore, or said you're showering first, hungry, tired or out, only the brief and
+the last hour before a deadline get through. The rest comes after it.
 When nothing's getting crossed off, nudge.py decides.
 """
 from __future__ import annotations
@@ -14,14 +16,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from . import pick, settings, tasks
-from .asana.parse import display_name
+from . import pick, scheduler, settings, tasks
+from .asana.parse import display_name, open_subtasks
 from .chore import Chore
+from .morning import time_left
 from .timeutil import is_quiet
 from .workflows import STALE
 
 SPACING = timedelta(minutes=45)
 STALE_AFTER = timedelta(hours=24)
+EVENING = time(18)
 
 
 @dataclass
@@ -49,31 +53,40 @@ def _key(task: dict) -> str:
 # ---------- rules ----------
 
 async def r1_deadlines(conn, now, tz) -> list[Candidate]:
-    local = now.astimezone(tz)
-    day = local.date()
+    day = now.astimezone(tz).date()
     out = []
     cur = await conn.execute(
-        "SELECT * FROM task_list WHERE completed_at IS NULL AND due_on BETWEEN %s AND %s",
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND due_at IS NOT NULL AND due_on BETWEEN %s AND %s",
         (day - timedelta(days=1), day + timedelta(days=2)))
     for t in await cur.fetchall():
-        if t["due_at"]:
-            left = t["due_at"] - now
-            if left <= timedelta():
-                continue
-            for window, limit, critical in (("1h", 1, True), ("3h", 3, True), ("24h", 24, False)):
-                if left <= timedelta(hours=limit):
-                    when = t["due_at"].astimezone(tz)
-                    out.append(Candidate(f"r1:{window}", _key(t), f"Due at {when:%a %H:%M}: {t['name']}",
-                                         critical, t))
-                    break
-        elif t["due_on"] == day:
-            if local >= _at(day, time(18), tz):
-                out.append(Candidate("r1:18", _key(t), f"Still open, due today: {t['name']}", True, t))
-            elif local >= _at(day, time(9), tz):
-                out.append(Candidate("r1:9", _key(t), f"Due today: {t['name']}", False, t))
-        elif t["due_on"] == day + timedelta(days=1) and local >= _at(day, time(19), tz):
-            out.append(Candidate("r1:eve", _key(t), f"Heads-up, due tomorrow: {t['name']}", False, t))
+        left = t["due_at"] - now
+        if left <= timedelta():
+            continue
+        for window, limit, critical in (("1h", 1, True), ("3h", 3, True), ("24h", 24, False)):
+            if left <= timedelta(hours=limit):
+                when = t["due_at"].astimezone(tz)
+                out.append(Candidate(f"r1:{window}", _key(t), f"Due at {when:%a %H:%M}: {t['name']}",
+                                     critical, t))
+                break
     return out
+
+
+async def r2_evening(conn, now, tz) -> list[Candidate]:
+    """"4 tasks are left today (95 minutes). 1 has no estimate." Blocked ones don't count, as in the
+    Obsidian plugin. Its Static Day tasks do, and don't need an estimate."""
+    day = now.astimezone(tz).date()
+    if now < _at(day, EVENING, tz):
+        return []
+    items = [t for t in await time_left(conn, now, tz) if not t["blocked"]]
+    if not items:
+        return []
+    minutes = sum(t["left"] for t in items)
+    text = f"{len(items)} task{'s are' if len(items) > 1 else ' is'} left today" + (f" ({minutes} minutes)." if minutes else ".")
+    unknown = sum(not (t["minutes"] or tasks.is_pinned(t) or any(s["minutes"] for s in open_subtasks(t["subtasks"])))
+                  for t in items)
+    if unknown:
+        text += f" {unknown} {'has' if unknown == 1 else 'have'} no estimate."
+    return [Candidate("r2", f"evening:{day}", text, extra={"tasks": items, "until": _at(day + timedelta(days=1), time(), tz)})]
 
 
 async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
@@ -90,7 +103,8 @@ async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
     # Only how many: they aren't today's. Anything older is ignored.
     if left := len(await tasks.open_due(conn, day - timedelta(days=1))):
         text += f" {left} {'is' if left == 1 else 'are'} left from yesterday."
-    return [Candidate("r3", f"brief:{day}", " ".join([text, *workflow_lines]), extra={"tasks": items})]
+    return [Candidate("r3", f"brief:{day}", " ".join([text, *workflow_lines]),
+                      extra={"tasks": items, "until": now + timedelta(hours=16)})]
 
 
 async def r5_stale(conn, now, tz) -> list[Candidate]:
@@ -133,12 +147,14 @@ async def filter_candidates(conn, cands: list[Candidate], now, tz) -> list[Candi
     start, end = await settings.quiet_hours(conn)
     if is_quiet(now, start, end, tz):
         return []
+    if await settings.waits_until(conn, now) is not None:
+        cands = [c for c in cands if c.rule in ("r1:1h", "r3")]
     if await _held_back(conn, now, tz):
-        cands = [c for c in cands if c.critical or c.family == "r3"]
+        cands = [c for c in cands if c.critical or c.family in ("r2", "r3")]
     return [c for c in cands if not await _blocked_by_history(conn, c, now)]
 
 
-PRIORITY = {"r3": 1, "r1": 2, "r5": 3}
+PRIORITY = {"r3": 1, "r1": 2, "r2": 3, "r5": 4}
 
 
 def best(cands: list[Candidate]) -> Candidate | None:
@@ -164,14 +180,14 @@ async def ask(conn, asker, c: Candidate, now) -> None:
         wf = c.extra["workflow"]
         await asker.ask(conn, "workflow", None, c.text, now, suggestion_id=sid, workflow_id=wf["id"],
                         workflow_seq=wf["data"]["seq"], workflow_state=STALE)
-    else:
-        await asker.ask(conn, "brief", None, c.text, now, suggestion_id=sid, lasts=timedelta(hours=16),
+    else:   # the evening's takes the place of the morning's
+        await asker.ask(conn, "brief", None, c.text, now, suggestion_id=sid, lasts=c.extra["until"] - now,
                         task_gids=tuple(t["external_id"] for t in c.extra["tasks"] if t["source"] == "asana"))
 
 
 async def run_once(conn, asker, now, tz, workflow_lines: list[str] | None = None) -> Candidate | None:
-    cands = (await r1_deadlines(conn, now, tz) + await r3_brief(conn, now, tz, workflow_lines or [])
-             + await r5_stale(conn, now, tz))
+    cands = (await r1_deadlines(conn, now, tz) + await r2_evening(conn, now, tz)
+             + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz))
     chosen = best(await filter_candidates(conn, cands, now, tz))
     if chosen is not None:
         async with conn.transaction():
@@ -187,7 +203,18 @@ def again_handler(asker):
         if s is None or s["response"] != "snoozed" or not s["rule"].startswith("r1") or s["task_id"] is None:
             return
         task = await tasks.get(conn, s["task_id"])
-        if task is not None and task["completed_at"] is None:
+        last = s["rule"] == "r1:1h"   # snoozed for an hour, so it always comes after the time
+        if task is None or task["completed_at"] is not None:
+            return
+        if not last and (task["due_at"] is None or task["due_at"] <= now):
+            return
+        cur = await conn.execute("SELECT 1 FROM suggestions WHERE subject_key = %s AND rule LIKE 'r1%%' AND id > %s LIMIT 1",
+                                 (s["subject_key"], s["id"]))
+        if await cur.fetchone() is not None:
+            return   # a later one has been sent since
+        if (until := await settings.waits_until(conn, now)) is not None and not last:
+            await scheduler.schedule(conn, "nudge_again", until, ev["payload"])
+        else:
             await ask(conn, asker, Candidate(s["rule"], s["subject_key"], s["text"], s["critical"], task), now)
     return handle
 
