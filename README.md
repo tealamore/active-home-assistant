@@ -162,12 +162,29 @@ hours or a rest it asks once, without a sound.
 a line for each question, what you answered and until when that holds the others off, and never
 a task's name.
 
-When nothing's been crossed off for 90 minutes, the app nudges you: one
-task, as often as it takes, but never in quiet hours, a rest or a chore you're
-doing, or for a while after you say you're hungry, tired or out. Every number is
+**As soon as you finish something, it tells you what's next**: "Next: Litter for 5 minutes?", with
+**Start**, **Something else**, **Not this** and **Snooze**.
+
+- **Finished in the app:** the next one is there at once. In Obsidian it takes half a minute, and in
+  Asana itself up to 10 minutes, because that's how often it's copied.
+- **You don't answer:** it asks about the same one again every 15 minutes (`nudge_again_minutes`), in place
+  of the last, so there's never more than one. If you can't do it any more, like an at-home task once
+  you're out, it picks another.
+- **Something else:** another one each time. With today's all passed over, it offers what's due in the
+  next 7 days, and then says that's everything. After 15 minutes it goes through them again, today's first.
+- **Stop for now:** it offers something 15 minutes later.
+- **Snooze:** that one comes back at its own time, also if you finish something else meanwhile.
+- **Undo:** what it offered goes away again.
+
+Nothing comes in quiet hours, a rest, a game or a chore you're doing, or for a while after you say you're
+hungry, tired, out or not today. It also keeps 5 minutes away from other reminders, unless you've just
+finished something.
+
+That's once you're going. At the start of the day, or after a break, the app nudges you when
+nothing's been crossed off for 90 minutes. There's no daily limit. Every number is
 in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
 `settings` table with the same key changes it. For example, `nudges` set
-to 0 turns these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
+to 0 turns all of these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
 which nudges work.
 
 When the PC watcher sees a game, or you've watched a video for 15 minutes, the app
@@ -243,13 +260,13 @@ suggested as if you were home.
 **When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
 task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" That's
 a nudge like any other, so quiet hours, a rest and everything else that holds nudges back hold this
-one back too.
+one back too. It takes the place of one you haven't answered for 15 minutes.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
 (`study (30x2)` becoming `study (30)`), and laundry steps. What you cross off
 in Asana or Obsidian is noticed by comparing each sync with the one before it.
-Nudges wait for a while after each one, and the start of the day counts the
+What's next comes after each one, and the start of the day counts the
 minutes from it.
 
 ### Outside chores

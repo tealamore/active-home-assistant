@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 
-from assistant import pick, settings
+from assistant import crossed, pick, settings
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import complete
@@ -44,6 +44,9 @@ async def world(conn, google):
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
         await put(w, "explore_percent", 0)
+        async with w.pool.connection() as c:   # so that the 90 minutes start now
+            await crossed.record_step(c, 1, "laundry: put away", w.clock.now)
+            await settings.put(c, "next_after", (await crossed.last(c))["id"])
         w.pc = Computer(w, w.http["watcher"])
         yield w
 
@@ -138,6 +141,7 @@ async def test_a_part_of_a_task_counts_too(world):
     for part, name in (({"subtask": "study (30x2)"}, "study"), ({"subtask": "study (30)"}, "study")):
         q = await world.phone.answer(await start(world, "9", **part), "completed")
         assert q["text"].startswith("Next: ") and q["reasons"] == [f"You just finished {name}"]
+        world.clock.advance(minutes=1)
     q = await world.phone.answer(await start(world, "10", block_minutes=30), "completed")
     assert q["reasons"] == ["You just finished Write"]
 
@@ -147,6 +151,24 @@ async def test_laundry_on_its_way_and_then(world):
     await world.phone.http.post("/v1/workflows", json={"kind": "laundry"})
     ((_, text),) = await came(world, 1)
     assert text.startswith("Next: ") and (await only_one_open(world))["reasons"] == []
+
+
+async def test_laundry_you_started_with_its_own_button(world):
+    """"Start laundry?" makes no sense any more, so something else takes its place, right away or when it's asked again."""
+    world.asana.add("9", "Laundry (20)", due_on=DAY)
+    await world.sync()
+    for minutes in (1, 15):
+        await nudge(world, "Laundry")
+        async with world.pool.connection() as c:
+            if minutes == 1:
+                await world.parts.service.workflows.begin(c, "laundry", world.clock.now)
+            else:
+                await c.execute("UPDATE workflows SET closed_at = NULL")
+        found = await came(world, 16)
+        assert found[0][0] == minutes and found[0][1].startswith("Next: ") and "aundry" not in found[0][1]
+        async with world.pool.connection() as c:
+            await c.execute("UPDATE workflows SET closed_at = now()")
+        await world.tick(seconds=1)
 
 
 async def test_while_that_runs_is_enough(world):
@@ -231,11 +253,12 @@ async def test_it_asks_again_every_15_minutes_until_quiet_hours(world):
     """The same one, in place of the last, so there's only ever one."""
     first = await finish(world)
     text = first["text"].removeprefix("Next: ")
-    found = await came(world, 8 * 60)
+    found = await came(world, 8 * 60 + 20)
     assert found == [(minute, f"How about now? {text}") for minute in range(15, 7 * 60 + 30, 15)]   # 10:15 PM is the last
     assert len(world.pushes) == len(found) and await nudges(world) == len(found) + 1
     assert await listed(world) == []   # the last one went away by itself
-    assert await came(world, 10 * 60 + 15) == []   # all night, and in the morning until 9:15
+    world.clock.advance(hours=9)   # 8:20 AM
+    assert await came(world, 60) == []
 
 
 async def test_what_it_asks_again(world):
@@ -420,20 +443,12 @@ async def test_the_evening_reminder_and_a_nudge_keep_apart(world):
 
 
 async def test_a_nudge_waits_for_the_evening_reminder(world):
-    world.clock.advance(hours=2, minutes=46)   # 5:46 PM
+    world.clock.advance(hours=2, minutes=48)   # 5:48 PM
     await finish(world)
-    found = await came(world, 14)
-    await world.tick(minutes=1)
-    await world.phone.answer((await listed(world))[0], "snooze")   # back at 6:16
-    async with world.pool.connection() as c:
-        await c.execute("DELETE FROM questions WHERE status = 'open'")
+    assert await came(world, 12) == []
     await world.rules()
-    assert found == [] and [q["kind"] for q in await listed(world)] == ["brief"]
-    await nudge(world, "Litter")
-    async with world.pool.connection() as c:
-        await c.execute("UPDATE questions SET show_at = show_at - interval '14 minutes', created_at = show_at - interval '14 minutes'"
-                        " WHERE kind = 'nudge' AND status = 'open'")
-    assert [minute for minute, _ in await came(world, 6)] == [5]   # it would have been 1
+    assert {q["kind"] for q in await listed(world)} == {"brief", "nudge"}
+    assert [minute for minute, _ in await came(world, 19)] == [5]   # not at 6:03
 
 
 async def test_finishing_something_does_not_wait_for_a_reminder(world):

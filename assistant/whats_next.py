@@ -17,6 +17,7 @@ from uuid import UUID
 from . import crossed, messages, nudge, settings, views
 from .asana.parse import display_name, subtask_display_name
 from .chore import Chore
+from .pick import Unit
 
 log = logging.getLogger(__name__)
 
@@ -50,14 +51,14 @@ class WhatsNext:
         waited = now - datetime.fromisoformat(at) if at else None
         return waited is not None and timedelta() <= waited < await self._minutes(conn, "next_within_minutes")
 
-    async def _showing(self, conn, since: datetime) -> dict | None:
+    async def showing(self, conn, since: datetime) -> dict | None:
         """The nudge that has waited for an answer since then."""
         cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND kind = 'nudge' AND session_id IS NULL"
                                  " AND show_at <= %s ORDER BY show_at DESC LIMIT 1", (since,))
         return await cur.fetchone()
 
     async def _unanswered(self, conn, now: datetime) -> dict | None:
-        q = await self._showing(conn, now - await self._minutes(conn, "nudge_again_minutes"))
+        q = await self.showing(conn, now - await self._minutes(conn, "nudge_again_minutes"))
         return None if q is None or await nudge.just_reminded(conn, now) else q
 
     async def _allowed(self, conn, now: datetime) -> bool:
@@ -65,8 +66,8 @@ class WhatsNext:
 
     async def due(self, conn, now: datetime) -> bool:
         """Whether there's something for `run` to do, once Asana has been copied."""
-        return ((await self._finished(conn, now) or await self._time_for_one(conn, now) or await self._unanswered(conn, now))
-                is not None and await self._allowed(conn, now))
+        return bool(await self._finished(conn, now) or await self._time_for_one(conn, now)
+                    or await self._unanswered(conn, now)) and await self._allowed(conn, now)
 
     async def run(self, conn, now: datetime) -> bool:
         """With the 30-second loop. True if it asked something."""
@@ -74,6 +75,17 @@ class WhatsNext:
             return (await self.offer(conn, now) or await self._ask_again(conn, now)) is not None
 
     # ---------- what ----------
+
+    async def _part(self, conn, q: dict, now: datetime) -> Unit | None:
+        """What a nudge is about. None if you typed that yourself."""
+        return await views.part(conn, q["gid"], now, self.tz, q["subtask"], q["block_minutes"]) if q["gid"] else None
+
+    async def _why_not(self, conn, q: dict, now: datetime) -> str | None:
+        """Why what this nudge is about can't be done any more, or None if it can."""
+        unit = await self._part(conn, q, now)
+        if unit is not None and not unit.ready:   # you've started the laundry with its own button, say
+            return "its machine is running"
+        return await self.questions.why_not(conn, Chore(q["gid"], q["name"], q["subtask"], q["block_minutes"]), now)
 
     async def offer(self, conn, now: datetime) -> UUID | None:
         """The next task, if you've just finished one. With nothing left it says so."""
@@ -84,7 +96,8 @@ class WhatsNext:
         if finished is not None:
             await settings.put(conn, "next_after", finished["id"])
         await conn.execute("DELETE FROM settings WHERE key = 'next_at'")
-        if await self._showing(conn, now) is not None:
+        shown = await self.showing(conn, now)
+        if shown is not None and await self._why_not(conn, shown, now) is None:
             return None   # you were asked something already, and crossed off something else
         why = "you finished something" if finished else "you stopped, or turned everything down, a while ago"
         id = await self.questions.suggest(
@@ -117,16 +130,15 @@ class WhatsNext:
         q = await self._unanswered(conn, now)
         if q is None or not await self._allowed(conn, now):
             return None
-        chore = Chore(q["gid"], q["name"], q["subtask"], q["block_minutes"])
         number = await nudge.sent_today(conn, now, self.tz) + 1
-        if why_not := await self.questions.why_not(conn, chore, now):
+        if why_not := await self._why_not(conn, q, now):
             log.info("the one you didn't answer goes away: %s", why_not)
             await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
             return await self.questions.suggest(conn, now, "next", rule=nudge.RULE, lead="Next: ", is_next=True,
                                                 why=f"in place of the last one, and it's number {number} today")
-        unit = await views.part(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes) if chore.gid else None
-        text = views.phrase(unit) if unit is not None and unit.minutes else f"{chore.name}?"
+        unit = await self._part(conn, q, now)
+        text = views.phrase(unit) if unit is not None and unit.minutes else f"{q['name']}?"
         return await self.questions.ask(
-            conn, "nudge", chore, f"How about now? {text}", now, lasts=await self._minutes(conn, "nudge_lasts_minutes"),
+            conn, "nudge", Chore(q["gid"], q["name"], q["subtask"], q["block_minutes"]), f"How about now? {text}", now, lasts=await self._minutes(conn, "nudge_lasts_minutes"),
             **{key: q[key] for key in ("snoozes_left", "asked_already", "asked_for", "suggestion_id", "is_next", "finished_id")},
             asked_again=q["asked_again"] + 1, why=f"no answer, and it's number {number} today")

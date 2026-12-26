@@ -208,6 +208,8 @@ class Nudger:
         step = counted.step(now, *[await settings.number(conn, k) for k in (
             "first_look_minutes", "nudge_minutes", "look_again_minutes")])
         waiting = None if step is None else await held_back(conn, now, self.tz)
+        if step is not None and waiting is None and await self.questions.next.showing(conn, now):
+            waiting = "your answer to the last one"
         if waiting != self._waiting:   # once, not every 30 seconds
             self._waiting = waiting
             if waiting:

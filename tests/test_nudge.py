@@ -210,6 +210,7 @@ async def test_every_decision_is_logged_waiting_too(world):
 
 async def test_each_decision_knows_how_many_came_before_it(world):
     """Not counting itself, and in the morning brief's company."""
+    await put(world, "nudge_lasts_minutes", 30)   # so that none is still waiting for an answer at the next look
     await world.rules()
     await times(world, 4 * 60 + 35, 5)
     log = await rows(world, "SELECT d.action, max(value_num) FILTER (WHERE name = 'nudges_today') AS sent,"

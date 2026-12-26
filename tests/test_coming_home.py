@@ -66,7 +66,7 @@ async def came(world, minutes: int) -> list[tuple[int, str]]:
 
 async def test_welcome_home(world):
     await goes_out_and_back(world)
-    assert await came(world, 60) == [(10, WELCOME)]
+    assert await came(world, 20) == [(10, WELCOME)]
     asked = await rows(world, "SELECT text FROM question_reasons ORDER BY position")
     assert asked == [("You came home at 4:10",), ("It only takes 5 minutes",)]
     assert len(world.pushes) == 1 and set(world.pushes[0]["data"]) == {"type", "id"}
