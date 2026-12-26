@@ -4,7 +4,8 @@ The clock starts when you cross something off, get a nudge, or when quiet hours,
 There's a decision 45 minutes later, at 90 minutes, and then every hour. The rules wait at the
 first and nudge from the second on; decide.py makes the choice, so the learned models can take
 over without anything here changing. Quiet hours, rest and the other limits below come first, for
-the rules and the models alike.
+the rules and the models alike. That's for when you start the day, or come back from something:
+once you're going, whats_next.py offers the next task and asks again if you don't answer.
 
 Coming home after a good while, you're offered one short at-home task instead, once you've settled in.
 It counts as a nudge, so it has the same limits and the next one comes as long after it. The models
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
 from . import crossed, pick, possible, settings, views
+from .chore import NUDGES
 from .decide import decide
 from .pick import Unit
 from .timeutil import clock_time, is_quiet, last_quiet_end
@@ -43,8 +45,7 @@ class Clock:
 async def clock(conn, now: datetime, tz) -> Clock:
     last = await crossed.last(conn)
     done = min(last["crossed_at"], now) if last else None
-    cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
-    nudged = (await cur.fetchone())["at"]
+    nudged = await last_one(conn)
     woke = last_quiet_end(now, (await settings.quiet_hours(conn))[1], tz)
     rested = await settings.rest_until(conn)
     cur = await conn.execute(   # a game ends, or a video that was long enough to ask about
@@ -55,7 +56,14 @@ async def clock(conn, now: datetime, tz) -> Clock:
     return Clock(started, done if done == started else None)
 
 
-async def held_back(conn, now: datetime, tz) -> str | None:
+async def last_one(conn) -> datetime | None:
+    """When you were last nudged. Asking again counts."""
+    cur = await conn.execute("SELECT GREATEST((SELECT max(sent_at) FROM suggestions WHERE rule = %s),"
+                             " (SELECT max(created_at) FROM questions WHERE asked_again > 0)) AS at", (RULE,))
+    return (await cur.fetchone())["at"]
+
+
+async def limits(conn, now: datetime, tz) -> str | None:
     """The hard limits, and which one it is: nothing gets past these, not even trying something on purpose."""
     if not await settings.number(conn, "nudges"):
         return "nudges to be turned on again"
@@ -71,18 +79,39 @@ async def held_back(conn, now: datetime, tz) -> str | None:
     cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
     if await cur.fetchone() is not None:
         return "a game or a video"
+    return None
+
+
+async def just_reminded(conn, now: datetime) -> bool:
+    """Whether something else came a moment ago, like the evening reminder, so that two don't land together."""
+    cur = await conn.execute("SELECT 1 FROM questions WHERE kind <> ALL(%s) AND alert = 'normal' AND show_at <= %s AND show_at > %s"
+                             " LIMIT 1", (NUDGES, now, now - timedelta(minutes=await settings.number(conn, "apart_minutes"))))
+    return await cur.fetchone() is not None
+
+
+async def held_back(conn, now: datetime, tz, gap: str = "nudge_gap_minutes") -> str | None:
+    """The hard limits, and what else makes a nudge wait that nothing you did asks for. `gap` is the setting for how
+    long it is since the last one."""
+    if why := await limits(conn, now, tz):
+        return why
     # One that will come back by itself.
     cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind = 'nudge' AND show_at > created_at LIMIT 1")
     if await cur.fetchone() is not None:
         return "the one you put off"
-    cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
-    last, gap = (await cur.fetchone())["at"], timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
-    return "too soon after the last one" if last is not None and now - last < gap else None
+    last = await last_one(conn)
+    if last is not None and now - last < timedelta(minutes=await settings.number(conn, gap)):
+        return "too soon after the last one"
+    soon = await settings.get(conn, "next_at")   # you've stopped, or turned everything down (whats_next.py)
+    if soon and now < datetime.fromisoformat(soon):
+        return "a while after you stopped"
+    return "something else that just came" if await just_reminded(conn, now) else None
 
 
 async def sent_today(conn, now: datetime, tz) -> int:
     day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
-    cur = await conn.execute("SELECT count(*) AS n FROM suggestions WHERE rule = %s AND sent_at >= %s", (RULE, day_start))
+    cur = await conn.execute("SELECT (SELECT count(*) FROM suggestions WHERE rule = %s AND sent_at >= %s)"
+                             " + (SELECT count(*) FROM questions WHERE asked_again > 0 AND created_at >= %s) AS n",
+                             (RULE, day_start, day_start))
     return (await cur.fetchone())["n"]
 
 
@@ -126,14 +155,17 @@ class Nudger:
     async def run(self, now: datetime) -> bool:
         """Decide, if it's time to. True if it nudged."""
         async with self.pool.connection() as conn:
-            if not await self.questions.phone.shows(conn, "nudge") or (
-                    await self._home(conn, now) is None and await self._due(conn, now) is None):
+            if not await self.questions.phone.shows(conn, "nudge") or not (
+                    await self._home(conn, now) or await self.questions.next.due(conn, now) or await self._due(conn, now)):
                 return False
         # You may have just crossed something off in Asana itself.
         await self.copy_asana(now)
         async with self.pool.connection() as conn:
+            await self.questions.settle(conn, now)
             home = await self._home(conn, now)
             if home is not None and await self._welcome(conn, now, home):
+                return True
+            if await self.questions.next.run(conn, now):
                 return True
             due = await self._due(conn, now)
             return due is not None and await self._decide(conn, now, *due)
@@ -141,7 +173,8 @@ class Nudger:
     async def _home(self, conn, now: datetime) -> datetime | None:
         """When you came home, if it's time to offer something and nothing holds nudges back."""
         home = await possible.came_home(conn, now)
-        return home if home is not None and await held_back(conn, now, self.tz) is None else None
+        # One you didn't answer would be asked again by now. This takes its place.
+        return home if home is not None and await held_back(conn, now, self.tz, "nudge_again_minutes") is None else None
 
     async def _welcome(self, conn, now: datetime, home: datetime) -> bool:
         """The shortest at-home task due today, if it's a short one."""

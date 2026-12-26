@@ -22,6 +22,10 @@ NUMBERS = {
     "look_again_minutes": 60,            # and then decide again this often
     "nudge_gap_minutes": 45,             # at least this long between two
     "nudge_lasts_minutes": 60,           # unanswered, it goes away
+    # What's next (whats_next.py), in minutes.
+    "nudge_again_minutes": 15,           # unanswered, it asks again. Also how long after Stop for now it offers something
+    "next_within_minutes": 30,           # finished longer ago than this, say in Asana with the PC off, and nothing's offered for it
+    "apart_minutes": 5,                  # between a reminder and a nudge, unless you just finished something
     # Coming home (nudge.py), in minutes.
     "out_minutes_that_count": 60,        # out for less, like a walk to the mailbox, and nothing's offered
     "settle_in_minutes": 10,             # from the door until it offers something

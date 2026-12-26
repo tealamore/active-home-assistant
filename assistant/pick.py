@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from .asana.parse import base_name, chunks, display_name, open_subtasks, subtask_display_name, subtask_name, weight
+from . import settings
 from .possible import Possible
 from .tasks import daily_choice, is_pinned
 
@@ -136,14 +137,17 @@ class Machines:
         return machine
 
 
-async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> set[str]:
-    """Done, dismissed, or rerolled today, or still snoozed."""
+async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> tuple[set[str], set[str]]:
+    """Done today, dismissed or still snoozed, or passed over a moment ago. And those with all that you passed over
+    today, which come round again only once nothing else is left."""
+    again = now - timedelta(minutes=await settings.number(conn, "nudge_again_minutes"))
     cur = await conn.execute(
-        "SELECT subject_key FROM suggestions WHERE"
-        " (response IN ('done', 'dismissed', 'rerolled') AND responded_at >= %s)"
+        "SELECT subject_key, bool_and(response = 'rerolled' AND responded_at <= %s) AS can_return FROM suggestions WHERE"
+        " (response IN ('done', 'rerolled') AND responded_at >= %s)"
         " OR (response = 'dismissed')"
-        " OR (response = 'snoozed' AND snooze_until > %s)", (day_start, now))
-    return {r["subject_key"] for r in await cur.fetchall()}
+        " OR (response = 'snoozed' AND snooze_until > %s) GROUP BY subject_key", (again, day_start, now))
+    rows = await cur.fetchall()
+    return {r["subject_key"] for r in rows if not r["can_return"]}, {r["subject_key"] for r in rows}
 
 
 async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
@@ -181,9 +185,13 @@ async def candidates(conn, now: datetime, tz, location=None, at: datetime | None
     local = now.astimezone(tz)
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
-    excluded = await _excluded_subjects(conn, now, day_start)
+    excluded, passed_over_too = await _excluded_subjects(conn, now, day_start)
     possible = await Possible.load(conn, now, location, at)
-    today = await due_today(conn, now, tz, excluded, possible=possible)
+
+    def best(units: list[Unit]) -> list[Unit]:
+        """Without what you passed over today, unless that's all there is."""
+        return [u for u in units if u.subject_key not in passed_over_too] or units
+    today = best(await due_today(conn, now, tz, excluded, possible=possible))
     if today:
         return today, False
     machines = await Machines.load(conn, now)
@@ -199,7 +207,7 @@ async def candidates(conn, now: datetime, tz, location=None, at: datetime | None
         if t["gap_days"] and last and now - last < timedelta(days=t["gap_days"]):
             continue
         ahead += [u for u in units(t, day) if machines.place(u) and not possible.why_not(u)]
-    return ahead, bool(ahead)
+    return best(ahead), bool(ahead)
 
 
 def choose(pool: list[Unit], rng: random.Random | None = None) -> Unit | None:

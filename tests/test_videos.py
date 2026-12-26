@@ -374,6 +374,7 @@ async def test_nudges_come_with_a_video_in_the_background(world, pc):
     """Music while you work, and its tab for a minute every half hour: that's no break from the list, so
     after the first nudge the next one comes 90 minutes later, as without any music."""
     await put(world, "nudges", 1)
+    await put(world, "nudge_again_minutes", 1000)
     await put(world, "explore_percent", 0)
     for _ in range(4):
         pc.play(in_front=True, typing=True)

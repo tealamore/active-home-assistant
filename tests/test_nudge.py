@@ -29,6 +29,9 @@ async def world(conn):
         w.phone, w.seen = Phone(w), set()
         await connect(w)
         await put(w, "explore_percent", 0)
+        # Only the 90 minutes here. Asking again and what's next are in test_whats_next.py.
+        await put(w, "nudge_again_minutes", 100_000)
+        await put(w, "next_within_minutes", 0)
         yield w
 
 

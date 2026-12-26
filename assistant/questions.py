@@ -3,7 +3,8 @@
 A nudge suggests a chore. Doing it shows a quiet note until it's done, and asks "Still on it?"
 if that takes much longer than it should. Not this asks what's
 blocking you, once, and the answer decides what comes next: a shower or another chore first
-with this one after it, some quiet time, or nothing until tomorrow.
+with this one after it, some quiet time, or nothing until tomorrow. Finishing something brings the next
+one (whats_next.py).
 
 `ask` opens a question, `answer` handles an answer, and `settle` does what happens when you
 don't answer. Nothing here sends anything: the app reads the current question, and
@@ -26,6 +27,7 @@ from .possible import Possible
 from .sessions import Sessions
 from .asana.parse import parse_subtask_estimate
 from .timeutil import clock_time, is_quiet, quiet_end
+from .whats_next import WhatsNext
 from .workflows import WORKFLOWS
 
 log = logging.getLogger(__name__)
@@ -52,6 +54,8 @@ LABELS = {
     "in_progress": {"completed": "Done", "going": "Still going", "stop": "Stop for now", "running": "It's running",
                     "done": "Done"},
 }
+# "Next: Litter for 5 minutes?" A notification has room for the first three.
+NEXT = {"doing": "Start", "another": "Something else", "not_this": "Not this", "snooze": "Snooze"}
 
 
 @dataclass(frozen=True)
@@ -81,7 +85,7 @@ class NotStarted(Exception):
 def labels(q: dict) -> dict[str, str]:
     if q["kind"] == "workflow":   # each step has its own
         return workflows.choices(q["workflow_state"])
-    return LABELS[q["kind"]]
+    return NEXT if q["is_next"] else LABELS[q["kind"]]
 
 
 def options(q: dict) -> list[str]:
@@ -93,7 +97,7 @@ def options(q: dict) -> list[str]:
         ids.remove("no_plan" if q["about_video"] else "working")
     if q["kind"] in ("nudge", "time_up") and not q["snoozes_left"]:
         ids.remove("snooze")
-    if q["kind"] == "nudge" and not q["asked_for"]:
+    if q["kind"] == "nudge" and not (q["asked_for"] or q["is_next"]):
         ids.remove("another")
     if q["kind"] == "in_progress":
         # Something that isn't on your list can't be completed in Asana, only finished.
@@ -177,9 +181,10 @@ class Questions(Asker):
         super().__init__(phone)
         self.tz, self.workflows, self.bandit, self.morning = tz, engine, bandit, morning
         self.sessions = Sessions(self, tz)   # games and videos
+        self.next = WhatsNext(self, tz)
 
     @asynccontextmanager
-    async def _alone(self, conn):
+    async def alone(self, conn):
         """One change at a time: an answer, the timer loop and a second phone can all arrive at once."""
         async with conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock(hashtext('questions'))")
@@ -189,34 +194,39 @@ class Questions(Asker):
 
     async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
                     reasons: tuple[str, ...] = (), lasts: timedelta | None = None, why: str | None = None) -> UUID:
-        async with self._alone(conn):
+        async with self.alone(conn):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2,
                                   suggestion_id=suggestion_id, reasons=reasons, lasts=lasts, why=why)
 
     async def free(self, conn, now: datetime, kind: str = "free") -> UUID | None:
         """You're free: suggest something now. None if there's nothing to suggest. You asked, so quiet
         hours, rest and the other limits don't apply, but what you turned down today is left out."""
-        async with self._alone(conn):
-            found = await rules.suggestion(conn, now, self.tz, self.bandit, kind)
-            if found is None:
-                return None
-            unit, text = found.extra["unit"], views.phrase(found.extra["unit"])
-            if found.extra["getting_ahead"]:
-                text += f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
-            cur = await conn.execute(
-                "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES ('free', %s, %s, %s, %s, %s)"
-                " RETURNING id", (found.subject_key, now, text, unit.task["id"], unit.task["url"]))
-            suggestion = (await cur.fetchone())["id"]
-            await self.bandit.log_choice(conn, found, suggestion, now, kind)
-            return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
-                                  asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"), why="you're free")
+        async with self.alone(conn):
+            return await self.suggest(conn, now, kind, asked_for=True, why="you're free")
+
+    async def suggest(self, conn, now: datetime, kind: str, *, rule: str = "free", lead: str = "", **more) -> UUID | None:
+        """The choice between everything you can do now, by the model if it's live. None if there's nothing.
+        `rule` is what the suggestion is filed under, and `more` is for `ask`."""
+        found = await rules.suggestion(conn, now, self.tz, self.bandit, kind)
+        if found is None:
+            return None
+        unit, text = found.extra["unit"], lead + views.phrase(found.extra["unit"])
+        if found.extra["getting_ahead"]:
+            text += f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
+        cur = await conn.execute(
+            "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES (%s, %s, %s, %s, %s, %s)"
+            " RETURNING id", (rule, found.subject_key, now, text, unit.task["id"], unit.task["url"]))
+        suggestion = (await cur.fetchone())["id"]
+        await self.bandit.log_choice(conn, found, suggestion, now, kind)
+        return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
+                              lasts=await self._time(conn, "nudge_lasts_minutes"), **more)
 
     async def start(self, conn, id: UUID, gid: str, subtask: str | None, block_minutes: int | None, at: datetime,
                     now: datetime) -> dict:
         """You start a task yourself, at `at`. From then on it's the same as tapping "Doing it" on a nudge: it
         takes the place of what you were doing, and of a game's ring. The phone makes the id, so sending one
         twice starts it once."""
-        async with self._alone(conn):
+        async with self.alone(conn):
             cur = await conn.execute("SELECT 1 FROM questions WHERE id = %s", (id,))
             if await cur.fetchone() is None:
                 chore, at = await self._to_start(conn, gid, subtask, block_minutes, now), min(at, now)
@@ -245,7 +255,7 @@ class Questions(Asker):
             return await self.sessions.later(conn, s, chore, at, now)
         asked = q["asked_already"] or q["kind"] != "nudge"
         return await self.ask(conn, "nudge", chore, f"{chore.name}?", now, show_at=max(at, now),
-                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"],
+                              snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"], is_next=q["is_next"],
                               lasts=await self._time(conn, "nudge_lasts_minutes"))
 
     async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None, *, id: UUID | None = None,
@@ -285,7 +295,7 @@ class Questions(Asker):
     async def still_on_it(self, conn, now: datetime) -> None:
         """Ask about what's taking long, and once more if you don't answer. In quiet hours or a rest it only
         shows, without a sound, and isn't asked again."""
-        async with self._alone(conn):
+        async with self.alone(conn):
             cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND check_at <= %s", (now,))
             for q in await cur.fetchall():
                 if not await self.still_open(conn, _chore(q)):
@@ -391,7 +401,7 @@ class Questions(Asker):
         answer to an old question is ignored, with three exceptions: something you completed, a step of
         the laundry that hasn't moved on, and one that you gave before the question ran out. It's also
         ignored if what you completed couldn't be saved."""
-        async with self._alone(conn):
+        async with self.alone(conn):
             cur = await conn.execute("SELECT * FROM questions WHERE id = %s", (id,))
             q = await cur.fetchone()
             if q is None:
@@ -413,6 +423,12 @@ class Questions(Asker):
                 cur = await conn.execute("SELECT * FROM questions WHERE gid = %s AND doing_since = %s"
                                          " ORDER BY show_at DESC, created_at DESC LIMIT 1", (q["gid"], q["doing_since"]))
                 q = await cur.fetchone() or q
+            if q["kind"] == "nudge" and q["status"] == "replaced":   # asked again since
+                cur = await conn.execute(
+                    "SELECT * FROM questions WHERE status = 'open' AND kind = 'nudge' AND asked_again > %s AND gid = %s"
+                    " AND (subtask, block_minutes, suggestion_id) IS NOT DISTINCT FROM (%s, %s::int, %s::bigint)",
+                    (q["asked_again"], q["gid"], q["subtask"], q["block_minutes"], q["suggestion_id"]))
+                q = await cur.fetchone() or q
             if q["status"] == "open" or await self._in_time(conn, q, a, now):
                 if a.option not in options(q) and a.option != "stopped":
                     raise BadAnswer("That option isn't offered on this question.")
@@ -423,9 +439,13 @@ class Questions(Asker):
                     next_id = None if a.option == "keep" else await self.morning.after(conn, now, told)
                 else:
                     next_id = await getattr(self, f"_on_{q['kind']}")(conn, q, a, at, now, named)
+                if a.option == "stop" and next_id is None and q["session_id"] is None:
+                    await self.next.soon(conn, at)
             else:
                 named = next_id = None
                 accepted = a.option == "completed" and q["gid"] is not None and await self._complete(conn, q, a, at, now)
+            if accepted and a.option == "completed":
+                next_id = next_id or await self.whats_next(conn, now)
             following = await self.get(conn, next_id, now) if next_id else None
             reply = {"status": "accepted" if accepted else "ignored", "session": await self.sessions.current(conn),
                      "question": following}
@@ -438,6 +458,15 @@ class Questions(Asker):
             log.info("%s answered: %s%s%s", _called(q["kind"], id), a.option, "" if accepted else ", but it was too late",
                      f". Nothing else asks before {clock_time(until)}" if until else "")
             return reply
+
+    async def whats_next(self, conn, now: datetime) -> UUID | None:
+        """You've completed something. Whatever goes wrong here, that still counts."""
+        try:
+            async with self.alone(conn):
+                return await self.next.offer(conn, now)
+        except Exception:
+            log.exception("couldn't offer what's next")
+            return None
 
     async def _in_time(self, conn, q: dict, a: Answer, now: datetime) -> bool:
         """Whether you answered before this ran out, and it still fits. If so, what followed from your
@@ -501,7 +530,10 @@ class Questions(Asker):
             return await self._start(conn, q, chore, now)
         if a.option == "another":
             await self._respond(conn, q, "rerolled", "rerolled", now)
-            return await self.free(conn, now, "another")
+            lead = "Next: " if q["is_next"] else ""
+            return (await self.suggest(conn, now, "another", lead=lead, why="you asked for something else",
+                                       **{key: q[key] for key in ("asked_for", "is_next", "finished_id")})
+                    or await self.next.nothing_left(conn, now))
         if a.option == "snooze":
             key = "snooze_minutes" if q["snoozes_left"] == 2 else "second_snooze_minutes"
             until = at + await self._time(conn, key)
@@ -688,7 +720,7 @@ class Questions(Asker):
 
     async def reported(self, conn, device: str, report, now: datetime) -> None:
         """A watcher says what's in front."""
-        async with self._alone(conn):
+        async with self.alone(conn):
             if await watcher.save(conn, device, report, now):
                 await self.sessions.check(conn, now, last_words=device if report.stopping else None)
                 await self.sessions.keep_going(conn, now)
@@ -696,7 +728,7 @@ class Questions(Asker):
     async def settle(self, conn, now: datetime) -> None:
         """Close what ran out or no longer applies, and keep back what shouldn't show now. Safe to
         run any number of times."""
-        async with self._alone(conn):
+        async with self.alone(conn):
             await self.sessions.check(conn, now)   # first: after the PC was off, nothing old should ring
             cur = await conn.execute(
                 "UPDATE questions SET status = 'expired' WHERE status = 'open' AND expires_at <= %s RETURNING *", (now,))
@@ -709,6 +741,11 @@ class Questions(Asker):
             await conn.execute(   # it moved on some other way
                 "UPDATE questions q SET status = 'expired' FROM workflows w WHERE q.status = 'open' AND w.id = q.workflow_id"
                 " AND (w.closed_at IS NOT NULL OR (w.data->>'seq')::int <> q.workflow_seq)")
+            cur = await conn.execute(   # you hadn't finished that after all
+                "UPDATE questions q SET status = 'expired' WHERE status = 'open' AND finished_id IS NOT NULL"
+                " AND NOT EXISTS (SELECT 1 FROM crossed_off c WHERE c.id = q.finished_id) RETURNING id")
+            if await cur.fetchone() is not None:
+                await self.next.soon(conn, now)
             cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"
                                      " ORDER BY show_at, created_at", (now,))
             for q in await cur.fetchall():
