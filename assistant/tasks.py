@@ -7,10 +7,10 @@ from datetime import date, datetime, timezone
 PINNED_PROJECT = "Static Day"
 
 
-async def open_due_by(conn, day: date) -> list[dict]:
-    """Open tasks due on or before `day` (so overdue ones too)."""
+async def open_due(conn, day: date) -> list[dict]:
+    """Open tasks due on `day`."""
     cur = await conn.execute(
-        "SELECT * FROM task_list WHERE completed_at IS NULL AND due_on <= %s ORDER BY due_on, name", (day,))
+        "SELECT * FROM task_list WHERE completed_at IS NULL AND due_on = %s ORDER BY name", (day,))
     return await cur.fetchall()
 
 

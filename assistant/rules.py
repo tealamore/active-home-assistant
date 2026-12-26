@@ -83,11 +83,13 @@ async def r3_brief(conn, now, tz, workflow_lines: list[str]) -> list[Candidate]:
     if is_quiet(now, start, end, tz) or not begins <= local < begins + timedelta(hours=4):
         return []
     day = local.date()
-    items = await tasks.open_due_by(conn, day)
-    late = sum(t["due_on"] < day for t in items)
+    items = await tasks.open_due(conn, day)
     text = "Good morning. Nothing is due today."   # the app lists the tasks below it
     if items:
-        text = f"Good morning. {len(items)} task{'s' if len(items) > 1 else ''} today" + (f", {late} of them late." if late else ".")
+        text = f"Good morning. {len(items)} task{'s' if len(items) > 1 else ''} today."
+    # Only how many: they aren't today's. Anything older is ignored.
+    if left := len(await tasks.open_due(conn, day - timedelta(days=1))):
+        text += f" {left} {'is' if left == 1 else 'are'} left from yesterday."
     return [Candidate("r3", f"brief:{day}", " ".join([text, *workflow_lines]), extra={"tasks": items})]
 
 

@@ -68,24 +68,23 @@ async def test_the_day_changes_at_midnight_where_you_live(world):
     assert (await world.phone.http.get("/v1/tasks")).json()["day"] == DAY
     await world.tick(seconds=1)
     listed = await listing(world)
-    assert listed["day"] == "2026-12-13" and {t["due_on"] for t in listed["tasks"] + listed["others"]} == {DAY}
+    assert (listed["day"], listed["tasks"], listed["others"]) == ("2026-12-13", [], [])
 
 
 async def test_what_is_never_suggested_can_still_be_completed(world):
-    """Blocked, without an estimate, a heading whose parts are listed, pinned, or late."""
-    yesterday, asana = "2026-12-11", world.asana
+    """Blocked, without an estimate, a heading whose parts are listed, or pinned."""
+    asana = world.asana
     asana.add("20", "Taxes (30)", "Blocked: yes", due_on=DAY)
-    asana.add("21", "Call mom", due_on=yesterday)
-    asana.add("22", "Dust (10)", due_on=yesterday)
+    asana.add("21", "Call mom", due_on=DAY)
     asana.add("23", "Thesis (120)", due_on=DAY)
     asana.add("24", "Read a paper (30)", "Category: thesis", due_on=DAY)
     asana.add("25", "Garage (60)", "Subtasks:\n- [ ] find boxes", due_on=DAY)
     asana.add("26", "Tomorrow's", due_on="2026-12-13")
     await world.sync()
     listed = await listing(world)
-    assert {"Dust", "Read a paper"} <= set(labels(listed)) and all(t["pick"] for t in listed["tasks"])
+    assert "Read a paper" in labels(listed) and all(t["pick"] for t in listed["tasks"])
     assert [(t["gid"], t["blocked"], t["minutes"], t["due_on"]) for t in listed["others"]] == [
-        ("21", False, None, yesterday), ("25", False, 60, DAY), ("5", False, None, DAY), ("20", True, 30, DAY),
+        ("21", False, None, DAY), ("25", False, 60, DAY), ("5", False, None, DAY), ("20", True, 30, DAY),
         ("23", False, 120, DAY)]
     assert {t["pick"] for t in listed["others"]} == {None}
     assert set(listed["others"][0]) == set(listed["tasks"][0]) and not any(t["blocked"] for t in listed["tasks"])
@@ -118,14 +117,13 @@ async def test_completing_a_heading_leaves_its_parts(world):
         ("task", "23", 120), ("task", "24", 30)]
 
 
-async def test_a_late_task_with_the_start_of_the_day_on(world):
-    """It moves late tasks to today itself. One that stays on its date is yours to complete, and isn't suggested."""
-    async with world.pool.connection() as c:
-        await settings.put(c, "new_day", 1)
-    world.asana.add("22", "Dust (10)", "Bump: no", due_on="2026-12-11")
+async def test_what_is_past_due_is_not_on_the_list(world):
+    before = await listing(world)
+    for gid, name, notes in (("22", "Dust (10)", ""), ("23", "Call mom", ""), ("24", "Taxes (30)", "Blocked: yes")):
+        world.asana.add(gid, name, notes, due_on="2026-12-11")
     await world.sync()
-    listed = await listing(world)
-    assert "Dust" not in labels(listed) and "22" in {t["gid"] for t in listed["others"]}
+    assert await listing(world) == before
+    assert (await complete(world, task_gid="22")).json()["status"] == "completed"   # from an old question, say
 
 
 # ---------- completions ----------
