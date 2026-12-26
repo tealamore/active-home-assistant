@@ -284,14 +284,16 @@ async def test_asana_goes_down_right_after_finishing(world, monkeypatch):
     assert sorted(gid for gid, _ in world.asana.writes) == ["1", "2", "3"]
 
 
-async def test_asana_goes_down_halfway(world, monkeypatch):
+@pytest.mark.parametrize("error", [AsanaError("network error: ReadTimeout", transient=True), *(
+    AsanaError(f"Asana returned {status}", status=status) for status in (302, 401, 408))], ids=str)
+async def test_asana_goes_down_halfway(world, monkeypatch, error):
     """After the first change. It carries on from there, and nothing is changed twice."""
     client, put_task, calls = world.parts.asana, world.parts.asana._put, []
 
     async def flaky(gid, data):
         calls.append(gid)
         if len(calls) == 2:
-            raise AsanaError("network error: ReadTimeout", transient=True)
+            raise error
         await put_task(gid, data)
     await pomodoros(world, "part a (30x2)", "part a (30)", "part b (30x2)")
     monkeypatch.setattr(client, "_put", flaky)
@@ -357,12 +359,13 @@ async def test_a_bug_here_does_not_hold_up_your_timers(world, monkeypatch):
     assert await world.asked("timer") == ["Timer: water the plants"]
 
 
-async def test_asana_refuses_one_and_the_rest_go_on(world, monkeypatch):
+@pytest.mark.parametrize("status", [400, 403, 404])
+async def test_asana_refuses_one_and_the_rest_go_on(world, monkeypatch, status):
     put_task = world.parts.asana._put
 
     async def refuse(gid, data):
         if gid == "3":
-            raise AsanaError("Forbidden", status=403)
+            raise AsanaError(f"Asana returned {status}", status=status)
         await put_task(gid, data)
     monkeypatch.setattr(world.parts.asana, "_put", refuse)
     await midnight(world)

@@ -118,7 +118,8 @@ class Morning:
         self.new_day, self.asana, self.copy_asana, self.lock = new_day, asana, copy_asana, lock
 
     async def run(self, now: datetime) -> None:
-        """Once a day from 11 AM, or when the PC is back, but not after 3 PM."""
+        """Once a day from 11 AM, or when the PC is back. Not after 3 PM, unless yesterday's tasks wait for
+        your answer: tomorrow it's too late for those."""
         day = now.astimezone(self.tz).date()
         if self.asana is None:
             return
@@ -139,14 +140,16 @@ class Morning:
     async def _time_to(self, conn, now: datetime, day) -> bool:
         first, last = [datetime.combine(day, time(await settings.number(conn, key)), tzinfo=self.tz)
                        for key in ("add_up_hour", "add_up_until_hour")]
-        if not first <= now < last or not await self.asker.phone.shows(conn, "morning"):
+        if now < first or not await self.asker.phone.shows(conn, "morning"):
             return False
-        cur = await conn.execute("SELECT added_up_at, bumped_at FROM new_days WHERE day = %s", (day,))
+        cur = await conn.execute("SELECT added_up_at, bumped_at, too_many FROM new_days WHERE day = %s", (day,))
         today = await cur.fetchone()
         if today is not None and today["added_up_at"] is not None:
             return False
         if await settings.number(conn, "new_day") and (today is None or today["bumped_at"] is None):
             return False   # Asana is down, and the day isn't settled yet
+        if now >= last and not (today is not None and today["too_many"] and await left_over(conn, day)):
+            return False
         return (not is_quiet(now, *await settings.quiet_hours(conn), self.tz) and not await settings.resting(conn, now)
                 and await settings.waits_until(conn, now) is None)
 

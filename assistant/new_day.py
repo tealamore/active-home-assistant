@@ -33,6 +33,7 @@ from .asana.parse import display_name
 log = logging.getLogger(__name__)
 STARTS = time(0, 1)
 RETRY = timedelta(minutes=10)
+REFUSED = (400, 403, 404)   # about this one task. Anything else, like a key that expired, would stop them all
 
 
 async def mostly_done(conn, day: date, tz) -> list[dict]:
@@ -169,8 +170,8 @@ class NewDay:
                             await tasks.reschedule(conn, self.asana, task, change["to_on"], day, self.tz)
                         state = "done"
                     except AsanaError as e:
-                        if e.transient:
-                            raise
+                        if e.status not in REFUSED:
+                            raise AsanaError(str(e), transient=True) from None
                         log.warning("start of the day: Asana refused task %s: %s", change["task_gid"], e)
                 await conn.execute("UPDATE day_changes SET state = %s WHERE id = %s", (state, change["id"]))
 

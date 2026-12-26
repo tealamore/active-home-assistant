@@ -122,8 +122,8 @@ to move to tomorrow. That works with or without the above. It also lists what wa
 finished and moved, each with an Undo.
 
 It only touches tasks assigned to you. `Bump: no` in a description keeps a task on
-its date. If more than 10 would move at once, it asks you at 11 AM, and without an answer
-they stay on their date.
+its date. If more than 10 would move at once, it asks you at 11 AM, or as soon as it can
+later that day, until quiet hours begin. Without an answer they stay on their date.
 The minutes come from what you crossed off, never from ticked boxes.
 
 Before you turn it on, check how Asana treats one repeating task: move its date,
