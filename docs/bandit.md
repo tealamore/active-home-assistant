@@ -3,7 +3,9 @@
 Status: built (#31). It runs in shadow mode by default: the rules decide and
 the models learn. The app's settings put the models in charge (**learned**) or turn
 them off (**rules**). This document is the reference for how it works.
-It supersedes the hard weather and daylight rules proposed in issue #15.
+For chores outside, a plain rule comes first
+([`assistant/possible.py`](../assistant/possible.py)): never in the dark, or with rain, snow or a
+storm before they'd be done.
 
 ## Why
 
@@ -11,8 +13,7 @@ The first suggestion rule was a set of guesses written down as constants: only
 between 13:00 and 21:00, only after 2 hours of silence, at most 2 a day, and pick a
 task at random weighted by 60 / minutes. Today's
 ([`assistant/nudge.py`](../assistant/nudge.py)) are guesses too: when nothing's been
-crossed off for 90 minutes, and then every hour. Issue #15 would add more (no
-outdoor tasks in rain or after dark). Each guess is reasonable, but none of them is
+crossed off for 90 minutes, and then every hour. Each guess is reasonable, but none of them is
 learned from what actually happens when a nudge arrives.
 
 This design replaces those guesses with two small Bayesian models that learn
@@ -40,6 +41,7 @@ never explore past it):
 | Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row. Spacing above the floor is learned. |
 | What you answered | Not today means "not again today"; Snooze means "not for a while". |
 | Pickability (`blocked`, `Early: no`, `Gap:`, pinned, due window) | These are the user's own markers on the task. |
+| What can't be done now: at home while you're out, outside in the dark or in bad weather | You asked for it, and there's nothing to learn from mowing in the snow. This was a lean at first (the priors below still have it), which let a model that explores suggest it now and then. |
 
 **Not in scope, unchanged:** deadlines, the morning brief and stale workflows
 ([`assistant/rules.py`](../assistant/rules.py)). They are commitments with fixed times, not
@@ -200,11 +202,11 @@ else maps to `other`. A new category becomes its own feature only with a new
 encoder version, which rebuilds the model from the log (see
 [Adding features later](#adding-features-later)).
 
-**Weather.** From Open-Meteo, exactly as issue #15 designed it: free, no API
+**Weather.** From Open-Meteo, as issue #15 designed it: free, no API
 key, `LATITUDE`/`LONGITUDE` in `.env` (2 decimals), fetched at most hourly by
 a `weather` loop into a `weather_forecast` table, never called inline by the
-rules. A stale or missing forecast sets the `forecast_fresh` flag to 0 rather
-than blocking anything. Without coordinates, the feature is off and the flag
+rules. A stale or missing forecast sets the `forecast_fresh` flag to 0, and
+the plain rule takes it as no reason to hold anything back. Without coordinates, the feature is off and the flag
 is always 0.
 
 **Daylight** is computed locally with the standard NOAA sunrise equation (a
@@ -298,7 +300,7 @@ contrary evidence moves them.
 | Other hour buckets | -0.6 | outside the window |
 | Since last nudge: under 45 min, 45-120 min | -1.5, -1.2 | the 2-hour gap |
 | Nudges today: 2, 3 or more | -1.2, -1.5 | at most 2 a day |
-| category x rain, category x dark, for `outside` | -0.5 | issue #15's rules, as a lean rather than a ban |
+| category x rain, category x dark, for `outside` | -0.5 | a lean, for what the plain rule lets through: a chance of rain under 50% |
 
 **Choice:**
 
@@ -306,7 +308,7 @@ contrary evidence moves them.
 | --- | --- | --- |
 | Estimate in minutes | negative, matching 60 / minutes | the weighted pick favors short tasks |
 | Getting ahead | -0.2 | due-today tasks first, as `pick.candidates` does |
-| category x rain, category x dark, for `outside` | -0.5 | issue #15 |
+| category x rain, category x dark, for `outside` | -0.5 | the same |
 | Everything else | 0 | no opinion |
 
 A unit test (`tests/test_bandit_shadow.py`) checks that the prior alone

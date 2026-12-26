@@ -247,12 +247,19 @@ in Asana or Obsidian is noticed by comparing each sync with the one before it.
 Nudges wait for a while after each one, and the start of the day counts the
 minutes from it.
 
-With `LATITUDE` and `LONGITUDE` set in `.env` (two decimals is enough), it
-fetches an hourly rain forecast from Open-Meteo once an hour, for the learned
-suggestions in [docs/bandit.md](docs/bandit.md). The coordinates go only to
-Open-Meteo. The status has when the forecast was last updated. A forecast more
-than 3 hours old counts as unknown, never as dry. Leave both empty to turn
-weather off.
+### Outside chores
+
+A task in the category `outside` isn't suggested when it's dark, or would be before it's done, or
+when there's rain, snow or a storm by then. A chance of rain counts from 50% (`rain_percent`). This
+goes for everything above too: nudges, **I'm free**, a game's chores and the evening reminder,
+which then says "1 more is outside, and it's dark." The task stays on your list, so you can still
+start it yourself.
+
+It needs `LATITUDE` and `LONGITUDE` in `.env` (two decimals is enough). With them it works out
+sunrise and sunset by itself, and fetches an hourly forecast from Open-Meteo once an hour, which the
+learned suggestions in [docs/bandit.md](docs/bandit.md) use as well. The coordinates go only to
+Open-Meteo. The status has when the forecast was last updated. A forecast more than 3 hours old
+counts as unknown, and then it's suggested. Leave both empty to turn weather and daylight off.
 
 ## Back up
 

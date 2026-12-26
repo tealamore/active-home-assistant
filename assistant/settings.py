@@ -11,6 +11,7 @@ from .timeutil import parse_clock
 # Every number that can be changed without touching code: a row in the settings table with
 # the same key replaces the default here.
 NUMBERS = {
+    "rain_percent": 50,                  # a chance of rain from here on keeps chores outside from being suggested
     "undo_seconds": 30,                  # to take back a completion before Asana hears of it
     "running_minutes": 120,              # how long a machine you started is left alone, before asking about it
     "explore_percent": 10,               # how often the rules do something else on purpose

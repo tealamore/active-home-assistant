@@ -246,9 +246,9 @@ class Sessions:
             return quiet_end(now, start, end, self.tz)
         return await settings.rest_until(conn) if await settings.resting(conn, now) else None
 
-    async def _top(self, conn, now: datetime) -> Chore:
-        """The first chore on the list you'd choose from, without what you put off for today."""
-        units, _ = await pick.candidates(conn, now, self.tz)
+    async def _top(self, conn, now: datetime, at: datetime) -> Chore:
+        """The first chore on the list you'd choose from, without what you put off for today or can't do at `at`."""
+        units, _ = await pick.candidates(conn, now, self.tz, self.questions.bandit.location, at)
         fine = {(u.task["external_id"], u.subtask) for u in units}
         for t in await views.choices(conn, now, self.tz):
             if (t["gid"], t["pick"]["subtask"]) in fine:
@@ -259,7 +259,7 @@ class Sessions:
                    heads_up_at: datetime | None = None, asked_already: bool = False) -> None:
         """Set the next ring, in place of the last one. No chore means the one at the top of the list."""
         await self._drop_ring(conn, s)
-        chore = chore or await self._top(conn, now)
+        chore = chore or await self._top(conn, now, at)
         id = await self.questions.ask(conn, "time_up", chore, text_of(chore), now, alert="ring", show_at=max(at, now),
                                       lasts=await self._minutes(conn, "ring_minutes"), snoozes_left=snoozes_left,
                                       asked_already=asked_already, session_id=s["id"])
@@ -397,8 +397,8 @@ class Sessions:
         return (await cur.fetchone())["n"] >= await settings.number(conn, "ignored_rings")
 
     async def keep_going(self, conn, now: datetime) -> None:
-        """Keep the next ring true: its chore may be crossed off by now, or you've left home, and one without a
-        plan doesn't ring in quiet hours."""
+        """Keep the next ring true: its chore may be crossed off by now, or you've left home or rain is coming,
+        and one without a plan doesn't ring in quiet hours."""
         s = await self._open(conn)
         if s is None or s["ring_question_id"] is None or s["closed"]:
             return
@@ -413,7 +413,7 @@ class Sessions:
                 return
             await self.ring(conn, s, s["ring_at"], None, now, snoozes_left=q["snoozes_left"], heads_up_at=s["heads_up_at"],
                             asked_already=q["asked_already"])
-        elif q["show_at"] > now and not q["asked_already"] and await self.questions.why_not(conn, chore, now):
+        elif q["show_at"] > now and not q["asked_already"] and await self.questions.why_not(conn, chore, now, s["ring_at"]):
             # Another one, unless you put this one off yourself.
             await self.ring(conn, s, s["ring_at"], None, now, snoozes_left=q["snoozes_left"], heads_up_at=s["heads_up_at"])
         elif not s["planned"] and q["show_at"] <= now and q["told_at"] is None:
