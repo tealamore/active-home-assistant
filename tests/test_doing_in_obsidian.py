@@ -100,6 +100,19 @@ async def test_doing_it_on_a_nudge_shows_too(world):
     assert (await doing(world))["gid"] == "4"
 
 
+async def test_exactly_as_the_plugin_sends_it(world):
+    """obsidian-asana, src/asana/api.ts: JSON.stringify and new Date().toISOString()."""
+    http, headers = world.plugin.http, {"Content-Type": "application/json"}
+    id, moment = "0b8f1c1e-5a35-4f0e-9d38-2f6a3c1d9e10", world.clock.now.strftime("%Y-%m-%dT%H:%M:%S.123Z")
+    r = await http.post("/doing", headers=headers, content=(
+        '{"data":{"id":"%s","gid":"3","subtask":"read (30)","started_at":"%s"}}' % (id, moment)))
+    assert (r.status_code, r.json()["data"]["id"]) == (200, id)
+    r = await http.put(f"/doing/{id}", headers=headers, content=(
+        '{"data":{"answer_id":"7d1b0f52-1c0e-4b52-8a53-6f0f3d2a4b11","option":"completed","answered_at":"%s"}}' % moment))
+    assert (r.status_code, r.json()) == (200, {"data": None})
+    assert await record(world) == [("subtask", "read (30)")]
+
+
 async def test_never_two_at_once(world):
     first = await start_in_app(world, "2")
     task = await start(world, "4")
@@ -278,6 +291,8 @@ async def test_what_was_waiting_on_it_reaches_the_phone(world):
 
 
 async def test_in_a_game_it_is_the_break(world):
+    async with world.pool.connection() as c:
+        await settings.let_go(c, "out")   # then nothing asks about a game either
     await ringing(world, "120")
     task = await start(world, "4")
     session, asked = await now(world)
