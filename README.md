@@ -168,8 +168,8 @@ a task's name.
 - **Finished in the app:** the next one is there at once. In Obsidian it takes half a minute, and in
   Asana itself up to 10 minutes, because that's how often it's copied.
 - **You don't answer:** it asks about the same one again every 15 minutes (`nudge_again_minutes`), in place
-  of the last, so there's never more than one. If you can't do it any more, like an at-home task once
-  you're out, it picks another.
+  of the last, so there's never more than one. If it wouldn't suggest that one any more, because you've
+  moved it to another day, blocked it or gone out, say, it picks another.
 - **Something else:** another one each time. With today's all passed over, it offers what's due in the
   next 7 days, and then says that's everything. After 15 minutes it goes through them again, today's first.
 - **Stop for now:** it offers something 15 minutes later.
