@@ -50,7 +50,7 @@ async def start(world, kind="laundry"):
 async def activity(world) -> list[dict]:
     r = (await world.phone.http.get("/v1/activity")).json()
     assert set(r) == {"workflows", "timers"} and all(
-        set(w) == {"id", "kind", "text", "due_at", "question_id"} for w in r["workflows"])
+        set(w) == {"id", "kind", "text", "due_at", "waits_for_you", "question_id"} for w in r["workflows"])
     return r["workflows"]
 
 
@@ -71,7 +71,8 @@ async def test_a_whole_load_in_the_app(world):
     reply = await start(world)
     due = (world.clock.now + timedelta(minutes=2)).strftime(UTC)
     assert reply == {"started": True, "workflow": {
-        "id": reply["workflow"]["id"], "kind": "laundry", "text": "Washing", "due_at": due, "question_id": None}}
+        "id": reply["workflow"]["id"], "kind": "laundry", "text": "Washing", "due_at": due, "waits_for_you": False,
+        "question_id": None}}
     assert await start(world) == {**reply, "started": False}
 
     await world.tick(minutes=2)
@@ -81,7 +82,8 @@ async def test_a_whole_load_in_the_app(world):
                                  {"id": "snooze", "label": "Snooze 15m"}]
     assert [p["data"]["id"] for p in world.sent] == [washed["id"]]
     assert (await activity(world))[0] | {"id": 0} == {
-        "id": 0, "kind": "laundry", "text": "Washer's done.", "due_at": None, "question_id": washed["id"]}
+        "id": 0, "kind": "laundry", "text": "Washer's done.", "due_at": None, "waits_for_you": False,
+        "question_id": washed["id"]}
 
     assert await world.phone.answer(washed, "dryer") is None
     assert (await activity(world))[0]["text"] == "Drying" and await listed(world) == []

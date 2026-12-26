@@ -35,6 +35,7 @@ async def world(conn, google):
     async with live_world(conn, tasks, firebase=google) as w:
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, MACHINES)   # no nudges
+        w.parts.service.workflows.overrides = {}   # the live world's are 2 minutes
         await put(w, "wash_minutes", 60)
         await put(w, "dry_minutes", 60)
         await is_home(w, True)
@@ -262,7 +263,7 @@ async def test_the_alarm_comes_before_the_offer(world, answered):
     came = []
     for minute in range(1, 21):
         await world.tick(minutes=1)
-        for text, in await rows(world, "SELECT text FROM questions ORDER BY created_at")[len(came):]:
+        for text, in (await rows(world, "SELECT text FROM questions ORDER BY created_at"))[len(came):]:
             came.append((minute, text))
         if answered and came and minute == 3:
             await answer(world, "hang")
