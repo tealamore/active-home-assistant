@@ -300,11 +300,22 @@ async def many_late(world):
 
 async def test_more_than_ten_late_tasks(world):
     q, late = await many_late(world)
-    assert q["text"] == "12 tasks are from earlier days. Move them all to today?"
+    assert q["text"] == "12 tasks are left over. Move them all to today?"
     assert len(late) == 12 and ids(q) == ["bump", "keep"]
     after = await answer(world, q, "bump", task_gids=late)
     assert len(world.asana.writes) == 12
     assert after["text"].startswith("Today adds up to 11 h 50 min.") and len(after["changes"]) == 12
+
+
+@pytest.mark.parametrize("hours, asks", [(17, True), (22, True), (23, False)])   # quiet from 10:30 PM
+async def test_the_pc_comes_on_late_with_more_than_ten(world, hours, asks):
+    """Tomorrow it's too late for these, so 3 PM doesn't count."""
+    for n in range(10, 22):
+        world.asana.add(str(n), f"Old {n} (5)", due_on=SAT)
+    await put(world, "new_day", 1)
+    await eleven(world, hours=hours - 10)
+    q = await world.phone.current()
+    assert (q["text"] if q else None) == ("12 tasks are left over. Move them all to today?" if asks else None)
 
 
 async def test_only_the_late_tasks_you_ticked_move(world):

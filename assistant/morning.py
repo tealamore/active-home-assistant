@@ -3,7 +3,7 @@
 Each task due today counts by the time left on it: its own estimate less the minutes done, or, with
 no estimate of its own, its open subtasks. Over 10 hours it suggests the fewest tasks to move to
 tomorrow. The same question lists what the start of the day changed, with an Undo for each, and asks
-about late tasks when there were too many to move without asking.
+about yesterday's tasks when there were too many to move without asking.
 """
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ async def compose(conn, now: datetime, tz) -> Message | None:
     if await cur.fetchone() is not None:
         late = await left_over(conn, day)
         if late:
-            return Message(f"{len(late)} tasks are from earlier days. Move them all to today?", "normal",
+            return Message(f"{len(late)} tasks are left over. Move them all to today?", "normal",
                            [t["external_id"] for t in late])
     due = await time_left(conn, now, tz)
     total, limit = sum(t["left"] for t in due), await settings.number(conn, "day_limit_minutes")
@@ -118,7 +118,8 @@ class Morning:
         self.new_day, self.asana, self.copy_asana, self.lock = new_day, asana, copy_asana, lock
 
     async def run(self, now: datetime) -> None:
-        """Once a day from 11 AM, or when the PC is back, but not after 3 PM."""
+        """Once a day from 11 AM, or when the PC is back. Not after 3 PM, unless yesterday's tasks wait for
+        your answer: tomorrow it's too late for those."""
         day = now.astimezone(self.tz).date()
         if self.asana is None:
             return
@@ -139,14 +140,16 @@ class Morning:
     async def _time_to(self, conn, now: datetime, day) -> bool:
         first, last = [datetime.combine(day, time(await settings.number(conn, key)), tzinfo=self.tz)
                        for key in ("add_up_hour", "add_up_until_hour")]
-        if not first <= now < last or not await self.asker.phone.shows(conn, "morning"):
+        if now < first or not await self.asker.phone.shows(conn, "morning"):
             return False
-        cur = await conn.execute("SELECT added_up_at, bumped_at FROM new_days WHERE day = %s", (day,))
+        cur = await conn.execute("SELECT added_up_at, bumped_at, too_many FROM new_days WHERE day = %s", (day,))
         today = await cur.fetchone()
         if today is not None and today["added_up_at"] is not None:
             return False
         if await settings.number(conn, "new_day") and (today is None or today["bumped_at"] is None):
             return False   # Asana is down, and the day isn't settled yet
+        if now >= last and not (today is not None and today["too_many"] and await left_over(conn, day)):
+            return False
         return (not is_quiet(now, *await settings.quiet_hours(conn), self.tz) and not await settings.resting(conn, now)
                 and await settings.waits_until(conn, now) is None)
 

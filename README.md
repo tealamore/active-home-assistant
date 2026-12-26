@@ -107,9 +107,10 @@ backs up the database first, and goes back if a new version doesn't answer.
 
 ## The start of each day
 
-At 12:01 AM the assistant can finish tasks from earlier days that got two thirds
-of their estimate or more, and move the other open ones to today. **It's off
-until you turn it on**, because it changes Asana by itself:
+At 12:01 AM the assistant can finish yesterday's tasks that got two thirds of their
+estimate or more, and move the other open ones to today. Anything older is ignored, also
+if the PC was off for a few days. **It's off until you turn it on**, because it changes
+Asana by itself:
 
 ```sh
 docker compose exec assistant python -m assistant.new_day       # what it would do now
@@ -121,7 +122,8 @@ to move to tomorrow. That works with or without the above. It also lists what wa
 finished and moved, each with an Undo.
 
 It only touches tasks assigned to you. `Bump: no` in a description keeps a task on
-its date. If more than 10 would move at once, it leaves them for you to decide.
+its date. If more than 10 would move at once, it asks you at 11 AM, or as soon as it can
+later that day, until quiet hours begin. Without an answer they stay on their date.
 The minutes come from what you crossed off, never from ticked boxes.
 
 Before you turn it on, check how Asana treats one repeating task: move its date,
