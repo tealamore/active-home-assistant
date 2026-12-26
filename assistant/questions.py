@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
 from .sessions import Sessions
+from .asana.parse import parse_subtask_estimate
 from .timeutil import clock_time, is_quiet, quiet_end
 from .workflows import WORKFLOWS
 
@@ -69,6 +70,10 @@ class NoQuestion(Exception):
     pass
 
 
+class NotStarted(Exception):
+    """This task can't be started, or it was started too long ago to still be going."""
+
+
 def labels(q: dict) -> dict[str, str]:
     if q["kind"] == "workflow":   # each step has its own
         return workflows.choices(q["workflow_state"])
@@ -113,12 +118,12 @@ class Asker:
         self.phone = phone
 
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
-                  then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
+                  then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None, id: UUID | None = None,
                   reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (), why: str | None = None, **more) -> UUID:
         """Open a question. `why` is for the log. One that shows now takes the place of an earlier one about the same thing,
         but not of the reminder that another chore should be done by now: nothing else would tell you.
         `more` is for columns that only some kinds use."""
-        id, show_at = uuid4(), show_at or now
+        id, show_at = id or uuid4(), show_at or now
         chore, after = chore or Chore(None, ""), then or Chore(None, None)
         row = {"id": id, "kind": kind, "alert": alert, "text": text, "created_at": now, "show_at": show_at,
                "expires_at": show_at + lasts if lasts else None, **more,
@@ -199,6 +204,33 @@ class Questions(Asker):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
                                   asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"), why="you're free")
 
+    async def start(self, conn, id: UUID, gid: str, subtask: str | None, block_minutes: int | None, at: datetime,
+                    now: datetime) -> dict:
+        """You start a task yourself, at `at`. From then on it's the same as tapping "Doing it" on a nudge: it
+        takes the place of what you were doing, and of a game's ring. The phone makes the id, so sending one
+        twice starts it once."""
+        async with self._alone(conn):
+            cur = await conn.execute("SELECT 1 FROM questions WHERE id = %s", (id,))
+            if await cur.fetchone() is None:
+                chore, at = await self._to_start(conn, gid, subtask, block_minutes, now), min(at, now)
+                if at + await self._doing_time(conn, chore) <= now:
+                    raise NotStarted("That was too long ago to still be going.")
+                s = await self.sessions.on_a_break(conn)
+                await self._start(conn, {"session_id": s and s["id"], "suggestion_id": None}, chore, now, id=id, since=at,
+                                  why="you started it yourself")
+        return await self.get(conn, id, now)
+
+    async def _to_start(self, conn, gid: str, subtask: str | None, block_minutes: int | None, now: datetime) -> Chore:
+        task = await tasks.by_gid(conn, gid)
+        if task is None or not await self.still_open(conn, Chore(gid, "", subtask)):
+            raise NotStarted("That isn't on the list any more.")
+        for unit in pick.units(task, now.astimezone(self.tz).date()):
+            if (unit.subtask, unit.block_minutes) == (subtask, block_minutes):
+                return Chore.of(unit)
+        if block_minutes is not None:
+            raise NotStarted("That task has no such block.")
+        return Chore(gid, pick.name_of(task, subtask), subtask)   # with no estimate, say
+
     async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
         """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way.
         In a game it rings then."""
@@ -210,15 +242,27 @@ class Questions(Asker):
                               snoozes_left=snoozes_left, asked_already=asked, suggestion_id=q["suggestion_id"],
                               lasts=await self._time(conn, "nudge_lasts_minutes"))
 
-    async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
-        """You're doing it: a quiet note until you say how it went."""
+    async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None, *, id: UUID | None = None,
+                     since: datetime | None = None, why: str | None = None) -> UUID:
+        """You're doing it, `since` then or now: a quiet note until you say how it went."""
         q = await self._during(conn, q)
         s = await self.sessions.of(conn, q)
         if s is not None:
             await self.sessions.pause(conn, s)
         text = f"{chore.name} first." if then else f"Paused for {chore.name}" if s else f"Doing: {chore.name}"
         return await self.ask(conn, "in_progress", chore, text, now, alert="silent", then=then, session_id=s and s["id"],
-                              lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
+                              lasts=await self._doing_time(conn, chore), suggestion_id=q["suggestion_id"],
+                              id=id, show_at=since, why=why)
+
+    async def _doing_time(self, conn, chore: Chore) -> timedelta:
+        """How long a chore may take before its note goes away and something else may ask: a while longer than
+        its estimate, and an hour if that's more. A mistyped estimate can't keep everything quiet for days."""
+        least, task = await self._time(conn, "in_progress_minutes"), chore.gid and await tasks.by_gid(conn, chore.gid)
+        if not task:
+            return least
+        minutes = chore.block_minutes or (parse_subtask_estimate(chore.subtask)[0] if chore.subtask else task["minutes"])
+        most = await self._time(conn, "longest_in_progress_minutes")
+        return max(least, min(timedelta(minutes=minutes or 0) + await self._time(conn, "over_estimate_minutes"), most))
 
     async def _during(self, conn, q: dict) -> dict:
         """The question, as part of the game that's on: you may have tapped "I'm free" while playing, and the

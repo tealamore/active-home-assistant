@@ -147,8 +147,10 @@ deadline's reminder goes away after a day, the brief after 16 hours and the even
 
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
 your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes
-while you're doing a chore. Only a machine that's done, your own timers, the morning brief and the
-last hour before a set time get through.
+while you're doing a chore: after **Doing it**, or when you start one yourself with **Start** beside it
+in the app. That lasts until you say how it went, or for half an hour more than its estimate, an
+hour at least. Only a machine that's done, your own timers, the morning brief and the last hour
+before a set time get through.
 
 **To see why it asked, or why it didn't**, run `docker compose logs --since 3h assistant`. It has
 a line for each question, what you answered and until when that holds the others off, and never

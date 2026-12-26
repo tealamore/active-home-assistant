@@ -37,6 +37,7 @@ class Unit:
     block_minutes: int | None = None   # set for one chunk of a trackable task
     self_running: bool = False
     later_step: bool = False     # it comes after starting a machine: "Switch laundry"
+    ready: bool = True           # false while its machine is running, or before the load has got that far
 
     @property
     def subject_key(self) -> str:
@@ -102,7 +103,11 @@ class Machines:
         return None
 
     def place(self, unit: Unit) -> bool:
-        """Whether this can be done now. Marks it if it runs by itself once started."""
+        """Whether this can be done now. Marks that on it, and if it runs by itself once started."""
+        unit.ready = self._ready(unit)
+        return unit.ready
+
+    def _ready(self, unit: Unit) -> bool:
         machine = self.of(unit)
         if machine is None:
             return True

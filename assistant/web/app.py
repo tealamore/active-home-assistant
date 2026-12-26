@@ -9,7 +9,7 @@ from starlette.routing import Route
 
 from .. import adding, completion, push, scheduler, views
 from ..morning import AsanaDown
-from ..questions import Answer, BadAnswer, NoQuestion, Questions
+from ..questions import Answer, BadAnswer, NoQuestion, NotStarted, Questions
 from ..workflows import WORKFLOWS
 from . import fields
 from .server import ApiError, bad_field, read_json, route
@@ -85,8 +85,9 @@ class App:
             raise ApiError(409, "not_added", str(e)) from None
         return {"status": "added" if added else "saved"}
 
-    async def complete(self, request: Request):
-        data, now = await read_json(request), request.app.state.now()
+    @staticmethod
+    def _part(data: dict) -> tuple[str, str | None, int | None]:
+        """What's being started or completed: a task, one subtask of it, or one block."""
         gid = fields.gid(data.get("task_gid"), "task_gid")
         if gid is None:
             raise bad_field("task_gid is needed.")
@@ -94,6 +95,22 @@ class App:
         block = fields.whole(data.get("block_minutes"), "block_minutes", 1, 24 * 60)
         if subtask is not None and block is not None:
             raise bad_field("Send subtask or block_minutes, not both.")
+        return gid, subtask, block
+
+    async def start(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        id, at = fields.uuid(data.get("id"), "id"), fields.moment(data.get("started_at"), "started_at")
+        part = self._part(data)
+        async with request.app.state.pool.connection() as conn:
+            await self.questions.settle(conn, now)
+            try:
+                return {"question": await self.questions.start(conn, id, *part, at, now)}
+            except NotStarted as e:
+                raise ApiError(409, "not_started", str(e)) from None
+
+    async def complete(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        gid, subtask, block = self._part(data)
         async with request.app.state.pool.connection() as conn:
             saved = await self._try(completion.save(
                 conn, id=fields.uuid(data.get("id"), "id"), via="app", gid=gid, subtask=subtask, block_minutes=block,
@@ -201,6 +218,7 @@ def routes(questions: Questions, adder: adding.Adder) -> list[Route]:
             route("POST", "/v1/questions/{id}/answer", "app", app.answer),
             route("GET", "/v1/tasks", "app", app.tasks),
             route("POST", "/v1/tasks", "app", app.add_task),
+            route("POST", "/v1/starts", "app", app.start),
             route("POST", "/v1/completions", "app", app.complete),
             route("DELETE", "/v1/completions/{id}", "app", app.undo),
             route("PUT", "/v1/device", "app", app.device),
