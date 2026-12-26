@@ -305,7 +305,7 @@ NAMES = ENC.names()
 
 
 def context(hour, **extra):
-    raw = {"local_hour": hour, "weekday": 2, "minutes_since_nudge": 180, "nudges_today": 1, "daily_cap": 6,
+    raw = {"local_hour": hour, "weekday": 2, "minutes_since_nudge": 180, "nudges_today": 1,
            "daylight_known": True, "dark": hour >= 17 or hour < 7, "forecast_fresh": True,
            "precip_prob_3h": 0.0}
     raw.update(extra)

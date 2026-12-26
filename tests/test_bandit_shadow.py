@@ -226,20 +226,29 @@ def test_slot_start(minute, expected):
 # ---------- the raw context ----------
 
 async def test_base_context_fatigue_counts_today_only(conn):
-    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES ('r4', 'a', %s)",
+    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES ('nudge', 'a', %s)",
                        (at(23, day=11),))
     raw = await base_context(conn, at(9), CHI, None)
     assert raw["nudges_today"] == 0 and "minutes_since_nudge" not in raw
     await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at, response, responded_at)"
-                       " VALUES ('r4', 'b', %s, 'dismissed', %s), ('r1:3h', 'c', %s, 'none', NULL)",
+                       " VALUES ('nudge', 'b', %s, 'dismissed', %s), ('r1:3h', 'c', %s, 'none', NULL)",
                        (at(8), at(8, 1), at(8, 30)))
     await conn.execute("UPDATE suggestions SET critical = true WHERE rule = 'r1:3h'")
     raw = await base_context(conn, at(9), CHI, None)
     assert raw["nudges_today"] == 1 and raw["minutes_since_nudge"] == 60.0   # critical ones don't count
-    assert raw["recent_negative"] == 1 and raw["daily_cap"] == 6
+    assert raw["recent_negative"] == 1
     cur = await conn.execute("SELECT id FROM suggestions WHERE subject_key = 'b'")
     excluded = await base_context(conn, at(9), CHI, None, exclude_suggestion=(await cur.fetchone())["id"])
     assert excluded["nudges_today"] == 0 and "minutes_since_nudge" not in excluded
+
+
+@pytest.mark.parametrize("rule, counts", [("nudge", True), ("r1:24h", True), ("r5", True), ("r2", False), ("r3", False),
+                                          ("free", False), ("app", False)])
+async def test_what_counts_as_a_nudge(conn, rule, counts):
+    """Not the brief and the evening's, which come every day, nor what you asked for yourself."""
+    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES (%s, 'a', %s)", (rule, at(8)))
+    raw = await base_context(conn, at(9), CHI, None)
+    assert (raw["nudges_today"], raw.get("minutes_since_nudge")) == ((1, 60.0) if counts else (0, None))
 
 
 async def test_base_context_weather_and_daylight(conn):
@@ -271,7 +280,7 @@ ENC = Encoder(("outside", "home"))
 
 
 def ctx(hour, since=None, today=0, **extra):
-    raw = {"local_hour": hour, "weekday": 2, "nudges_today": today, "daily_cap": 6, "category": "home",
+    raw = {"local_hour": hour, "weekday": 2, "nudges_today": today, "category": "home",
            "minutes": 15, "daylight_known": True, "dark": False, "minutes_to_sunset": 120}
     raw.update(extra)
     if since is not None:
@@ -293,7 +302,8 @@ def test_timing_prior_reproduces_the_first_rule():
         assert send_rate(model, ctx(hour)) < 0.1, hour               # outside the window
     assert send_rate(model, ctx(15, since=30, today=1)) < 0.1         # too soon after a nudge
     assert send_rate(model, ctx(15, since=100, today=1)) < 0.1        # inside the 2-hour gap
-    assert send_rate(model, ctx(15, since=300, today=2)) < 0.1        # R4's 2 a day already sent
+    for today in (2, 3, 12):
+        assert send_rate(model, ctx(15, since=125, today=today)) > 0.9, today   # it starts without a daily limit
 
 
 def test_choice_prior_favors_short_tasks_and_leans_against_rain_outdoors():

@@ -41,7 +41,7 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=TEN, firebase=google) as w:
         w.phone = Phone(w)
         await connect(w)
-        await put(w, "nudges_a_day", 0)
+        await put(w, "nudges", 0)
         yield w
 
 
