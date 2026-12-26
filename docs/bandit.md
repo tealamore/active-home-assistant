@@ -60,8 +60,10 @@ The names are what the `rule` column of `suggestions` holds, `r1` with how long 
 | `r5` | "Still going?" for something like laundry | Once, after it's been open for a day | Yes |
 
 Old rows can mean something else: before #66, `r2` was a list of late tasks at 10 AM, and before #69,
-`r1:9`, `r1:18` and `r1:eve` were for tasks with only a date. What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say `nudge`, and it has
-limits of its own (above).
+`r1:9`, `r1:18` and `r1:eve` were for tasks with only a date.
+
+What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say
+`nudge`, and it has limits of its own (above).
 
 ## The two decisions
 
