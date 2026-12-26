@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 
 from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
+from .possible import Possible
 from .sessions import Sessions
 from .asana.parse import parse_subtask_estimate
 from .timeutil import clock_time, is_quiet, quiet_end
@@ -201,7 +202,7 @@ class Questions(Asker):
                 return None
             unit, text = found.extra["unit"], views.phrase(found.extra["unit"])
             if found.extra["getting_ahead"]:
-                text += f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
+                text += views.getting_ahead(unit)
             cur = await conn.execute(
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES ('free', %s, %s, %s, %s, %s)"
                 " RETURNING id", (found.subject_key, now, text, unit.task["id"], unit.task["url"]))
@@ -349,7 +350,9 @@ class Questions(Asker):
         elif q["kind"] == "brief":
             shown = await self._asked_about(conn, q["id"], now)
         elif q["kind"] in ("blocked_by", "pick_chore"):   # for blocked_by, the ones that could have to come first
-            shown = [t for t in await views.choices(conn, now, self.tz)
+            s = await self.sessions.of(conn, q) if q["kind"] == "pick_chore" else None
+            possible = s and await Possible.load(conn, now, self.bandit.location, s["ring_at"])
+            shown = [t for t in await views.choices(conn, now, self.tz, possible=possible)
                      if (t["gid"], t["pick"]["subtask"]) != (chore.gid, chore.subtask)]
         elif q["kind"] != "after_blocker" and chore.gid is not None:
             shown = await views.one(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes)
@@ -552,7 +555,7 @@ class Questions(Asker):
 
     async def _offer_tiny(self, conn, q: dict, now: datetime) -> UUID | None:
         longest = await settings.number(conn, "tiny_minutes")
-        units, _ = await pick.candidates(conn, now, self.tz)
+        units, _ = await pick.candidates(conn, now, self.tz, self.bandit.location)
         tiny = pick.choose([u for u in units if u.minutes and u.minutes <= longest])
         if tiny is None:
             return None
@@ -642,7 +645,7 @@ class Questions(Asker):
         s = await self.sessions.of(conn, q)
         if s is not None:   # back to the game
             return await self.sessions.resume(conn, s, now)
-        units, ahead = await pick.candidates(conn, now, self.tz)
+        units, ahead = await pick.candidates(conn, now, self.tz, self.bandit.location)
         needs_you = pick.choose([u for u in units if not u.self_running and u.task["external_id"] != q["gid"]])
         if needs_you is None or ahead:
             return None
@@ -675,6 +678,11 @@ class Questions(Asker):
         if task is None or task["completed_at"] is not None:
             return False
         return chore.subtask is None or any(s["text"] == chore.subtask and not s["done"] for s in task["subtasks"])
+
+    async def why_not(self, conn, chore: Chore | None, now: datetime, at: datetime | None = None) -> str | None:
+        """Why this chore can't be done now (or at `at`), or None if it can. What you typed yourself always can."""
+        unit = await views.part(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes) if chore and chore.gid else None
+        return unit and (await Possible.load(conn, now, self.bandit.location, at)).why_not(unit)
 
     # ---------- when nobody answers ----------
 
@@ -715,6 +723,10 @@ class Questions(Asker):
                 elif came_back and (later := await self._not_before(conn, now, q["kind"])) is not None:
                     await conn.execute("UPDATE questions SET show_at = %s, expires_at = expires_at + (%s - show_at)"
                                        " WHERE id = %s", (later, later, q["id"]))
+                elif came_back and q["kind"] == "nudge" and (why := await self.why_not(conn, _chore(q), now)):
+                    # Let go of, not kept for later: one that waits would hold back the nudges that you can do.
+                    log.info("%s didn't come back: %s", _called(q["kind"], q["id"]), why)
+                    await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
                 elif came_back and q["kind"] == "nudge":   # it replaces what was showing, as a new one does
                     # Of several that come back at once, the one you put off last stays.
                     await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"
