@@ -356,7 +356,8 @@ class Questions(Asker):
         elif q["kind"] == "brief":
             shown = await self._asked_about(conn, q["id"], now)
         elif q["kind"] in ("blocked_by", "pick_chore"):   # for blocked_by, the ones that could have to come first
-            possible = await Possible.load(conn, now) if q["kind"] == "pick_chore" else None
+            s = await self.sessions.of(conn, q) if q["kind"] == "pick_chore" else None
+            possible = s and await Possible.load(conn, now, self.bandit.location, s["ring_at"])
             shown = [t for t in await views.choices(conn, now, self.tz, possible=possible)
                      if (t["gid"], t["pick"]["subtask"]) != (chore.gid, chore.subtask)]
         elif q["kind"] != "after_blocker" and chore.gid is not None:
@@ -560,7 +561,7 @@ class Questions(Asker):
 
     async def _offer_tiny(self, conn, q: dict, now: datetime) -> UUID | None:
         longest = await settings.number(conn, "tiny_minutes")
-        units, _ = await pick.candidates(conn, now, self.tz)
+        units, _ = await pick.candidates(conn, now, self.tz, self.bandit.location)
         tiny = pick.choose([u for u in units if u.minutes and u.minutes <= longest])
         if tiny is None:
             return None
@@ -650,7 +651,7 @@ class Questions(Asker):
         s = await self.sessions.of(conn, q)
         if s is not None:   # back to the game
             return await self.sessions.resume(conn, s, now)
-        units, ahead = await pick.candidates(conn, now, self.tz)
+        units, ahead = await pick.candidates(conn, now, self.tz, self.bandit.location)
         needs_you = pick.choose([u for u in units if not u.self_running and u.task["external_id"] != q["gid"]])
         if needs_you is None or ahead:
             return None
@@ -684,10 +685,10 @@ class Questions(Asker):
             return False
         return chore.subtask is None or any(s["text"] == chore.subtask and not s["done"] for s in task["subtasks"])
 
-    async def why_not(self, conn, chore: Chore | None, now: datetime) -> str | None:
-        """Why this chore can't be done now, or None if it can. What you typed yourself always can."""
+    async def why_not(self, conn, chore: Chore | None, now: datetime, at: datetime | None = None) -> str | None:
+        """Why this chore can't be done now (or at `at`), or None if it can. What you typed yourself always can."""
         unit = await views.part(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes) if chore and chore.gid else None
-        return unit and (await Possible.load(conn, now)).why_not(unit)
+        return unit and (await Possible.load(conn, now, self.bandit.location, at)).why_not(unit)
 
     # ---------- when nobody answers ----------
 

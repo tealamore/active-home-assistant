@@ -148,7 +148,7 @@ class Nudger:
 
     async def _decide(self, conn, now: datetime, counted: Clock, step: int) -> bool:
         await settings.put(conn, "nudge_decided", [counted.started.isoformat(), step])
-        units, ahead = await pick.candidates(conn, now, self.tz)
+        units, ahead = await pick.candidates(conn, now, self.tz, self.bandit.location)
         if not units:
             log.info("no nudge now, because nothing on the list can be done")
             return False   # so there was nothing to decide
