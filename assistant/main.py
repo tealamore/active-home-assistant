@@ -248,7 +248,7 @@ def assemble(config: Config, pool, asana_transport=None, weather_transport=None,
         adder=Adder(pool, asana, config.tz, copy.lock),
         weather=make_weather(config, weather_transport), location=location)
     api = server.build_api(
-        pool, reporter, [*plugin.routes(copy, config.tz), *web_app.routes(questions, service.adder), *controls.routes(service),
+        pool, reporter, [*plugin.routes(copy, questions, config.tz), *web_app.routes(questions, service.adder), *controls.routes(service),
                          *watch.routes(service), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],
         hosts=config.api_hosts, version=updates.own_version())
     return Assembly(service, engine, asana, reporter, api)

@@ -19,7 +19,7 @@ phone ring.
 | Someone on your Wi-Fi or the internet connects | Docker publishes the port on `127.0.0.1` only, from a container that holds no keys or settings. The phone and other computers come in through Tailscale. The database isn't published at all. |
 | A website open in your browser calls `127.0.0.1` | It has no key. It's also refused for its `Origin` header, for `Sec-Fetch-Site` where a browser sends no `Origin` (an image, say), or for its own domain in the `Host` header (DNS rebinding). No CORS headers are ever sent. |
 | Another program on the PC calls it | It needs a key. |
-| Obsidian's key is used to reach the rest of your Asana | Only the plugin's own calls are answered, with only the fields it sends, for tasks on your list. Nothing from the request's path or query is passed on. |
+| Obsidian's key is used to reach the rest of your Asana | Only the plugin's own calls are answered, with only the fields it sends, for tasks on your list. It can start, stop and finish the task you're doing, and read or answer nothing else that the app asks. Nothing from the request's path or query is passed on. |
 | A program's key leaks | Each key opens only its own program's calls. Every device has its own, so `revoke watcher laptop` stops a lost laptop's watcher at once and nothing else. Revoke each program on that device. |
 | Someone guesses a key | Keys are 256 random bits. After 20 wrong ones in a minute, wrong keys get a 429. The right key keeps working, so guessing can't lock you out. |
 | Google reads the pushes | They hold a random id at most. The app fetches the rest from here. |
@@ -184,8 +184,20 @@ What the plugin already sends to Asana (its `docs/API.md`), under `/asana`.
 | `PUT /asana/tasks/{gid}` with `completed: true` | Saved and answered at once, sent to Asana after 30 seconds |
 | ... with `completed: false` | Undoes that, or 409 once it's too late |
 | ... with `due_on` or `notes` | Passed on to Asana, whose refusal comes back as it was. 502 if Asana doesn't answer. |
+| `GET /asana/doing` | The task you're doing, or null: `{"data": {"id", "gid", "subtask", "block_minutes", "started_at"}}` |
+| `POST /asana/doing` with `{"data": {"id", "gid", "subtask", "started_at"}}` | Starts one, as `POST /v1/starts` does for the app, in place of any other. Of a task like `Research (t 120)` it's the next block. The same id never starts a second one. A 409 `not_started` means that it's not on the list any more, or that it started too long ago. |
+| `PUT /asana/doing/{id}` with `{"data": {"answer_id", "option", "answered_at"}}` | `completed` or `stop`, as in the app: `completed` completes the task, subtask or block, and Asana hears of it after 30 seconds. The same `answer_id` counts once. A 409 `not_completed` means that it was renamed or taken off the list, so nothing was completed, and `not_doing` that the id isn't of something you were doing. |
 
 Anything else is a 400 or 404, and never reaches Asana.
+
+- The last three are the assistant's own and not Asana's: they're about the app's `in_progress` question, so
+  there's only ever one, whichever program started it. All three answer with what you're doing then.
+  An assistant from before them answers 404, and the plugin then keeps its own list.
+- `id` changes when "Still on it?" is asked, and `started_at` doesn't. An older id still counts.
+- A shower isn't shown, and neither is a machine that runs by itself.
+- Completing, bumping or ticking what you're doing with the calls above it ends it too.
+- The phone is woken for one that starts in Obsidian, and with the same `question` push when one that it
+  shows ends there. It then asks for what's open.
 
 ## Trying a program against it
 

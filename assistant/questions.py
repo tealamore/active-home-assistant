@@ -68,6 +68,7 @@ class Answer:
     text: str | None = None
     gids: tuple[str, ...] = ()          # for a morning question: the tasks to move
     change_ids: tuple[UUID, ...] = ()   # and what to undo
+    via: str = "app"                    # or "plugin": Obsidian, so your phone hasn't heard what follows from it
 
 
 class BadAnswer(Exception):
@@ -222,7 +223,7 @@ class Questions(Asker):
                               lasts=await self._time(conn, "nudge_lasts_minutes"), **more)
 
     async def start(self, conn, id: UUID, gid: str, subtask: str | None, block_minutes: int | None, at: datetime,
-                    now: datetime) -> dict:
+                    now: datetime) -> None:
         """You start a task yourself, at `at`. From then on it's the same as tapping "Doing it" on a nudge: it
         takes the place of what you were doing, and of a game's ring. The phone makes the id, so sending one
         twice starts it once."""
@@ -234,7 +235,12 @@ class Questions(Asker):
                     raise NotStarted("That was too long ago to still be going.")
                 await self._start(conn, {"session_id": None, "suggestion_id": None}, chore, now, id=id, since=at,
                                   why="you started it yourself")
-        return await self.get(conn, id, now)
+
+    async def doing(self, conn, now: datetime) -> dict | None:
+        """The question about the task you're doing now. Never a shower, or a machine that runs by itself."""
+        cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND kind = 'in_progress' AND NOT reminder"
+                                 " AND gid IS NOT NULL AND show_at <= %s ORDER BY show_at DESC, created_at DESC LIMIT 1", (now,))
+        return await cur.fetchone()
 
     async def _to_start(self, conn, gid: str, subtask: str | None, block_minutes: int | None, now: datetime) -> Chore:
         task = await tasks.by_gid(conn, gid)
@@ -446,7 +452,8 @@ class Questions(Asker):
                 accepted = a.option == "completed" and q["gid"] is not None and await self._complete(conn, q, a, at, now)
             if accepted and a.option == "completed":
                 next_id = next_id or await self.whats_next(conn, now)
-            following = await self.get(conn, next_id, now) if next_id else None
+            # Reading it here would count as your phone having it.
+            following = await self.get(conn, next_id, now) if next_id and a.via == "app" else None
             reply = {"status": "accepted" if accepted else "ignored", "session": await self.sessions.current(conn),
                      "question": following}
             await conn.execute(
@@ -653,7 +660,7 @@ class Questions(Asker):
         if await cur.fetchone() is not None:
             return True   # tapped on two phones, or on the note and on "Still on it?": a block would count twice
         try:
-            saved = await completion.save(conn, id=a.id, via="app", gid=q["gid"], subtask=q["subtask"],
+            saved = await completion.save(conn, id=a.id, via=a.via, gid=q["gid"], subtask=q["subtask"],
                                           block_minutes=q["block_minutes"], completed_at=at, now=now)
         except completion.NotCompleted:
             return False   # the task left your list, or changed, while you were doing it
