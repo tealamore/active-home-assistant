@@ -2,11 +2,11 @@
 
 Every 5 minutes the rules propose reminders, the guardrails filter them, and at most one goes to the app:
   R1 deadlines   tasks with a set time: ~24h (normal), 3h and 1h (critical) before
-  R2 evening     18:00, once: how many of today's tasks are left (exempt from the cap)
-  R3 brief       end of quiet hours, today's tasks and open workflows (exempt from the cap)
+  R2 evening     18:00, once: how many of today's tasks are left
+  R3 brief       end of quiet hours, today's tasks and open workflows
   R5 stale       a workflow open more than 24h gets one reminder
-Guardrails, in order: rest mode (critical only), quiet hours (nothing), daily cap
-(critical, evening and brief exempt), 45 min spacing between non-critical, dedup/snooze/dismiss.
+Guardrails, in order: rest mode (critical only), quiet hours (nothing), 45 min spacing
+(critical, evening and brief exempt), dedup/snooze/dismiss.
 While you're doing a chore, or said you're showering first, hungry, tired or out, only the brief and
 the last hour before a deadline get through. The rest comes after it.
 When nothing's getting crossed off, nudge.py decides.
@@ -117,14 +117,12 @@ async def r5_stale(conn, now, tz) -> list[Candidate]:
 
 # ---------- guardrails ----------
 
-async def _held_back(conn, now, tz) -> bool:
-    """The daily cap is reached, or the last one was too recent. Critical ones and the brief don't count."""
+async def _too_soon(conn, now) -> bool:
+    """The last one was too recent. Critical ones, the evening's and the brief don't count."""
     cur = await conn.execute(
-        "SELECT max(sent_at) AS last, count(*) FILTER (WHERE sent_at >= %s) AS today FROM suggestions"
-        " WHERE split_part(rule, ':', 1) IN ('r1', 'r5') AND NOT critical", (_at(now.astimezone(tz).date(), time(), tz),))
-    sent = await cur.fetchone()
-    return (sent["today"] >= int(await settings.get(conn, "daily_cap", 6))
-            or (sent["last"] is not None and now - sent["last"] < SPACING))
+        "SELECT max(sent_at) AS last FROM suggestions WHERE split_part(rule, ':', 1) IN ('r1', 'r5') AND NOT critical")
+    last = (await cur.fetchone())["last"]
+    return last is not None and now - last < SPACING
 
 
 async def _blocked_by_history(conn, c: Candidate, now) -> bool:
@@ -149,7 +147,7 @@ async def filter_candidates(conn, cands: list[Candidate], now, tz) -> list[Candi
         return []
     if await settings.waits_until(conn, now) is not None:
         cands = [c for c in cands if c.rule in ("r1:1h", "r3")]
-    if await _held_back(conn, now, tz):
+    if await _too_soon(conn, now):
         cands = [c for c in cands if c.critical or c.family in ("r2", "r3")]
     return [c for c in cands if not await _blocked_by_history(conn, c, now)]
 
