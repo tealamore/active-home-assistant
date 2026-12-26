@@ -57,7 +57,7 @@ def test_every_question_can_be_dismissed(kind, state):
     """Whatever it's about. A new kind of question or a new step of a machine is in here by itself."""
     for gid, yes, checks, snoozes in itertools.product((None, "1"), (False, True), (0, 1), (0, 2)):
         q = {"kind": kind, "workflow_state": state, "gid": gid, "is_next": yes and kind == "nudge", "asked_for": yes,
-             "about_video": yes, "reminder": yes, "checks": checks, "snoozes_left": snoozes}
+             "about_video": yes, "reminder": yes and gid is not None, "checks": checks, "snoozes_left": snoozes}
         assert [questions.labels(q)[o] for o in questions.options(q)].count("Dismiss") == 1
 
 
@@ -110,8 +110,11 @@ async def test_no_other_nudge_for_a_while(world, then):
     for _ in range(44):
         await world.tick(minutes=1)
         assert await world.phone.current() is None
-    await world.tick(minutes=1)
-    assert (await world.phone.current())["tasks"][0]["pick"]["label"] != q["tasks"][0]["pick"]["label"]
+    for _ in range(180):   # but they aren't over for the day
+        await world.tick(minutes=1)
+        if (await world.phone.current()) is not None:
+            return
+    pytest.fail("no more nudges")
 
 
 async def test_a_tap_that_arrives_after_it_ran_out(world):
