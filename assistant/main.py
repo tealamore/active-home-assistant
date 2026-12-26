@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -105,6 +105,7 @@ class Service:
     nudger: Nudger          # decides when nothing's getting crossed off
     adder: Adder            # adds tasks from the app to Asana
     weather: weather.WeatherClient | None   # None without LATITUDE and LONGITUDE
+    location: tuple[float, float] | None = field(default=None, repr=False)   # those two, for when it's dark
 
     async def rules_once(self, now: datetime | None = None):
         """One pass of the reminder rules, run every RULES_SECONDS. Open workflows
@@ -113,7 +114,7 @@ class Service:
         await self._start_day(now)
         async with self.pool.connection() as conn:
             lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)]
-            return await rules.run_once(conn, self.questions, now, self.tz, lines)
+            return await rules.run_once(conn, self.questions, now, self.tz, lines, self.location)
 
     async def _start_day(self, now: datetime) -> None:
         """Before anything is sent, so that no list or nudge shows yesterday's tasks. A bug in it is
@@ -225,7 +226,8 @@ def assemble(config: Config, pool, asana_transport=None, weather_transport=None,
 
     copy = AsanaCopy(pool, asana, messenger, reporter)
     engine = Engine(asker, config.tz, {"wash_minutes": config.wash_minutes, "dry_minutes": config.dry_minutes})
-    bandit = Bandit(config.tz, (config.latitude, config.longitude) if config.has_location else None, reporter)
+    location = (config.latitude, config.longitude) if config.has_location else None
+    bandit = Bandit(config.tz, location, reporter)
     new_day = NewDay(pool, asana, config.tz, copy.refresh, copy.lock)
     morning = Morning(pool, config.tz, asker, new_day, asana, copy.sync_once, copy.lock)
     questions = Questions(config.tz, phone, engine, bandit, morning)
@@ -244,7 +246,7 @@ def assemble(config: Config, pool, asana_transport=None, weather_transport=None,
         new_day=new_day, morning=morning,
         nudger=Nudger(pool, config.tz, questions, bandit, copy.sync_once),
         adder=Adder(pool, asana, config.tz, copy.lock),
-        weather=make_weather(config, weather_transport))
+        weather=make_weather(config, weather_transport), location=location)
     api = server.build_api(
         pool, reporter, [*plugin.routes(copy, config.tz), *web_app.routes(questions, service.adder), *controls.routes(service),
                          *watch.routes(service), *web_updates.routes(updates.Builds(Path(config.updates_dir)), service)],

@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta
 from starlette.requests import Request
 from starlette.routing import Route
 
-from .. import nudge, settings, updates, views, weather
+from .. import nudge, possible, settings, updates, views, weather
 from ..bandit import shadow
 from ..timeutil import is_quiet, parse_clock, quiet_end
 from . import fields
@@ -15,6 +15,8 @@ from .server import bad_field, read_json, route
 # What the app calls each engine: bandit/shadow.py has its own names.
 ENGINES = {"rules": "rules", "shadow": "shadow", "learned": "bandit"}
 NAMES = {engine: name for name, engine in ENGINES.items()}
+# There's no limit on nudges. An older app says "3 of at most" this many, and "of at most 0" if it's left out.
+NO_LIMIT = 1000
 
 
 class Controls:
@@ -74,11 +76,12 @@ class Controls:
                 "quiet_hours": {"start": f"{start:%H:%M}", "end": f"{end:%H:%M}"},
                 "quiet_now": is_quiet(now, start, end, self.tz),
                 "nudges_today": await nudge.sent_today(conn, now, self.tz),
-                "nudge_cap": await settings.number(conn, "nudges_a_day"),
+                "nudge_cap": NO_LIMIT,
                 "nudge_engine": NAMES[await shadow.engine(conn)],
                 "asana": {"on": copy.asana is not None, "last_sync": views.utc(monitor.last_success),
                           "failures": monitor.failures},
                 "pushes": "off" if phone.firebase is None else "refused" if phone.refused else "on",
+                "at_home": await possible.is_home(conn, now),
                 "weather_updated_at": views.utc(await weather.last_fetch(conn)),
                 "updates": "paused" if await updates.paused(conn) else "on",
                 "versions": [{**v, "seen_at": views.utc(v["seen_at"])} for v in await updates.versions(conn)]}

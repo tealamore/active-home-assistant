@@ -11,15 +11,16 @@ from .timeutil import parse_clock
 # Every number that can be changed without touching code: a row in the settings table with
 # the same key replaces the default here.
 NUMBERS = {
+    "rain_percent": 50,                  # a chance of rain from here on keeps chores outside from being suggested
     "undo_seconds": 30,                  # to take back a completion before Asana hears of it
     "running_minutes": 120,              # how long a machine you started is left alone, before asking about it
     "explore_percent": 10,               # how often the rules do something else on purpose
+    "nudges": 1,                         # 0 turns them off
     # Nothing crossed off (nudge.py), in minutes.
     "first_look_minutes": 45,            # the first decision; the rules wait
     "nudge_minutes": 90,                 # the rules nudge from here on
     "look_again_minutes": 60,            # and then decide again this often
     "nudge_gap_minutes": 45,             # at least this long between two
-    "nudges_a_day": 6,
     "nudge_lasts_minutes": 60,           # unanswered, it goes away
     # The start of the day (new_day.py). It writes to Asana by itself, so it's off until you turn it on.
     "new_day": 0,
