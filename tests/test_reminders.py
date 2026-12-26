@@ -79,7 +79,7 @@ async def test_a_whole_load_in_the_app(world):
     (washed,) = await listed(world)
     assert (washed["kind"], washed["text"], washed["alert"]) == ("workflow", "Washer's done.", "normal")
     assert washed["options"] == [{"id": "dryer", "label": "Moved to dryer"}, {"id": "hang", "label": "Hanging to dry"},
-                                 {"id": "snooze", "label": "Snooze 15m"}]
+                                 {"id": "snooze", "label": "Snooze 15m"}, {"id": "dismiss", "label": "Dismiss"}]
     assert [p["data"]["id"] for p in world.sent] == [washed["id"]]
     assert (await activity(world))[0] | {"id": 0} == {
         "id": 0, "kind": "laundry", "text": "Washer's done.", "due_at": None, "waits_for_you": False,

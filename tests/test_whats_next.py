@@ -94,7 +94,8 @@ async def test_the_answer_brings_the_next_one(world):
     minutes = q["tasks"][0]["pick"]["minutes"]
     assert (q["kind"], q["alert"], q["text"]) == ("nudge", "normal", f"Next: {name} for {minutes} minutes?") and name in TODAY - {"Gym"}
     assert [(o["id"], o["label"]) for o in q["options"]] == [
-        ("doing", "Start"), ("another", "Something else"), ("not_this", "Not this"), ("snooze", "Snooze")]
+        ("doing", "Start"), ("another", "Something else"), ("not_this", "Not this"), ("snooze", "Snooze"),
+        ("dismiss", "Dismiss")]
     assert q["reasons"] == ["You just finished Gym"]
     assert await world.phone.current() == q and await nudges(world) == 1
     await world.tick(seconds=30)

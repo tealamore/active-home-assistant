@@ -151,6 +151,11 @@ the assistant hands them out, so no other device has to reach GitHub.
   before the question was asked as the moment it was asked.
 - A chore that comes back (after a snooze, eating or a shower) is a new `nudge`
   question. It waits for quiet hours and rest to end.
+- Every question has an option labelled Dismiss: `dismiss`, or `ok` and `no` where that's all they do. It closes
+  the question and says nothing about the chore, so nothing is completed, moved or turned down, and nothing is
+  asked in its place. A chore isn't suggested again for 90 minutes. A step of the laundry stays where it is and
+  is asked once more 2 hours later. In a game the next break is in 90 minutes, with the same chore, and after
+  "Which chore" the first one on the list stays.
 - `completed` is answered with what's next, a `nudge` with `doing`, `another`, `not_this` and `snooze`, in
   that order because a notification shows the first three. If something is to come first, or nothing may
   ask now, it isn't. After `POST /v1/completions`, it's in the next `GET /v1/current`.

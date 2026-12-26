@@ -85,7 +85,7 @@ async def changes(conn, day) -> list[dict]:
 def offered(options: list[str], shown: list[dict], changed: list[dict], day) -> list[str]:
     """Late tasks can go to today, and today's to tomorrow. You can always pick others to move."""
     late = any(t["due_on"] and t["due_on"] < day.isoformat() for t in shown)
-    return [o for o in options if o == "keep" or (o == "undo" and changed) or o == ("bump" if late else "move")]
+    return [o for o in options if o in ("keep", "dismiss") or (o == "undo" and changed) or o == ("bump" if late else "move")]
 
 
 async def compose(conn, now: datetime, tz) -> Message | None:
