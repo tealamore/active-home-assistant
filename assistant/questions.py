@@ -214,8 +214,8 @@ class Questions(Asker):
     async def start(self, conn, id: UUID, gid: str, subtask: str | None, block_minutes: int | None, at: datetime,
                     now: datetime) -> None:
         """You start a task yourself, at `at`. From then on it's the same as tapping "Doing it" on a nudge: it
-        takes the place of what you were doing, and of a game's ring. The app or Obsidian makes the id, so sending
-        one twice starts it once."""
+        takes the place of what you were doing, and of a game's ring. The phone makes the id, so sending one
+        twice starts it once."""
         async with self._alone(conn):
             cur = await conn.execute("SELECT 1 FROM questions WHERE id = %s", (id,))
             if await cur.fetchone() is None:
