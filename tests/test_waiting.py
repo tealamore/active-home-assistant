@@ -72,6 +72,17 @@ async def test_each_answer_holds_everything_off(world, option, minutes):
     assert await came(world, 6) != []
 
 
+async def test_a_nudge_at_once_still_waits(world):
+    """0 minutes is allowed: a nudge as soon as nothing holds it back."""
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Gym"), "doing"), "completed")
+    async with world.pool.connection() as c:
+        await settings.put(c, "first_look_minutes", 0)
+        await settings.put(c, "nudge_minutes", 0)
+        await settings.hold(c, world.clock.now + timedelta(minutes=30), "out")
+    assert await came(world, 29) == []
+    assert "nudge" in [kind for kind, _ in await came(world, 3)]
+
+
 async def test_doing_a_chore_holds_everything_off_too(world):
     doing = await world.phone.answer(await nudge(world, "Gym"), "doing")
     assert await came(world, 50) == []

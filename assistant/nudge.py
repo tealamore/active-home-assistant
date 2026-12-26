@@ -135,7 +135,7 @@ class Nudger:
         counted = await clock(conn, now, self.tz)
         step = counted.step(now, *[await settings.number(conn, k) for k in (
             "first_look_minutes", "nudge_minutes", "look_again_minutes")])
-        waiting = step and await held_back(conn, now, self.tz)
+        waiting = None if step is None else await held_back(conn, now, self.tz)
         if waiting != self._waiting:   # once, not every 30 seconds
             self._waiting = waiting
             if waiting:
