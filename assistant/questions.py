@@ -202,7 +202,7 @@ class Questions(Asker):
                 return None
             unit, text = found.extra["unit"], views.phrase(found.extra["unit"])
             if found.extra["getting_ahead"]:
-                text += f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
+                text += views.getting_ahead(unit)
             cur = await conn.execute(
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url) VALUES ('free', %s, %s, %s, %s, %s)"
                 " RETURNING id", (found.subject_key, now, text, unit.task["id"], unit.task["url"]))
