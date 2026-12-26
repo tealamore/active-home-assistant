@@ -330,6 +330,50 @@ async def test_one_that_cannot_be_done_any_more(world):
     assert (await world.phone.get(q["id"]))["status"] == "expired"
 
 
+@pytest.mark.parametrize("change", [{"due_on": "2026-12-17"}, {"notes": "Blocked: yes"}, {"due_on": None}, {"name": "Later"}])
+@pytest.mark.parametrize("finishing", [False, True])
+async def test_one_you_moved_or_blocked(world, change, finishing):
+    """It never asks about that again, when you don't answer or when you finish something else."""
+    q = await finish(world)
+    (task,) = q["tasks"]
+    world.asana.tasks[task["gid"]].update(change)
+    if finishing:
+        await world.sync()
+        after = await finish(world, next(gid for gid in "123" if gid != task["gid"]))
+        assert after["id"] != q["id"] and after["text"].startswith("Next: ") and labels(after) != labels(q)
+    found = await came(world, 60)
+    assert len(found) == 4 and not any(task["name"] in text or "ahead" in text for _, text in found)
+    assert found[0][1].startswith("How about now? " if finishing else "Next: ")
+
+
+async def test_one_you_moved_is_still_fine_when_it_is_all_there_is(world):
+    await leave_only(world, "1", "4")
+    assert labels(await finish(world)) == ["Litter"]
+    world.asana.tasks["1"]["due_on"] = "2026-12-17"
+    assert await came(world, 15) == [(15, "How about now? Litter for 5 minutes? It's due Thursday, so you'd be getting ahead.")]
+
+
+async def test_yesterdays_after_midnight(world):
+    """Your quiet hours start at 1. What was due yesterday isn't suggested any more, so it isn't asked again either."""
+    await put(world, "quiet_hours", {"start": "01:00", "end": "09:00"})
+    world.asana.add("6", "Sunday (10)", due_on="2026-12-13")
+    await world.sync()
+    world.clock.advance(hours=8, minutes=50)   # 11:50 PM
+    assert labels(await finish(world))[0] in TODAY
+    found = await came(world, 60)
+    assert found[0] == (15, "Next: Sunday for 10 minutes?")
+    assert found[1:] == [(minute, "How about now? Sunday for 10 minutes?") for minute in (30, 45, 60)]
+
+
+async def test_one_that_waited_for_something_else(world):
+    """You said in an hour, so it's that one, and it's asked again like any other."""
+    blocked = await world.phone.answer(await nudge(world, "Gym"), "not_this")
+    q = await world.phone.answer(await world.phone.answer(blocked, "other", task_gid="1"), "completed")
+    assert q["kind"] == "after_blocker"
+    await world.phone.answer(q, "60")
+    assert (await came(world, 76))[-2:] == [(60, "Gym?"), (75, "How about now? Gym for 60 minutes?")]
+
+
 async def test_one_done_in_asana_meanwhile(world):
     """It looks there before it asks again."""
     q = await finish(world)

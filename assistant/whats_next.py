@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from . import crossed, messages, nudge, settings, views
+from . import crossed, messages, nudge, pick, settings, views
 from .asana.parse import display_name, subtask_display_name
 from .chore import Chore
 from .pick import Unit
@@ -76,16 +76,12 @@ class WhatsNext:
 
     # ---------- what ----------
 
-    async def _part(self, conn, q: dict, now: datetime) -> Unit | None:
-        """What a nudge is about. None if you typed that yourself."""
-        return await views.part(conn, q["gid"], now, self.tz, q["subtask"], q["block_minutes"]) if q["gid"] else None
-
-    async def _why_not(self, conn, q: dict, now: datetime) -> str | None:
-        """Why what this nudge is about can't be done any more, or None if it can."""
-        unit = await self._part(conn, q, now)
-        if unit is not None and not unit.ready:   # you've started the laundry with its own button, say
-            return "its machine is running"
-        return await self.questions.why_not(conn, Chore(q["gid"], q["name"], q["subtask"], q["block_minutes"]), now)
+    async def _still(self, conn, q: dict, now: datetime) -> tuple[Unit | None, bool]:
+        """What this nudge is about, if it could be suggested now as well, and whether that's getting ahead. You may
+        have moved the task, blocked it, left home or started its machine since."""
+        units, ahead = await pick.candidates(conn, now, self.tz, self.questions.bandit.location)
+        return next((u for u in units if (u.task["external_id"], u.subtask, u.block_minutes)
+                     == (q["gid"], q["subtask"], q["block_minutes"])), None), ahead
 
     async def offer(self, conn, now: datetime) -> UUID | None:
         """The next task, if you've just finished one. With nothing left it says so."""
@@ -97,7 +93,7 @@ class WhatsNext:
             await settings.put(conn, "next_after", finished["id"])
         await conn.execute("DELETE FROM settings WHERE key = 'next_at'")
         shown = await self.showing(conn, now)
-        if shown is not None and await self._why_not(conn, shown, now) is None:
+        if shown is not None and (shown["gid"] is None or (await self._still(conn, shown, now))[0]):
             return None   # you were asked something already, and crossed off something else
         why = "you finished something" if finished else "you stopped, or turned everything down, a while ago"
         id = await self.questions.suggest(
@@ -126,19 +122,19 @@ class WhatsNext:
         return await messages.notice(conn, text, now, alert="silent", lasts=await self._minutes(conn, "nudge_lasts_minutes"))
 
     async def _ask_again(self, conn, now: datetime) -> UUID | None:
-        """The same one, unless it can't be done any more. Then it's something else."""
+        """The same one, unless it wouldn't be suggested any more. Then it's something else."""
         q = await self._unanswered(conn, now)
         if q is None or not await self._allowed(conn, now):
             return None
         number = await nudge.sent_today(conn, now, self.tz) + 1
-        if why_not := await self._why_not(conn, q, now):
-            log.info("the one you didn't answer goes away: %s", why_not)
+        unit, ahead = await self._still(conn, q, now)
+        if unit is None and q["gid"] is not None:   # what you typed yourself has none
+            log.info("the one you didn't answer isn't for now any more")
             await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
             return await self.questions.suggest(conn, now, "next", rule=nudge.RULE, lead="Next: ", is_next=True,
                                                 why=f"in place of the last one, and it's number {number} today")
-        unit = await self._part(conn, q, now)
-        text = views.phrase(unit) if unit is not None and unit.minutes else f"{q['name']}?"
-        if unit is not None and unit.task["due_on"] is not None and unit.task["due_on"] > now.astimezone(self.tz).date():
+        text = views.phrase(unit) if unit else f"{q['name']}?"
+        if ahead and unit:
             text += views.getting_ahead(unit)
         return await self.questions.ask(
             conn, "nudge", Chore(q["gid"], q["name"], q["subtask"], q["block_minutes"]), f"How about now? {text}", now, lasts=await self._minutes(conn, "nudge_lasts_minutes"),
