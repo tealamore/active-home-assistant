@@ -1,0 +1,81 @@
+# Only on the scratch branch. It records results in the log and never fails, so it sends no email.
+name: Scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  part:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-retries 20
+          --tmpfs /var/lib/postgresql/data
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
+    steps:
+      - env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init -q --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements-dev.txt
+      - continue-on-error: true
+        run: |
+          set +e
+          files=$(ls -S $(cat scratch_only 2>/dev/null || echo tests/test_*.py) | awk "NR % 8 == ${{ matrix.part }}")
+          [ -z "$files" ] || python -m pytest -q -p no:cacheprovider $files; echo "RESULT part $?"
+  full:
+    if: ${{ !contains(github.event.head_commit.message, '[quick]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-retries 20
+          --tmpfs /var/lib/postgresql/data
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
+    steps:
+      - env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init -q --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth 1 "https://github.com/$REPO" "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements-dev.txt
+      - continue-on-error: true
+        run: |
+          set +e
+          scripts/test.sh; echo "RESULT tests $?"; coverage report | grep -v 100%; coverage report | tail -1
