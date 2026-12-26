@@ -185,6 +185,18 @@ async def test_nothing_at_home_from_the_next_days_either(world):
     assert await suggested(world) == ANYWHERE
 
 
+async def test_a_nudge_says_so_when_it_is_for_another_day(world):
+    """Everything left today is done at home, so it moves on, and doesn't pass tomorrow's task off as today's."""
+    for gid in ("5", "6"):
+        world.asana.tasks[gid]["due_on"] = "2026-12-13"
+    await world.sync()
+    await is_home(world, False)
+    for _ in range(100):
+        await world.tick(minutes=1)
+    q = await world.phone.current()
+    assert q["text"].endswith(" It's due Sunday, so you'd be getting ahead.") and labels(q)[0] in ANYWHERE
+
+
 async def test_something_tiny(world):
     await is_home(world, False)
     tired = await world.phone.answer(await nudge(world, "Call mom"), "not_this")

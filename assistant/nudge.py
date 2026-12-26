@@ -159,6 +159,8 @@ class Nudger:
         if decision.nudge:
             unit = decision.unit
             text, reasons = words(unit, any(unit is u for u in pick.first_choice(units)), counted, now, self.tz)
+            if ahead:
+                text += views.getting_ahead(unit)
             cur = await conn.execute(
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url)"
                 " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",

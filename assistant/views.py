@@ -15,6 +15,11 @@ def utc(moment: datetime | None) -> str | None:
     return moment and moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def getting_ahead(unit: Unit) -> str:
+    """Said when nothing that's due today can be done, so this is for another day."""
+    return f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
+
+
 def phrase(unit: Unit) -> str:
     """The suggestion itself: "Start laundry?", "Switch laundry?" or "Study for 30 minutes?"."""
     if unit.later_step:
