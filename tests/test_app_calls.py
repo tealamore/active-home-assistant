@@ -29,7 +29,7 @@ async def world(conn, firebase_key):
     async with live_world(conn, add_tasks, firebase=google) as w:
         w.phone, w.google = Phone(w), google
         async with w.pool.connection() as c:
-            await settings.put(c, "nudges_a_day", 0)   # only the questions a test asks (see test_nudge.py)
+            await settings.put(c, "nudges", 0)   # only the questions a test asks (see test_nudge.py)
         yield w
 
 

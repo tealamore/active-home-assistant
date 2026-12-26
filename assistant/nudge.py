@@ -53,6 +53,8 @@ async def clock(conn, now: datetime, tz) -> Clock:
 
 async def held_back(conn, now: datetime, tz) -> str | None:
     """The hard limits, and which one it is: nothing gets past these, not even trying something on purpose."""
+    if not await settings.number(conn, "nudges"):
+        return "nudges to be turned on again"
     start, end = await settings.quiet_hours(conn)
     if is_quiet(now, start, end, tz) or await settings.resting(conn, now):
         return "quiet hours or a rest"
@@ -71,8 +73,6 @@ async def held_back(conn, now: datetime, tz) -> str | None:
         return "the one you put off"
     cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
     last, gap = (await cur.fetchone())["at"], timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
-    if await sent_today(conn, now, tz) >= await settings.number(conn, "nudges_a_day"):
-        return "enough for today"
     return "too soon after the last one" if last is not None and now - last < gap else None
 
 
@@ -150,7 +150,8 @@ class Nudger:
         await settings.put(conn, "nudge_decided", [counted.started.isoformat(), step])
         units, ahead = await pick.candidates(conn, now, self.tz)
         if not units:
-            return False   # nothing to do, so there was nothing to decide
+            log.info("no nudge now, because nothing on the list can be done")
+            return False   # so there was nothing to decide
         decision = await decide(conn, now, units, ahead, step >= await settings.number(conn, "nudge_minutes"),
                                 bandit=self.bandit,
                                 extra={"nudge_clock_minutes": (now - counted.started).total_seconds() / 60})
@@ -158,6 +159,8 @@ class Nudger:
         if decision.nudge:
             unit = decision.unit
             text, reasons = words(unit, any(unit is u for u in pick.first_choice(units)), counted, now, self.tz)
+            if ahead:
+                text += views.getting_ahead(unit)
             cur = await conn.execute(
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url)"
                 " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",

@@ -124,12 +124,13 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 
-| `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Never one that's past due. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, or pinned. Their `pick` is null, and `blocked` says which are blocked. `adding` is what you added that Asana doesn't have yet, and `refused` what it wouldn't have in the last 30 days, each with its `id`, `name` and `minutes`. `can_start` is false for a blocked task and for a chore whose machine is running already. |
+| `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Never one that's past due. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, or pinned. Their `pick` is null, and `blocked` says which are blocked. `adding` is what you added that Asana doesn't have yet, and `refused` what it wouldn't have in the last 30 days, each with its `id`, `name` and `minutes`. `can_start` is false for a blocked task and for a chore whose machine is running already. `at_home` says whether it's only suggested while you're home. |
 | `POST /v1/starts` | `{"id", "task_gid", "subtask", "block_minutes", "started_at"}` starts a task without being asked: `{"question"}`, the same `in_progress` one that follows `doing`, with your id. It takes the place of whatever you were doing. The same id never starts a second one. A 409 `not_started` means that it's not on the list any more, or that it started too long ago to still be going. |
 | `POST /v1/tasks` | `{"id", "name", "minutes"}` adds a task to Asana, assigned to you and due on the day it gets there. `minutes` can be null. The same id never adds a second one. `{"status": "added"}`, or `saved` while Asana can't be reached: it's then tried until Asana has it, or it's in `refused`. A 409 `not_added` means that Asana refused it or is turned off, so keep it yourself. |
 | `POST /v1/completions` | Completes a task, one `subtask` or one block. `{"status": "completed", "undo_until"}`, or `already_completed`. `not_found` means that the subtask was renamed or taken off the list, so nothing was completed. |
 | `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
 | `PUT /v1/device` | Where to wake the phone: `push_token`, `app_version` and `kinds`, the question kinds this version can show. The last phone to call it gets the pushes. |
+| `PUT /v1/home` | `{"at_home", "since"}`: whether you're home, `null` if the phone can't tell, and since when. Send it when it changes, and again every few hours, since it stops counting after 12. Never a place: anything else in it is ignored. |
 | `GET /v1/questions?status=open` | `{"questions"}`: the open ones, newest first. With `status=recent`, the last 50. |
 | `POST /v1/workflows` | `{"kind": "laundry"}` starts a load: `{"started", "workflow"}`, or `false` with the one that's going |
 | `GET /v1/activity` | `{"workflows", "timers"}`: what's running now |
@@ -137,7 +138,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 | `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |
 | `PUT /v1/rest` | `{"minutes"}` or `{"tonight": true}` starts a rest, 0 ends it: `{"rest_until"}` |
-| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges, Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
+| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges (`nudge_cap` only means something to an older app: there's no limit), Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), `at_home` (`null` when nobody knows), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
