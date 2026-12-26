@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from .. import crossed, settings, weather
+from .. import crossed, weather
 from .sun import daylight
 
-ENGINE_RULES = ("r1", "r2", "r3", "r4", "r5")  # r2 and r4 are no longer sent
+# What counts as having been nudged: nudges, and the reminders that aren't the brief or the evening's, which come
+# once a day whatever else does. Each rule is explained in docs/bandit.md, "The engine rules".
+COUNTED_RULES = ("nudge", "r1", "r5")
 
 
 async def base_context(conn, now: datetime, tz, location: tuple[float, float] | None,
@@ -26,7 +28,7 @@ async def base_context(conn, now: datetime, tz, location: tuple[float, float] | 
         " count(*) FILTER (WHERE sent_at >= %s) AS today"
         " FROM suggestions WHERE NOT critical AND split_part(rule, ':', 1) = ANY(%s) AND sent_at <= %s"
         " AND id IS DISTINCT FROM %s",
-        (day_start, list(ENGINE_RULES), now, exclude_suggestion))
+        (day_start, list(COUNTED_RULES), now, exclude_suggestion))
     row = await cur.fetchone()
     cur = await conn.execute(
         "SELECT (SELECT count(*) FROM suggestions WHERE response = 'dismissed' AND responded_at > %s)"
@@ -38,7 +40,6 @@ async def base_context(conn, now: datetime, tz, location: tuple[float, float] | 
         "local_hour": local.hour + local.minute / 60,
         "weekday": local.weekday(),
         "nudges_today": row["today"],
-        "daily_cap": int(await settings.get(conn, "daily_cap", 6)),
         "recent_negative": negative,
     }
     # Only nudges sent today count as recent; none today reads as "no recent nudge" (absent = 0).
