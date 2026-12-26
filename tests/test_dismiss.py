@@ -8,9 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from assistant import pick
-from assistant.questions import LABELS, options
-from assistant.questions import labels as offered_labels
+from assistant import pick, questions
 from assistant.workflows import STALE, WORKFLOWS
 from tests.live import live_world
 from tests.stubs import StubFirebase
@@ -54,13 +52,13 @@ async def learned(world) -> list[tuple]:
 
 # ---------- none without one ----------
 
-@pytest.mark.parametrize("kind,state", [(kind, None) for kind in LABELS] + [("workflow", s) for _, s in [*STEPS, ("", STALE)]])
+@pytest.mark.parametrize("kind,state", [(kind, None) for kind in questions.LABELS] + [("workflow", s) for _, s in [*STEPS, ("", STALE)]])
 def test_every_question_can_be_dismissed(kind, state):
     """Whatever it's about. A new kind of question or a new step of a machine is in here by itself."""
     for gid, yes, checks, snoozes in itertools.product((None, "1"), (False, True), (0, 1), (0, 2)):
-        q = {"kind": kind, "workflow_state": state, "gid": gid, "is_next": yes, "asked_for": yes, "about_video": yes,
-             "reminder": yes, "checks": checks, "snoozes_left": snoozes}
-        assert [offered_labels(q)[o] for o in options(q)].count("Dismiss") == 1
+        q = {"kind": kind, "workflow_state": state, "gid": gid, "is_next": yes and kind == "nudge", "asked_for": yes,
+             "about_video": yes, "reminder": yes, "checks": checks, "snoozes_left": snoozes}
+        assert [questions.labels(q)[o] for o in questions.options(q)].count("Dismiss") == 1
 
 
 # ---------- a nudge and what follows from it ----------
@@ -102,20 +100,25 @@ async def test_it_stays_on_your_list_but_is_left_alone_for_a_while(world, which)
     assert chore in await names()
 
 
-async def test_a_dismissed_nudge_isnt_asked_again(world):
-    """One without an answer is, after 15 minutes."""
+@pytest.mark.parametrize("then", ["nudge", "not_this", "doing"])
+async def test_no_other_nudge_for_a_while(world, then):
+    """One without an answer is asked again after 15 minutes. This isn't, and nothing takes its place for 45."""
     await put(world, "nudges", 1)
-    await dismiss(world, await world_free(world))
+    await world.tick(hours=2)   # long enough with nothing crossed off that one is due
+    q = await world_free(world)
+    await dismiss(world, q if then == "nudge" else await world.phone.answer(q, then))
     for _ in range(44):
         await world.tick(minutes=1)
         assert await world.phone.current() is None
+    await world.tick(minutes=1)
+    assert (await world.phone.current())["tasks"][0]["pick"]["label"] != q["tasks"][0]["pick"]["label"]
 
 
 async def test_a_tap_that_arrives_after_it_ran_out(world):
     """Dismissed with no signal. Left alone for a minute it counts as Not today, but you did say something."""
     q, tapped = await blocked(world), world.clock.now + timedelta(seconds=20)
     await world.tick(minutes=10)
-    assert await held_minutes(world) == 80
+    assert await held_minutes(world) == 81   # 90 from when it ran out
     assert await world.phone.answer(q, "dismiss", at=tapped) is None
     assert await held_minutes(world) is None
 

@@ -149,7 +149,7 @@ deadline's reminder goes away after a day, the brief after 16 hours and the even
 
 **Dismiss** is on every question. It closes it without an answer, so nothing counts as done, moved or
 turned down, and nothing else is asked in its place. The task stays on your list and isn't suggested for
-90 minutes (`not_today_minutes`). Laundry isn't forgotten: it stays where it was, and reminds you once more
+90 minutes (`not_today_minutes`), and no other nudge comes for 45 (`nudge_gap_minutes`). Laundry isn't forgotten: it stays where it was, and reminds you once more
 2 hours later. In a game, the next break is 90 minutes away.
 
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
