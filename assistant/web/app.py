@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.routing import Route
 
-from .. import adding, completion, push, scheduler, views
+from .. import adding, completion, possible, push, scheduler, views
 from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, NotStarted, Questions
 from ..workflows import WORKFLOWS
@@ -20,7 +20,8 @@ REFUSED = {"unknown": (404, "not_found"), "not_a_block": (400, "bad_field"), "to
 
 
 def _timer(event: dict) -> dict:
-    return {"id": event["payload"]["id"], "label": event["payload"].get("label", "Timer"), "due_at": views.utc(event["due_at"])}
+    return {"id": event["payload"]["id"], "label": event["payload"].get("label", "Timer"), "due_at": views.utc(event["due_at"]),
+            "waits_for_you": scheduler.HELD in event["payload"]}
 
 
 class App:
@@ -115,6 +116,8 @@ class App:
             saved = await self._try(completion.save(
                 conn, id=fields.uuid(data.get("id"), "id"), via="app", gid=gid, subtask=subtask, block_minutes=block,
                 completed_at=fields.moment(data.get("completed_at"), "completed_at"), now=now))
+            await self.questions.settle(conn, now)   # it may be what you were asked about
+            await self.questions.whats_next(conn, now)
         return {"status": saved.status, "undo_until": views.utc(saved.undo_until)}
 
     async def undo(self, request: Request):
@@ -142,6 +145,14 @@ class App:
         if None in kinds:
             raise bad_field("kinds must be a list of question kinds.")
         return [tuple(kinds)]
+
+    async def home(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        at_home, since = data.get("at_home"), fields.moment(data.get("since"), "since")
+        if not (at_home is None or isinstance(at_home, bool)):
+            raise bad_field("at_home must be true, false or null.")
+        async with request.app.state.pool.connection() as conn:
+            await possible.told(conn, at_home, since, now)
 
     async def listing(self, request: Request):
         status, now = request.query_params.get("status"), request.app.state.now()
@@ -175,10 +186,11 @@ class App:
             raise bad_field("minutes is needed.")
         label = fields.typed(data.get("label"), "label") or "Timer"
         async with request.app.state.pool.connection() as conn:
+            from_home = {scheduler.FROM_HOME: True} if await possible.is_home(conn, now) else {}
             await conn.execute(   # sent again because the reply got lost: the first one stands
                 "INSERT INTO scheduled_events (kind, due_at, payload) VALUES ('timer', %s, %s)"
                 " ON CONFLICT ((payload->>'id')) WHERE kind = 'timer' DO NOTHING",
-                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label})))
+                (now + timedelta(minutes=minutes), Jsonb({"id": id, "label": label, scheduler.SET_AT: now.isoformat(), **from_home})))
             return {"timer": _timer(await self._timer_event(conn, id))}
 
     async def cancel_timer(self, request: Request):
@@ -222,6 +234,7 @@ def routes(questions: Questions, adder: adding.Adder) -> list[Route]:
             route("POST", "/v1/completions", "app", app.complete),
             route("DELETE", "/v1/completions/{id}", "app", app.undo),
             route("PUT", "/v1/device", "app", app.device),
+            route("PUT", "/v1/home", "app", app.home),
             route("POST", "/v1/workflows", "app", app.start_workflow),
             route("GET", "/v1/activity", "app", app.activity),
             route("POST", "/v1/timers", "app", app.start_timer),

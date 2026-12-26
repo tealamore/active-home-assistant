@@ -29,6 +29,9 @@ async def world(conn):
         w.phone, w.seen = Phone(w), set()
         await connect(w)
         await put(w, "explore_percent", 0)
+        # Only the 90 minutes here. Asking again and what's next are in test_whats_next.py.
+        await put(w, "nudge_again_minutes", 100_000)
+        await put(w, "next_within_minutes", 0)
         yield w
 
 
@@ -104,18 +107,20 @@ async def test_with_asana_down_it_still_nudges(world):
 
 
 async def test_ignored_ones_go_away_and_the_next_comes_90_minutes_later(world):
-    came = await times(world, 12 * 60, 5)
-    assert [t for t, _ in came] == ["10:00", "11:30", "13:00", "14:30", "16:00", "17:30"]   # six, and no more today
+    came = await times(world, 15 * 60, 5)   # until 23:30, an hour into quiet hours
+    assert [t for t, _ in came] == ["10:00", "11:30", "13:00", "14:30", "16:00", "17:30", "19:00", "20:30", "22:00"]
     assert await world.phone.current() is None
 
 
 async def test_a_new_day_starts_a_new_count(world):
-    await times(world, 10 * 60, 5)
+    async def today():
+        return (await world.phone.http.get("/v1/status")).json()["nudges_today"]
+    assert len(await times(world, 10 * 60, 5)) == await today() == 6
     for task in world.asana.tasks.values():
         task["due_on"] = "2026-12-13"
     await world.sync()
     world.clock.now = MORNING + timedelta(days=1)
-    assert [t for t, _ in await times(world, 100, 5)] == ["10:00"]
+    assert [t for t, _ in await times(world, 100, 5)] == ["10:00"] and await today() == 1
 
 
 async def test_after_the_pc_was_off_there_is_one_not_a_backlog(world):
@@ -134,6 +139,16 @@ async def test_the_days_the_clocks_change(world, day):
 
 
 # ---------- what holds it back ----------
+
+async def test_turned_off(world):
+    await put(world, "nudges", 0)
+    assert await times(world, 6 * 60, 5) == []
+    assert (await world.phone.http.post("/v1/free")).json()["question"] is not None   # you asked
+    await world.phone.answer(await world.phone.current(), "not_this")
+    await times(world, 5)
+    await put(world, "nudges", 1)
+    assert len(await times(world, 95, 5)) == 1
+
 
 async def test_quiet_hours(world):
     world.clock.now = MORNING - timedelta(hours=3)
@@ -193,6 +208,17 @@ async def test_every_decision_is_logged_waiting_too(world):
     assert log == [("wait", "shadow", 1.0), ("send", "shadow", 1.0)]
 
 
+async def test_each_decision_knows_how_many_came_before_it(world):
+    """Not counting itself, and in the morning brief's company."""
+    await put(world, "nudge_lasts_minutes", 30)   # so that none is still waiting for an answer at the next look
+    await world.rules()
+    await times(world, 4 * 60 + 35, 5)
+    log = await rows(world, "SELECT d.action, max(value_num) FILTER (WHERE name = 'nudges_today') AS sent,"
+                            " max(value_num) FILTER (WHERE name = 'minutes_since_nudge') AS since FROM bandit_decisions d"
+                            " JOIN bandit_context c ON c.decision_id = d.id WHERE d.model = 'timing' GROUP BY d.id ORDER BY d.id")
+    assert log == [("wait", 0, None), ("send", 0, None), ("wait", 1, 45), ("send", 1, 90), ("wait", 2, 45), ("send", 2, 90)]
+
+
 async def test_trying_things_on_purpose(world, monkeypatch):
     """With the rules' odds at 50 to 50, it nudges at 45 minutes some of the time, and the log has the chance."""
     await put(world, "explore_percent", 100)
@@ -201,7 +227,7 @@ async def test_trying_things_on_purpose(world, monkeypatch):
     came = await times(world, 13 * 60, 5)
     log = await rows(world, "SELECT action, chance FROM nudge_log")
     assert {a for a, _ in log} == {"send", "wait"} and {round(c, 2) for _, c in log} == {0.5}
-    assert any("Start laundry" not in text for _, text in came) and len(came) <= 6
+    assert any("Start laundry" not in text for _, text in came)
     gaps = [datetime.strptime(b, "%H:%M") - datetime.strptime(a, "%H:%M") for (a, _), (b, _) in zip(came, came[1:])]
     assert min(gaps) >= timedelta(minutes=45)
 
@@ -249,7 +275,7 @@ async def test_eager_models_still_obey_the_limits(world):
     await times(world, 2 * 24 * 60, 5)
     sent = [at for at, in await rows(world, "SELECT sent_at FROM suggestions WHERE rule = 'nudge' ORDER BY sent_at")]
     days = Counter(at.astimezone(CHI).date() for at in sent)
-    assert len(days) >= 2 and max(days.values()) <= 6
+    assert len(days) >= 2 and max(days.values()) > 6   # there was a limit of 6
     assert all(time(8, 30) <= at.astimezone(CHI).time() < time(22, 30) for at in sent)
     assert all(b - a >= timedelta(minutes=45) for a, b in zip(sent, sent[1:]))
 
