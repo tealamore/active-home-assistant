@@ -259,7 +259,7 @@ async def evening(world) -> list[tuple]:
 
 
 async def test_the_evening_is_about_what_you_can_do_there(world):
-    await put(world, "nudges_a_day", 0)
+    await put(world, "nudges", 0)
     world.clock.advance(hours=3)
     await is_home(world, False)
     assert await evening(world) == [("2 tasks are left today (40 minutes). 4 more are for when you're home.",)]
@@ -268,7 +268,7 @@ async def test_the_evening_is_about_what_you_can_do_there(world):
 
 
 async def test_the_evening_waits_for_you_when_everything_is_at_home(world):
-    await put(world, "nudges_a_day", 0)
+    await put(world, "nudges", 0)
     for gid in ("3", "4", "5", "6"):
         del world.asana.tasks[gid]
     await world.sync()
