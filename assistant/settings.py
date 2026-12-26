@@ -38,7 +38,12 @@ NUMBERS = {
     "not_today_minutes": 90,             # until it checks in again
     "out_minutes": 120,
     "tiny_minutes": 5,                   # the longest tiny task
-    "in_progress_minutes": 60,           # Done never pressed: the note goes away
+    "in_progress_minutes": 60,           # a shower, say: the note goes away after this
+    # "Still on it?", in minutes. It's asked half as long again after the estimate.
+    "over_estimate_minutes": 5,          # but at least this much later
+    "no_estimate_minutes": 30,           # after starting, without an estimate
+    "longest_unasked_minutes": 240,      # after starting, whatever the estimate says
+    "ask_again_minutes": 15,             # no answer: it asks once more, and gives up as long after that
     # Videos (sessions.py), in minutes. The rest is as for games.
     "video_minutes": 15,                 # of watching before asking
     "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
