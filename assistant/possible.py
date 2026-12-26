@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import weather
+from . import settings, weather
 from .bandit.sun import Daylight, daylight
 
 if TYPE_CHECKING:   # pick needs this
@@ -30,10 +30,27 @@ BAD = {weather.RAIN: "it's raining, or about to", weather.SNOW: "it's snowing, o
 
 async def told(conn, at_home: bool | None, since: datetime, now: datetime) -> None:
     """Your phone says that you're home, or out, or that it can't tell."""
+    a_while = timedelta(minutes=await settings.number(conn, "out_minutes_that_count"))
     await conn.execute(
-        "INSERT INTO whereabouts (at_home, since, heard_at) VALUES (%s, %s, %s)"
-        " ON CONFLICT (only_one) DO UPDATE SET at_home = EXCLUDED.at_home, since = EXCLUDED.since, heard_at = EXCLUDED.heard_at",
-        (at_home, min(since, now), now))
+        "INSERT INTO whereabouts AS w (at_home, since, heard_at) VALUES (%s, %s, %s)"
+        " ON CONFLICT (only_one) DO UPDATE SET at_home = EXCLUDED.at_home, since = EXCLUDED.since, heard_at = EXCLUDED.heard_at,"
+        "   came_home_at = CASE WHEN EXCLUDED.at_home AND NOT w.at_home AND EXCLUDED.since - w.since >= %s"
+        "                       THEN EXCLUDED.since ELSE w.came_home_at END",
+        (at_home, min(since, now), now, a_while))
+
+
+async def came_home(conn, now: datetime) -> datetime | None:
+    """When you came home, if that's just long enough ago to offer something to do."""
+    cur = await conn.execute("SELECT GREATEST(came_home_at, since) AS at FROM whereabouts"
+                             " WHERE at_home AND came_home_at IS NOT NULL AND heard_at > %s", (now - QUIET_PHONE,))
+    row = await cur.fetchone()
+    first, last = [timedelta(minutes=await settings.number(conn, key)) for key in ("settle_in_minutes", "home_offer_minutes")]
+    return row["at"] if row and first <= now - row["at"] < last else None
+
+
+async def welcomed(conn) -> None:
+    """Once for each time you come home."""
+    await conn.execute("UPDATE whereabouts SET came_home_at = NULL")
 
 
 async def is_home(conn, now: datetime) -> bool | None:
