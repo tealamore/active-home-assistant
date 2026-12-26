@@ -150,7 +150,8 @@ class Nudger:
         await settings.put(conn, "nudge_decided", [counted.started.isoformat(), step])
         units, ahead = await pick.candidates(conn, now, self.tz)
         if not units:
-            return False   # nothing to do, so there was nothing to decide
+            log.info("no nudge now, because nothing on the list can be done")
+            return False   # so there was nothing to decide
         decision = await decide(conn, now, units, ahead, step >= await settings.number(conn, "nudge_minutes"),
                                 bandit=self.bandit,
                                 extra={"nudge_clock_minutes": (now - counted.started).total_seconds() / 60})

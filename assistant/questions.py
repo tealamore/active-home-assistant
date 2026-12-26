@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 
 from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
+from .possible import Possible
 from .sessions import Sessions
 from .asana.parse import parse_subtask_estimate
 from .timeutil import clock_time, is_quiet, quiet_end
@@ -348,7 +349,8 @@ class Questions(Asker):
         elif q["kind"] == "brief":
             shown = await self._asked_about(conn, q["id"], now)
         elif q["kind"] in ("blocked_by", "pick_chore"):   # for blocked_by, the ones that could have to come first
-            shown = [t for t in await views.choices(conn, now, self.tz)
+            possible = await Possible.load(conn, now) if q["kind"] == "pick_chore" else None
+            shown = [t for t in await views.choices(conn, now, self.tz, possible=possible)
                      if (t["gid"], t["pick"]["subtask"]) != (chore.gid, chore.subtask)]
         elif q["kind"] != "after_blocker" and chore.gid is not None:
             shown = await views.one(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes)
@@ -675,6 +677,11 @@ class Questions(Asker):
             return False
         return chore.subtask is None or any(s["text"] == chore.subtask and not s["done"] for s in task["subtasks"])
 
+    async def why_not(self, conn, chore: Chore | None, now: datetime) -> str | None:
+        """Why this chore can't be done now, or None if it can. What you typed yourself always can."""
+        unit = await views.part(conn, chore.gid, now, self.tz, chore.subtask, chore.block_minutes) if chore and chore.gid else None
+        return unit and (await Possible.load(conn, now)).why_not(unit)
+
     # ---------- when nobody answers ----------
 
     async def reported(self, conn, device: str, report, now: datetime) -> None:
@@ -714,6 +721,10 @@ class Questions(Asker):
                 elif came_back and (later := await self._not_before(conn, now, q["kind"])) is not None:
                     await conn.execute("UPDATE questions SET show_at = %s, expires_at = expires_at + (%s - show_at)"
                                        " WHERE id = %s", (later, later, q["id"]))
+                elif came_back and q["kind"] == "nudge" and (why := await self.why_not(conn, _chore(q), now)):
+                    # Let go of, not kept for later: one that waits would hold back the nudges that you can do.
+                    log.info("%s didn't come back: %s", _called(q["kind"], q["id"]), why)
+                    await conn.execute("UPDATE questions SET status = 'expired' WHERE id = %s", (q["id"],))
                 elif came_back and q["kind"] == "nudge":   # it replaces what was showing, as a new one does
                     # Of several that come back at once, the one you put off last stays.
                     await conn.execute("UPDATE questions SET status = 'replaced' WHERE status = 'open'"

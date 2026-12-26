@@ -95,7 +95,7 @@ async def test_status(world):
     assert await call(world, "GET", "/v1/status") == {
         "rest_until": None, "quiet_hours": {"start": "22:30", "end": "08:30"}, "quiet_now": False, "nudges_today": 0,
         "nudge_cap": 6, "nudge_engine": "shadow", "pushes": "off",
-        "asana": {"on": True, "last_sync": world.clock.now.strftime(UTC), "failures": 0}, "weather_updated_at": None,
+        "asana": {"on": True, "last_sync": world.clock.now.strftime(UTC), "failures": 0}, "weather_updated_at": None, "at_home": None,
         "updates": "on", "versions": [{"part": "assistant", "device": None, "version": 0, "seen_at": None}]}
 
 
