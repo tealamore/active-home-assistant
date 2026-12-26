@@ -181,7 +181,7 @@ async def ask(conn, asker, c: Candidate, now) -> None:
     if c.family == "r1":
         chore = Chore(c.task["external_id"], display_name(c.task["name"]))
         await asker.ask(conn, "deadline", chore, c.text.replace(c.task["name"], chore.name), now,
-                        suggestion_id=sid, lasts=timedelta(days=1))
+                        suggestion_id=sid, lasts=timedelta(days=1), why=c.rule)
     elif c.family == "r5":
         wf = c.extra["workflow"]
         await asker.ask(conn, "workflow", None, c.text, now, suggestion_id=sid, workflow_id=wf["id"],

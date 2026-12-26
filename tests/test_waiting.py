@@ -1,6 +1,7 @@
 """After "I want to shower" and the other answers, nothing else asks you for anything until you're ready."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -117,3 +118,36 @@ async def test_the_day_is_not_added_up_in_the_shower(world):
     assert [kind for kind, _ in await came(world, 20)] == ["brief"]
     await world.phone.answer(await world.phone.answer(first, "done"), "120")
     assert "morning" in [kind for kind, _ in await came(world, 1)]
+
+
+async def test_the_log_says_what_was_asked_answered_and_held_back(world, caplog):
+    """In lines you can read, and without your tasks' names, since you may paste them somewhere."""
+    caplog.set_level("INFO")
+    async with world.pool.connection() as c:
+        await settings.put(c, "nudges_a_day", 1)
+    await world.tick(minutes=1)
+    q = await world.phone.answer(await world.phone.current(), "not_this")
+    first = await world.phone.answer(q, "shower")
+    await came(world, 20)
+    await world.phone.answer(first, "done")
+    await came(world, 61)
+
+    def clock(minutes):
+        return f"{(start + timedelta(minutes=minutes)).astimezone():%H:%M}"
+    start = world.clock.now - timedelta(minutes=81)
+    lines = [re.sub(r" [0-9a-f]{8}\b", "", r.getMessage()) for r in caplog.records
+             if r.name in ("assistant.nudge", "assistant.questions")]
+    assert lines == [
+        "nudge asked about task 2: nothing crossed off for 9 hours, and it's number 1 today",
+        "blocked_by asked about task 2",
+        f"nudge answered: not_this. Nothing else asks before {clock(1)}",
+        "in_progress asked",
+        f"blocked_by answered: shower. Nothing else asks before {clock(60)}",
+        f"a nudge is due, but it waits for: your last answer, until {clock(60)}",
+        "after_blocker asked about task 2",
+        f"in_progress answered: done. Nothing else asks before {clock(80)}",
+        f"a nudge is due, but it waits for: your last answer, until {clock(80)}",
+        "after_blocker ran out without an answer",
+        "a nudge is due, but it waits for: enough for today",
+        "brief asked"]
+    assert not any(name in caplog.text for name in ("Gym", "Litter"))
