@@ -33,3 +33,8 @@ def last_quiet_end(now: datetime, end: time, tz: ZoneInfo) -> datetime:
     """The last time quiet hours ended, at or before `now`."""
     today = datetime.combine(now.astimezone(tz).date(), end, tzinfo=tz)
     return today if today <= now else datetime.combine(today.date() - timedelta(days=1), end, tzinfo=tz)
+
+
+def clock_time(moment: datetime) -> str:
+    """For the log, in the same time zone as its own times."""
+    return f"{moment.astimezone():%H:%M}"

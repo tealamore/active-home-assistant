@@ -148,6 +148,10 @@ your attention until that's over: no nudge, no evening reminder and no game's ri
 while you're doing a chore. Only a machine that's done, your own timers, the morning brief and the
 last hour before a set time get through.
 
+**To see why it asked, or why it didn't**, run `docker compose logs --since 3h assistant`. It has
+a line for each question, what you answered and until when that holds the others off, and never
+a task's name.
+
 When nothing's been crossed off for 90 minutes, the app nudges you: one
 task, at most 6 times a day, never in quiet hours, a rest or a chore you're
 doing, or for a while after you say you're hungry, tired or out. Every number is

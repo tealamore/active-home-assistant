@@ -10,6 +10,7 @@ don't answer. Nothing here sends anything: the app reads the current question, a
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -21,8 +22,10 @@ from psycopg.types.json import Jsonb
 from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
 from .sessions import Sessions
-from .timeutil import is_quiet, quiet_end
+from .timeutil import clock_time, is_quiet, quiet_end
 from .workflows import WORKFLOWS
+
+log = logging.getLogger(__name__)
 
 MESSAGES = ["timer", "notice"]   # each of these stands by itself: a new one never replaces another
 ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:], "deadline"]   # these go away once their task is done
@@ -98,6 +101,11 @@ def _chore(q: dict, prefix: str = "") -> Chore | None:
                  q["then_block" if prefix else "block_minutes"])
 
 
+def _called(kind: str, id: UUID) -> str:
+    """What the log calls a question: "nudge 1f0c9a2e". Never its text, which names your tasks."""
+    return f"{kind} {str(id)[:8]}"
+
+
 class Asker:
     """Puts a question in the app. The parts that only ask need no more than this."""
 
@@ -106,8 +114,8 @@ class Asker:
 
     async def ask(self, conn, kind: str, chore: Chore | None, text: str, now: datetime, *, alert: str = "normal",
                   then: Chore | None = None, show_at: datetime | None = None, lasts: timedelta | None = None,
-                  reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (), **more) -> UUID:
-        """Open a question. One that shows now takes the place of an earlier one about the same thing,
+                  reasons: tuple[str, ...] = (), task_gids: tuple[str, ...] = (), why: str | None = None, **more) -> UUID:
+        """Open a question. `why` is for the log. One that shows now takes the place of an earlier one about the same thing,
         but not of the reminder that another chore should be done by now: nothing else would tell you.
         `more` is for columns that only some kinds use."""
         id, show_at = uuid4(), show_at or now
@@ -133,6 +141,8 @@ class Asker:
             await conn.execute("INSERT INTO question_reasons VALUES (%s, %s, %s)", (id, i, reason))
         for i, gid in enumerate(task_gids):
             await conn.execute("INSERT INTO question_tasks VALUES (%s, %s, %s)", (id, i, gid))
+        log.info("%s asked%s%s%s", _called(kind, id), f" about task {chore.gid}" if chore.gid else "",
+                 f", to show at {clock_time(show_at)}" if show_at > now else "", f": {why}" if why else "")
         return id
 
     async def timer(self, conn, event: dict, late: bool, now: datetime) -> None:
@@ -166,10 +176,10 @@ class Questions(Asker):
     # ---------- asking ----------
 
     async def nudge(self, conn, unit: pick.Unit, text: str, now: datetime, *, suggestion_id: int | None = None,
-                    reasons: tuple[str, ...] = (), lasts: timedelta | None = None) -> UUID:
+                    reasons: tuple[str, ...] = (), lasts: timedelta | None = None, why: str | None = None) -> UUID:
         async with self._alone(conn):
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2,
-                                  suggestion_id=suggestion_id, reasons=reasons, lasts=lasts)
+                                  suggestion_id=suggestion_id, reasons=reasons, lasts=lasts, why=why)
 
     async def free(self, conn, now: datetime, kind: str = "free") -> UUID | None:
         """You're free: suggest something now. None if there's nothing to suggest. You asked, so quiet
@@ -187,7 +197,7 @@ class Questions(Asker):
             suggestion = (await cur.fetchone())["id"]
             await self.bandit.log_choice(conn, found, suggestion, now, kind)
             return await self.ask(conn, "nudge", Chore.of(unit), text, now, snoozes_left=2, suggestion_id=suggestion,
-                                  asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"))
+                                  asked_for=True, lasts=await self._time(conn, "nudge_lasts_minutes"), why="you're free")
 
     async def _again(self, conn, q: dict, chore: Chore, at: datetime, now: datetime, snoozes_left: int = 2) -> UUID:
         """The chore comes back later (or now), after a snooze or once what was blocking it is out of the way.
@@ -338,6 +348,9 @@ class Questions(Asker):
                 " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (a.id, id, a.option, named.gid if named else None, named.name if named else None, a.answered_at, now,
                  accepted, Jsonb(reply)))
+            until = await settings.waits_until(conn, now)
+            log.info("%s answered: %s%s%s", _called(q["kind"], id), a.option, "" if accepted else ", but it was too late",
+                     f". Nothing else asks before {clock_time(until)}" if until else "")
             return reply
 
     async def _in_time(self, conn, q: dict, a: Answer, now: datetime) -> bool:
@@ -593,6 +606,7 @@ class Questions(Asker):
             cur = await conn.execute(
                 "UPDATE questions SET status = 'expired' WHERE status = 'open' AND expires_at <= %s RETURNING *", (now,))
             for q in await cur.fetchall():
+                log.info("%s ran out without an answer", _called(q["kind"], q["id"]))
                 if q["kind"] == "blocked_by":
                     await self._not_today(conn, q, q["expires_at"], now)
                 else:

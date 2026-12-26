@@ -8,13 +8,16 @@ the rules and the models alike.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
 from . import crossed, pick, settings, views
 from .decide import decide
 from .pick import Unit
-from .timeutil import is_quiet, last_quiet_end
+from .timeutil import clock_time, is_quiet, last_quiet_end
+
+log = logging.getLogger(__name__)
 
 RULE = "nudge"   # in the suggestions table
 
@@ -48,27 +51,29 @@ async def clock(conn, now: datetime, tz) -> Clock:
     return Clock(started, done if done == started else None)
 
 
-async def held_back(conn, now: datetime, tz) -> bool:
-    """The hard limits: nothing gets past these, not even trying something on purpose."""
+async def held_back(conn, now: datetime, tz) -> str | None:
+    """The hard limits, and which one it is: nothing gets past these, not even trying something on purpose."""
     start, end = await settings.quiet_hours(conn)
     if is_quiet(now, start, end, tz) or await settings.resting(conn, now):
-        return True
-    if await settings.waits_until(conn, now) is not None:   # a chore you're doing, or hungry, tired, out or Not today
-        return True
+        return "quiet hours or a rest"
+    until = await settings.waits_until(conn, now)   # a chore you're doing, or hungry, tired, out or Not today
+    if until is not None:
+        return f"your last answer, until {clock_time(until)}"
     if await settings.said_working(conn, now, "working_nudge_minutes"):
-        return True
+        return "you're working"
     # A game or a video has its own questions, if your app can show them.
     cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
     if await cur.fetchone() is not None:
-        return True
+        return "a game or a video"
     # One that will come back by itself.
     cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind = 'nudge' AND show_at > created_at LIMIT 1")
     if await cur.fetchone() is not None:
-        return True
+        return "the one you put off"
     cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))
     last, gap = (await cur.fetchone())["at"], timedelta(minutes=await settings.number(conn, "nudge_gap_minutes"))
-    return (await sent_today(conn, now, tz) >= await settings.number(conn, "nudges_a_day")
-            or (last is not None and now - last < gap))
+    if await sent_today(conn, now, tz) >= await settings.number(conn, "nudges_a_day"):
+        return "enough for today"
+    return "too soon after the last one" if last is not None and now - last < gap else None
 
 
 async def sent_today(conn, now: datetime, tz) -> int:
@@ -112,6 +117,7 @@ class Nudger:
     def __init__(self, pool, tz, questions, bandit, copy_asana):
         self.pool, self.tz, self.questions = pool, tz, questions
         self.bandit, self.copy_asana = bandit, copy_asana
+        self._waiting: str | None = None   # what holds a nudge back, once it's in the log
 
     async def run(self, now: datetime) -> bool:
         """Decide, if it's time to. True if it nudged."""
@@ -129,7 +135,12 @@ class Nudger:
         counted = await clock(conn, now, self.tz)
         step = counted.step(now, *[await settings.number(conn, k) for k in (
             "first_look_minutes", "nudge_minutes", "look_again_minutes")])
-        if step is None or await held_back(conn, now, self.tz):
+        waiting = None if step is None else await held_back(conn, now, self.tz)
+        if waiting != self._waiting:   # once, not every 30 seconds
+            self._waiting = waiting
+            if waiting:
+                log.info("a nudge is due, but it waits for: %s", waiting)
+        if step is None or waiting:
             return None
         if await settings.get(conn, "nudge_decided") == [counted.started.isoformat(), step]:
             return None
@@ -153,6 +164,10 @@ class Nudger:
                 (RULE, unit.subject_key, now, text, unit.task["id"], unit.task["url"]))
             suggestion = (await cur.fetchone())["id"]
             await self.questions.nudge(conn, unit, text, now, suggestion_id=suggestion, reasons=tuple(reasons),
-                                       lasts=timedelta(minutes=await settings.number(conn, "nudge_lasts_minutes")))
+                                       lasts=timedelta(minutes=await settings.number(conn, "nudge_lasts_minutes")),
+                                       why=f"nothing crossed off for {_since(step)}, and"
+                                           f" it's number {await sent_today(conn, now, self.tz)} today")
+        else:
+            log.info("no nudge now, though nothing's been crossed off for %s", _since(step))
         await self.bandit.log_nudge(conn, decision, now, suggestion)
         return decision.nudge

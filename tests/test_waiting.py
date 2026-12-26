@@ -1,6 +1,7 @@
 """After "I want to shower" and the other answers, nothing else asks you for anything until you're ready."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -69,6 +70,17 @@ async def test_each_answer_holds_everything_off(world, option, minutes):
     await in_the_way(world, option, **({"text": "Dishes"} if option == "other" else {}))
     assert [text for kind, text in await came(world, minutes - 1) if kind != "tiny_task"] == []
     assert await came(world, 6) != []
+
+
+async def test_a_nudge_at_once_still_waits(world):
+    """0 minutes is allowed: a nudge as soon as nothing holds it back."""
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Gym"), "doing"), "completed")
+    async with world.pool.connection() as c:
+        await settings.put(c, "first_look_minutes", 0)
+        await settings.put(c, "nudge_minutes", 0)
+        await settings.hold(c, world.clock.now + timedelta(minutes=30), "out")
+    assert await came(world, 29) == []
+    assert "nudge" in [kind for kind, _ in await came(world, 3)]
 
 
 async def test_doing_a_chore_holds_everything_off_too(world):
@@ -158,3 +170,37 @@ async def test_the_day_is_not_added_up_in_the_shower(world):
     assert [kind for kind, _ in await came(world, 20)] == ["brief"]
     await world.phone.answer(await world.phone.answer(first, "done"), "120")
     assert "morning" in [kind for kind, _ in await came(world, 1)]
+
+
+async def test_the_log_says_what_was_asked_answered_and_held_back(world, caplog):
+    """In lines you can read, and without your tasks' names, since you may paste them somewhere."""
+    caplog.set_level("INFO")
+    async with world.pool.connection() as c:
+        await settings.put(c, "nudges_a_day", 1)
+    await world.tick(minutes=1)
+    asked = await world.phone.current()
+    task = asked["tasks"][0]["gid"]   # it picks at random
+    first = await world.phone.answer(await world.phone.answer(asked, "not_this"), "shower")
+    await came(world, 20)
+    await world.phone.answer(first, "done")
+    await came(world, 61)
+
+    def clock(minutes):
+        return f"{(start + timedelta(minutes=minutes)).astimezone():%H:%M}"
+    start = world.clock.now - timedelta(minutes=81)
+    lines = [re.sub(r" [0-9a-f]{8}\b", "", r.getMessage()) for r in caplog.records
+             if r.name in ("assistant.nudge", "assistant.questions")]
+    assert lines == [
+        f"nudge asked about task {task}: nothing crossed off for 9 hours, and it's number 1 today",
+        f"blocked_by asked about task {task}",
+        f"nudge answered: not_this. Nothing else asks before {clock(1)}",
+        "in_progress asked",
+        f"blocked_by answered: shower. Nothing else asks before {clock(60)}",
+        f"a nudge is due, but it waits for: your last answer, until {clock(60)}",
+        f"after_blocker asked about task {task}",
+        f"in_progress answered: done. Nothing else asks before {clock(80)}",
+        f"a nudge is due, but it waits for: your last answer, until {clock(80)}",
+        "after_blocker ran out without an answer",
+        "a nudge is due, but it waits for: enough for today",
+        "brief asked"]
+    assert not any(name in caplog.text for name in ("Gym", "Litter"))
