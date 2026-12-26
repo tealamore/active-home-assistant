@@ -387,7 +387,7 @@ class Questions(Asker):
         if task is not None:   # a game's ring
             cur = await conn.execute(
                 "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id) VALUES ('app', %s, %s, %s, %s) RETURNING id",
-                (pick.subject(task, now.astimezone(self.tz).date()), now, q["text"], task["id"]))
+                (pick.subject(task), now, q["text"], task["id"]))
             sid = (await cur.fetchone())["id"]
         if sid is None:
             return

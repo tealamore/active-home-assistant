@@ -247,18 +247,10 @@ async def test_filed_tasks_that_cannot_be_done_do_not_hide_their_parent(conn):
     assert labels(units) == ["Research (60)", "paper (5)", "research (30)"]
 
 
-async def test_late_tasks_count_while_nothing_moves_them(conn):
-    await add_task(conn, "Dust (10)", due="2026-12-09")
-    await add_task(conn, "Gym (60)")
-    assert labels((await pick.candidates(conn, NOW, CHI))[0]) == ["Dust (10)", "Gym (60)"]
-    await settings.put(conn, "new_day", 1)
-    assert labels((await pick.candidates(conn, NOW, CHI))[0]) == ["Gym (60)"]
-
-
-async def test_not_today_for_a_late_task_lasts_a_day(conn):
-    task = await add_task(conn, "Dust (10)", due="2026-12-09", gid="9")
-    (unit,), _ = await pick.candidates(conn, NOW, CHI)
-    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, response, responded_at)"
-                       " VALUES ('nudge', %s, %s, '', %s, 'dismissed', %s)", (unit.subject_key, NOW, task, NOW))
+@pytest.mark.parametrize("new_day", [0, 1])
+async def test_past_due_is_never_todays(conn, new_day):
+    await settings.put(conn, "new_day", new_day)
+    await add_task(conn, "Dust (10)", due="2026-12-11")
     assert await pick.candidates(conn, NOW, CHI) == ([], False)
-    assert labels((await pick.candidates(conn, NOW + timedelta(days=1), CHI))[0]) == ["Dust (10)"]
+    await add_task(conn, "Gym (60)")
+    assert labels((await pick.candidates(conn, NOW, CHI))[0]) == ["Gym (60)"]

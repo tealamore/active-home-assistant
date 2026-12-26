@@ -132,8 +132,8 @@ async def test_the_morning_brief(world):
     await world.rules()
     (q,) = await listed(world)
     assert (q["kind"], ids(q)) == ("brief", ["ok"])
-    assert q["text"] == "Good morning. 2 tasks today, 1 of them late. Laundry: Washing, next step at 08:32."
-    assert [t["name"] for t in q["tasks"]] == ["Taxes", "Report"]
+    assert q["text"] == "Good morning. 1 task today. 1 is past due. Laundry: Washing, next step at 08:32."
+    assert [t["name"] for t in q["tasks"]] == ["Report"]
     for _ in range(8):   # once, and no separate list of overdue tasks
         world.clock.advance(minutes=50)
         await world.rules()

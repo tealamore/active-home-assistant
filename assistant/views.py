@@ -41,10 +41,10 @@ async def _worked(conn, units: list[Unit], tz) -> dict[str, int]:
 
 
 async def others(conn, now: datetime, tz, listed: list[dict]) -> list[dict]:
-    """The other open tasks due by today, so that you can still complete them: blocked, without an
-    estimate, a heading like Research while its parts are `listed`, pinned, or left on their old date."""
+    """The other open tasks due today, so that you can still complete them: blocked, without an
+    estimate, a heading like Research while its parts are `listed`, or pinned."""
     gids = {t["gid"] for t in listed}
-    due = [Unit(t, "", 0.0) for t in await tasks.open_due_by(conn, now.astimezone(tz).date())
+    due = [Unit(t, "", 0.0) for t in await tasks.open_due(conn, now.astimezone(tz).date())
            if t["source"] == "asana" and t["external_id"] not in gids]
     worked = await _worked(conn, due, tz)
     return [{**_task(u, worked), "pick": None} for u in due]
