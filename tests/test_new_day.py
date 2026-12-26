@@ -451,6 +451,17 @@ async def test_undoing_a_finish_is_for_good(world):
     assert world.asana.tasks["1"]["completed"] is False and due(world)["1"] == "2026-12-14"
 
 
+@pytest.mark.parametrize("day", ["2026-12-20", "2026-12-01", None])
+async def test_undoing_a_finish_and_giving_it_another_date(world, day):
+    """It's yours from then on."""
+    await pomodoros(world, "part a (30x2)", "part a (30)", "part b (30x2)")
+    await midnight(world)
+    await undo(world, "Research (120)")
+    world.asana.tasks["1"]["due_on"] = day
+    await midnight(world)
+    assert due(world)["1"] == day
+
+
 async def test_undoing_a_finished_repeating_task_says_so(world):
     world.asana.add("8", "Practice (30)", "Subtasks:\n- [ ] scales (20)", due_on=SAT, repeats_daily=True)
     await world.sync()
