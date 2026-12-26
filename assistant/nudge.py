@@ -5,6 +5,10 @@ There's a decision 45 minutes later, at 90 minutes, and then every hour. The rul
 first and nudge from the second on; decide.py makes the choice, so the learned models can take
 over without anything here changing. Quiet hours, rest and the other limits below come first, for
 the rules and the models alike.
+
+Coming home after a good while, you're offered one short at-home task instead, once you've settled in.
+It counts as a nudge, so it has the same limits and the next one comes as long after it. The models
+have no say in it, and don't learn from it.
 """
 from __future__ import annotations
 
@@ -12,7 +16,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
-from . import crossed, pick, settings, views
+from . import crossed, pick, possible, settings, views
 from .decide import decide
 from .pick import Unit
 from .timeutil import clock_time, is_quiet, last_quiet_end
@@ -122,13 +126,48 @@ class Nudger:
     async def run(self, now: datetime) -> bool:
         """Decide, if it's time to. True if it nudged."""
         async with self.pool.connection() as conn:
-            if not await self.questions.phone.shows(conn, "nudge") or await self._due(conn, now) is None:
+            if not await self.questions.phone.shows(conn, "nudge") or (
+                    await self._home(conn, now) is None and await self._due(conn, now) is None):
                 return False
         # You may have just crossed something off in Asana itself.
         await self.copy_asana(now)
         async with self.pool.connection() as conn:
+            home = await self._home(conn, now)
+            if home is not None and await self._welcome(conn, now):
+                return True
             due = await self._due(conn, now)
             return due is not None and await self._decide(conn, now, *due)
+
+    async def _home(self, conn, now: datetime) -> datetime | None:
+        """When you came home, if it's time to offer something and nothing holds nudges back."""
+        home = await possible.came_home(conn, now)
+        return home if home is not None and await held_back(conn, now, self.tz) is None else None
+
+    async def _welcome(self, conn, now: datetime) -> bool:
+        """The shortest at-home task due today, if it's a short one."""
+        await possible.welcomed(conn)
+        units, ahead = await pick.candidates(conn, now, self.tz, self.bandit.location)
+        longest = await settings.number(conn, "home_task_minutes")
+        short = [u for u in units if possible.at_home(u) and u.minutes and u.minutes <= longest]
+        if ahead or not short:
+            log.info("you came home, but nothing short on today's list is done there")
+            return False
+        unit = min(short, key=lambda u: (u.minutes, u.name))
+        await self._nudge(conn, now, unit, f"Welcome home. {views.phrase(unit)}",
+                          ["You came home a little while ago", f"It only takes {unit.minutes} minutes"], "you came home")
+        return True
+
+    async def _nudge(self, conn, now: datetime, unit: Unit, text: str, reasons: list[str], why: str) -> int:
+        """Put it in the app. Returns the suggestion's id."""
+        cur = await conn.execute(
+            "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url)"
+            " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (RULE, unit.subject_key, now, text, unit.task["id"], unit.task["url"]))
+        suggestion = (await cur.fetchone())["id"]
+        await self.questions.nudge(conn, unit, text, now, suggestion_id=suggestion, reasons=tuple(reasons),
+                                   lasts=timedelta(minutes=await settings.number(conn, "nudge_lasts_minutes")),
+                                   why=f"{why}, and it's number {await sent_today(conn, now, self.tz)} today")
+        return suggestion
 
     async def _due(self, conn, now: datetime) -> tuple[Clock, int] | None:
         """The clock and the step to decide at, unless something holds nudges back or it's been decided."""
@@ -148,9 +187,10 @@ class Nudger:
 
     async def _decide(self, conn, now: datetime, counted: Clock, step: int) -> bool:
         await settings.put(conn, "nudge_decided", [counted.started.isoformat(), step])
-        units, ahead = await pick.candidates(conn, now, self.tz)
+        units, ahead = await pick.candidates(conn, now, self.tz, self.bandit.location)
         if not units:
-            return False   # nothing to do, so there was nothing to decide
+            log.info("no nudge now, because nothing on the list can be done")
+            return False   # so there was nothing to decide
         decision = await decide(conn, now, units, ahead, step >= await settings.number(conn, "nudge_minutes"),
                                 bandit=self.bandit,
                                 extra={"nudge_clock_minutes": (now - counted.started).total_seconds() / 60})
@@ -158,15 +198,9 @@ class Nudger:
         if decision.nudge:
             unit = decision.unit
             text, reasons = words(unit, any(unit is u for u in pick.first_choice(units)), counted, now, self.tz)
-            cur = await conn.execute(
-                "INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id, url)"
-                " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-                (RULE, unit.subject_key, now, text, unit.task["id"], unit.task["url"]))
-            suggestion = (await cur.fetchone())["id"]
-            await self.questions.nudge(conn, unit, text, now, suggestion_id=suggestion, reasons=tuple(reasons),
-                                       lasts=timedelta(minutes=await settings.number(conn, "nudge_lasts_minutes")),
-                                       why=f"nothing crossed off for {_since(step)}, and"
-                                           f" it's number {await sent_today(conn, now, self.tz)} today")
+            if ahead:
+                text += views.getting_ahead(unit)
+            suggestion = await self._nudge(conn, now, unit, text, reasons, f"nothing crossed off for {_since(step)}")
         else:
             log.info("no nudge now, though nothing's been crossed off for %s", _since(step))
         await self.bandit.log_nudge(conn, decision, now, suggestion)

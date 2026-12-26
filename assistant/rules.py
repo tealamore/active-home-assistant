@@ -13,6 +13,7 @@ When nothing's getting crossed off, nudge.py decides.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
@@ -20,6 +21,7 @@ from . import pick, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
+from .possible import OUT, Possible
 from .timeutil import is_quiet
 from .workflows import STALE
 
@@ -71,13 +73,25 @@ async def r1_deadlines(conn, now, tz) -> list[Candidate]:
     return out
 
 
-async def r2_evening(conn, now, tz) -> list[Candidate]:
+async def r2_evening(conn, now, tz, location=None) -> list[Candidate]:
     """"4 tasks are left today (95 minutes). 1 has no estimate." Blocked ones don't count, as in the
-    Obsidian plugin. Its Static Day tasks do, and don't need an estimate."""
+    Obsidian plugin. Its Static Day tasks do, and don't need an estimate. It's about what you can do now, where
+    you are, and says how many more there are. With nothing to do now it waits until there's something."""
     day = now.astimezone(tz).date()
     if now < _at(day, EVENING, tz):
         return []
-    items = [t for t in await time_left(conn, now, tz) if not t["blocked"]]
+    possible, machines = await Possible.load(conn, now, location), await pick.Machines.load(conn, now)
+    items, not_now = [], []
+    for t in await time_left(conn, now, tz):
+        unit = pick.Unit(t, "", 0.0, t["left"])
+        machines.place(unit)   # marks what a machine does
+        if t["blocked"]:
+            continue
+        why = possible.why_not(unit)
+        if why:
+            not_now.append(why)
+        else:
+            items.append(t)
     if not items:
         return []
     minutes = sum(t["left"] for t in items)
@@ -86,6 +100,8 @@ async def r2_evening(conn, now, tz) -> list[Candidate]:
                   for t in items)
     if unknown:
         text += f" {unknown} {'has' if unknown == 1 else 'have'} no estimate."
+    for why, n in Counter(not_now).items():
+        text += f" {n} more {'is' if n == 1 else 'are'} " + ("for when you're home." if why == OUT else f"outside, and {why}.")
     return [Candidate("r2", f"evening:{day}", text, extra={"tasks": items, "until": _at(day + timedelta(days=1), time(), tz)})]
 
 
@@ -183,8 +199,8 @@ async def ask(conn, asker, c: Candidate, now) -> None:
                         task_gids=tuple(t["external_id"] for t in c.extra["tasks"] if t["source"] == "asana"))
 
 
-async def run_once(conn, asker, now, tz, workflow_lines: list[str] | None = None) -> Candidate | None:
-    cands = (await r1_deadlines(conn, now, tz) + await r2_evening(conn, now, tz)
+async def run_once(conn, asker, now, tz, workflow_lines: list[str] | None = None, location=None) -> Candidate | None:
+    cands = (await r1_deadlines(conn, now, tz) + await r2_evening(conn, now, tz, location)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz))
     chosen = best(await filter_candidates(conn, cands, now, tz))
     if chosen is not None:
@@ -221,7 +237,7 @@ def again_handler(asker):
 
 async def suggestion(conn, now, tz, bandit, kind: str = "free", rng=None) -> Candidate | None:
     """One pick for when you say you're free, by the model if it's live."""
-    units, ahead = await pick.candidates(conn, now, tz)
+    units, ahead = await pick.candidates(conn, now, tz, bandit.location)
     if not units:
         return None
     chosen = None
