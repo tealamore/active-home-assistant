@@ -36,9 +36,9 @@ def _build(encoder: Encoder, means: dict[str, float]) -> tuple[np.ndarray, np.nd
 def timing(encoder: Encoder) -> tuple[np.ndarray, np.ndarray]:
     means = {name: (0.6 if name in WINDOW_BUCKETS else -0.6)
              for name in encoder.names() if name.startswith("hour_")}
-    # R4's 2-hour gap and its 2 a day: each outweighs the window's +0.6.
-    means.update(since_nudge_0_45=-1.5, since_nudge_45_120=-1.2, since_nudge_120_240=0.0,
-                 nudges_today_1=0.0, nudges_today_2=-1.2, nudges_today_3_plus=-1.5)
+    # R4's 2-hour gap outweighs the window's +0.6. Its 2 a day isn't here: there's no daily limit any more,
+    # so how many is too many is only what your answers say.
+    means.update(since_nudge_0_45=-1.5, since_nudge_45_120=-1.2, since_nudge_120_240=0.0)
     means.update({f"cat_{OUTDOOR}_x_rain": -0.5, f"cat_{OUTDOOR}_x_short_of_daylight": -0.5})
     return _build(encoder, means)
 

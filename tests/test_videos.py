@@ -306,7 +306,7 @@ async def test_games_still_ask_while_youre_working(world, pc):
 async def test_nudges_still_come_when_you_say_it_every_hour(world, pc):
     """Not in the 30 minutes after you've said it. Then one, since nothing's been crossed off today, and
     the next 90 minutes later, or once those 30 minutes are over."""
-    await put(world, "nudges_a_day", 6)
+    await put(world, "nudges", 1)
     await put(world, "explore_percent", 0)
     pc.play(in_front=True)
     said, nudged = [], []
@@ -373,7 +373,8 @@ async def test_a_video_left_on_overnight_can_count(world, pc):
 async def test_nudges_come_with_a_video_in_the_background(world, pc):
     """Music while you work, and its tab for a minute every half hour: that's no break from the list, so
     after the first nudge the next one comes 90 minutes later, as without any music."""
-    await put(world, "nudges_a_day", 6)
+    await put(world, "nudges", 1)
+    await put(world, "nudge_again_minutes", 1000)
     await put(world, "explore_percent", 0)
     for _ in range(4):
         pc.play(in_front=True, typing=True)
