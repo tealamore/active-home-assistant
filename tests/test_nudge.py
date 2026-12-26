@@ -176,7 +176,7 @@ async def test_no_phone_no_nudge_but_reminders_wait_in_the_app(world):
         await world.tick(minutes=50)
         await world.rules()
     kinds = {k for k, in await rows(world, "SELECT kind FROM questions")}
-    assert "nudge" not in kinds and "deadline" in kinds
+    assert "nudge" not in kinds and "brief" in kinds
 
 
 async def test_nothing_due(world):

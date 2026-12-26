@@ -131,8 +131,7 @@ async def due_in(world, gid: str, name: str, hours: float):
 
 
 async def test_rest_lets_only_critical_deadlines_through(world):
-    world.asana.add("31", "Water plants (5)", due_on="2026-12-12")
-    await world.sync()
+    await due_in(world, "31", "Water plants (5)", 5)
     await put(world, "rest_until", (START + timedelta(hours=2)).isoformat())
     await world.rules()
     assert await world.asked() == []
@@ -154,13 +153,13 @@ async def test_quiet_hours_silence_reminders_but_not_timers(world):
 async def test_the_daily_cap(world):
     await put(world, "daily_cap", 2)
     for i in range(4):
-        world.asana.add(str(50 + i), f"Chore {i} (5)", due_on="2026-12-12")
+        world.asana.add(str(50 + i), f"Chore {i} (5)", due_on="2026-12-13", due_at="2026-12-13T19:00:00+00:00")
     await world.sync()
     counts = []
     for _ in range(4):
         await world.rules()
         counts.append(len(await world.asked("deadline")))
-        world.clock.advance(minutes=46)  # past the 45-min spacing, still before the 18:00 critical ones
+        world.clock.advance(minutes=46)  # past the 45-min spacing
     assert counts == [1, 2, 2, 2]
 
 

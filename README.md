@@ -134,13 +134,19 @@ hours and the status. [docs/web-server.md](docs/web-server.md#the-apps-calls) li
 it can ask for.
 
 These come by themselves. They wait in the app until you've answered them, except that a
-deadline's reminder goes away after a day and the brief after 16 hours:
+deadline's reminder goes away after a day, the brief after 16 hours and the evening's at midnight:
 
-- **The morning brief**, when quiet hours end.
-- **Deadlines:** a day, 3 hours and an hour before a set time. For a task with only a
-  date: at 7 PM the evening before, and at 9 AM and 6 PM on the day.
+- **The morning brief**, when quiet hours end: today's tasks, and how many are past due.
+- **What's left**, once at 6 PM: "4 tasks are left today (95 minutes). 1 has no estimate."
+  Blocked tasks don't count. Static Day tasks do, and don't need an estimate.
+- **Deadlines**, only for a task with a set time: a day, 3 hours and an hour before.
 - **Laundry and timers**, when they're done.
 - **Problems**, like Asana not answering for half an hour.
+
+Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
+your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes
+while you're doing a chore. Only a machine that's done, your own timers, the morning brief and the
+last hour before a set time get through.
 
 When nothing's been crossed off for 90 minutes, the app nudges you: one
 task, at most 6 times a day, never in quiet hours, a rest or a chore you're

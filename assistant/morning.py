@@ -147,7 +147,8 @@ class Morning:
             return False
         if await settings.number(conn, "new_day") and (today is None or today["bumped_at"] is None):
             return False   # Asana is down, and the day isn't settled yet
-        return not is_quiet(now, *await settings.quiet_hours(conn), self.tz) and not await settings.resting(conn, now)
+        return (not is_quiet(now, *await settings.quiet_hours(conn), self.tz) and not await settings.resting(conn, now)
+                and await settings.waits_until(conn, now) is None)
 
     async def ask(self, conn, message: Message, now: datetime, told: str | None = None) -> UUID:
         tomorrow = datetime.combine(now.astimezone(self.tz).date() + timedelta(days=1), time(), tzinfo=self.tz)

@@ -364,6 +364,22 @@ async def test_not_today_brings_another_chore_in_90_minutes(world, how):
     assert (session["ring_at"], session["chore"]["name"]) == (at(world, 90), "Water plants")
 
 
+@pytest.mark.parametrize("option, minutes", [("shower", 60), ("doing", 60), ("hungry", 30), ("tired", 180), ("out", 120)])
+async def test_a_chore_you_asked_for_in_a_game_holds_its_ring(world, option, minutes):
+    """You tapped "I'm free" with the game still on, and the ring for another chore was 5 minutes away."""
+    await reply(world, await asked(world), "60")
+    await passes(world, 55)
+    q = (await world.phone.http.post("/v1/free", json={})).json()["question"]
+    if option != "doing":
+        _, q = await reply(world, q, "not_this")
+    await reply(world, q, option)
+    for _ in range(minutes // 5 - 1):
+        await passes(world, 5)
+        session, q = await now(world)
+        assert q is None or q["alert"] != "ring"
+        assert session["ring_at"] is None or session["ring_at"] >= at(world)
+
+
 async def test_a_game_never_offers_what_is_past_due(world):
     """Each of today's chores once, then a break."""
     async with world.pool.connection() as c:

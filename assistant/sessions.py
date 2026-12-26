@@ -213,10 +213,10 @@ class Sessions:
                         ring_at=None, heads_up_at=None)
         chore = self._chore(s)
         if mention and promised and chore != NO_CHORE:
-            hold = await settings.held_until(conn)   # you were hungry, say
+            wait = await settings.waits_until(conn, now)   # you're hungry, say, or in the shower
             done = "Done watching" if s["kind"] == "video" else "Done playing"
             await self.questions.ask(conn, "nudge", chore, f"{done}? Time for {chore.name}.", now, snoozes_left=2,
-                                     show_at=max(hold or now, now), lasts=await self._minutes(conn, "nudge_lasts_minutes"))
+                                     show_at=wait or now, lasts=await self._minutes(conn, "nudge_lasts_minutes"))
 
     # ---------- asking ----------
 
@@ -230,7 +230,7 @@ class Sessions:
             return None
         hold = await settings.held_until(conn)
         cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND NOT reminder AND session_id IS NULL"
-                                 " AND kind IN ('in_progress', 'after_blocker')")
+                                 " AND kind IN ('in_progress', 'blocked_by', 'after_blocker')")
         if (hold is not None and hold > now) or await cur.fetchone() is not None:
             return None   # you're eating, or in the middle of a chore
         await self._set(conn, s, asked=True, planned=False, ring_at=None, heads_up_at=None, ring_question_id=None,
@@ -278,6 +278,11 @@ class Sessions:
         """The session a question belongs to, if it's still going."""
         s = await self._open(conn) if q["session_id"] is not None else None
         return s if s is not None and s["id"] == q["session_id"] else None
+
+    async def ringing(self, conn) -> dict | None:
+        """The session that's on, if it has a ring to come."""
+        s = await self._open(conn)
+        return s if s is not None and s["ring_question_id"] is not None and not s["closed"] else None
 
     async def unanswered(self, conn, q: dict) -> bool:
         """You did answer this, and it only arrives now. Whether the game is still where you left it."""

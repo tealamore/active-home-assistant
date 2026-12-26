@@ -53,8 +53,7 @@ async def held_back(conn, now: datetime, tz) -> bool:
     start, end = await settings.quiet_hours(conn)
     if is_quiet(now, start, end, tz) or await settings.resting(conn, now):
         return True
-    until = await settings.held_until(conn)   # hungry, tired, out or Not today
-    if until is not None and until > now:
+    if await settings.waits_until(conn, now) is not None:   # a chore you're doing, or hungry, tired, out or Not today
         return True
     if await settings.said_working(conn, now, "working_nudge_minutes"):
         return True
@@ -62,10 +61,8 @@ async def held_back(conn, now: datetime, tz) -> bool:
     cur = await conn.execute("SELECT 1 FROM sessions, phone_kinds p WHERE ended_at IS NULL AND p.kind = 'how_long'")
     if await cur.fetchone() is not None:
         return True
-    # A chore you're doing, a question still open, or one that will come back by itself.
-    cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND NOT reminder"
-                             " AND (kind IN ('in_progress', 'blocked_by', 'after_blocker', 'tiny_task')"
-                             "      OR (kind = 'nudge' AND show_at > created_at)) LIMIT 1")
+    # One that will come back by itself.
+    cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind = 'nudge' AND show_at > created_at LIMIT 1")
     if await cur.fetchone() is not None:
         return True
     cur = await conn.execute("SELECT max(sent_at) AS at FROM suggestions WHERE rule = %s", (RULE,))

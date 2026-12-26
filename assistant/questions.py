@@ -202,12 +202,19 @@ class Questions(Asker):
 
     async def _start(self, conn, q: dict, chore: Chore, now: datetime, then: Chore | None = None) -> UUID:
         """You're doing it: a quiet note until you say how it went."""
+        q = await self._during(conn, q)
         s = await self.sessions.of(conn, q)
         if s is not None:
             await self.sessions.pause(conn, s)
         text = f"{chore.name} first." if then else f"Paused for {chore.name}" if s else f"Doing: {chore.name}"
         return await self.ask(conn, "in_progress", chore, text, now, alert="silent", then=then, session_id=s and s["id"],
                               lasts=await self._time(conn, "in_progress_minutes"), suggestion_id=q["suggestion_id"])
+
+    async def _during(self, conn, q: dict) -> dict:
+        """The question, as part of the game that's on: you may have tapped "I'm free" while playing, and the
+        game shouldn't ring for something else meanwhile."""
+        s = await self.sessions.ringing(conn) if q["session_id"] is None else None
+        return q if s is None else {**q, "session_id": s["id"]}
 
     async def _time(self, conn, key: str) -> timedelta:
         return timedelta(minutes=await settings.number(conn, key))
@@ -428,6 +435,7 @@ class Questions(Asker):
         if a.option == "not_today":
             await self._not_today(conn, q, at, now)
             return None
+        q = await self._during(conn, q)
         # The task was fine and the moment wasn't, or the other way round for "other".
         outcome = "rerolled" if a.option == "other" else "snoozed"
         if a.option in ("shower", "other"):
@@ -622,12 +630,11 @@ class Questions(Asker):
             await self.sessions.keep_going(conn, now)
 
     async def _not_before(self, conn, now: datetime, kind: str) -> datetime | None:
-        """When quiet hours or rest end, if it's either now. For a nudge, also when you're no longer
-        hungry, tired or out, or it's no longer Not today."""
+        """When quiet hours or rest end, if it's either now. For a nudge, also when you're done with what
+        you're doing, or no longer hungry, tired or out, or it's no longer Not today."""
         start, end = await settings.quiet_hours(conn)
         if is_quiet(now, start, end, self.tz):
             return quiet_end(now, start, end, self.tz)
         if await settings.resting(conn, now):
             return await settings.rest_until(conn)
-        held = await settings.held_until(conn) if kind == "nudge" else None
-        return held if held is not None and held > now else None
+        return await settings.waits_until(conn, now) if kind == "nudge" else None
