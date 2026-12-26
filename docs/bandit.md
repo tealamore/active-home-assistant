@@ -50,7 +50,7 @@ step once the suggestion models have proved themselves.
 The names are what the `rule` column of `suggestions` holds, `r1` with how long before: `r1:24h`,
 `r1:3h` or `r1:1h`. They're checked every 5 minutes, and one goes out at a time.
 
-| Rule | What you get | When | Daily cap and 45 minutes apart |
+| Rule | What you get | When | 45 minutes apart |
 | --- | --- | --- | --- |
 | `r1` | A deadline, for a task with a set time | A day, 3 hours and an hour before | Only the one a day before. The other two are critical |
 | `r2` | How many of today's tasks are left, and their minutes | Once a day, from 6 PM | Exempt |
@@ -63,6 +63,10 @@ Old rows can mean something else: before #66, `r2` was a list of late tasks at 1
 
 What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say
 `nudge`, and it has limits of its own (above).
+
+"Nudges sent today" and "minutes since the last one" count `nudge`, `r1` (the one a day before) and
+`r5`. Until #78 they left out `nudge` itself and counted the brief and the evening reminder, so
+the decisions logged before that have those two wrong. They stay as they are, and fade like the rest.
 
 ## The two decisions
 
@@ -315,7 +319,7 @@ contrary evidence moves them.
 | Hour buckets 12-14 through 20-22 | +0.6 | the 13:00-21:00 window (12:00-22:00 at bucket resolution) |
 | Other hour buckets | -0.6 | outside the window |
 | Since last nudge: under 45 min, 45-120 min | -1.5, -1.2 | the 2-hour gap |
-| Nudges today: 2, 3 or more | -1.2, -1.5 | at most 2 a day |
+| Nudges today | 0 | no opinion: its 2 a day went with the daily limit |
 | category x rain, category x dark, for `outside` | -0.5 | issue #15's rules, as a lean rather than a ban |
 
 **Choice:**
@@ -330,7 +334,7 @@ contrary evidence moves them.
 A unit test (`tests/test_bandit_shadow.py`) checks that the prior alone
 reproduces that rule: with no data, timing says yes in over 90% of draws inside the
 window, just past the 2-hour gap, and no in over 90% outside the window,
-inside the gap, or after 2 nudges today. Choice favors short tasks and leans
+or inside the gap. Choice favors short tasks and leans
 away from outdoor tasks in rain.
 
 ## Persistence and restart safety
