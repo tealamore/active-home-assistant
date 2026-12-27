@@ -578,8 +578,8 @@ class Questions(Asker):
             await self.sessions.next_break(conn, s, chore, at, now)
 
     async def _dismissed(self, conn, q, at, now) -> None:
-        """You closed it. That isn't an answer: nothing counts as done, moved or turned down, the models learn
-        nothing from it, and nothing is asked in its place."""
+        """You closed it. That isn't an answer: nothing counts as done, moved or turned down, and nothing is asked
+        in its place. To the models it's one that you left unanswered."""
         if q["kind"] in ("nudge", "time_up", "blocked_by", "after_blocker"):
             await self._for_later(conn, q, at, now)
         elif q["kind"] == "in_progress":   # in a game, what was to come after it is for the next break
