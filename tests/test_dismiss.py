@@ -117,6 +117,18 @@ async def test_no_other_nudge_for_a_while(world, then):
     pytest.fail("no more nudges")
 
 
+async def test_no_other_nudge_counts_from_when_you_dismiss(world):
+    """Not from the last nudge, which can be a while ago by then."""
+    await put(world, "nudges", 1)
+    await world.tick(hours=2)
+    q = await world.phone.answer(await world_free(world), "doing")
+    await world.tick(minutes=14)
+    await dismiss(world, q)
+    for _ in range(44):
+        await world.tick(minutes=1)
+        assert await world.phone.current() is None
+
+
 async def test_a_tap_that_arrives_after_it_ran_out(world):
     """Dismissed with no signal. Left alone for a minute it counts as Not today, but you did say something."""
     q, tapped = await blocked(world), world.clock.now + timedelta(seconds=20)
