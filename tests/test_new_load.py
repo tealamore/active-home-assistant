@@ -331,6 +331,7 @@ async def test_two_loads_and_one_list(world):
     await in_state(world, "put_away")
     await start(world)
     await world.tick(minutes=2)
+    await world.tick(seconds=1)
     await finish(world, "switch (5)")
     assert [w["text"].split(" (")[0] for w in await activity(world)] == [AWAY, "Drying"]
     await finish(world, "put away (10)")
@@ -370,6 +371,7 @@ async def test_unticking_it_much_later(world):
     await in_state(world, "put_away")
     await world.tick(minutes=1)
     await finish(world, "put away (10)", "asana")
+    assert await activity(world) == []
     await world.tick(minutes=11)
     world.asana.tasks["8"]["notes"] = LAUNDRY
     await world.sync()
