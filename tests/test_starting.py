@@ -30,6 +30,7 @@ async def world(conn, google):
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
         await put(w, "explore_percent", 0)
+        await put(w, "next_within_minutes", 0)   # finishing something brings nothing here (see test_whats_next.py)
         w.pc = Computer(w, w.http["watcher"])
         yield w
 

@@ -29,6 +29,9 @@ async def world(conn):
         w.phone, w.seen = Phone(w), set()
         await connect(w)
         await put(w, "explore_percent", 0)
+        # Only the 90 minutes here. Asking again and what's next are in test_whats_next.py.
+        await put(w, "nudge_again_minutes", 100_000)
+        await put(w, "next_within_minutes", 0)
         yield w
 
 
@@ -207,6 +210,7 @@ async def test_every_decision_is_logged_waiting_too(world):
 
 async def test_each_decision_knows_how_many_came_before_it(world):
     """Not counting itself, and in the morning brief's company."""
+    await put(world, "nudge_lasts_minutes", 30)   # so that none is still waiting for an answer at the next look
     await world.rules()
     await times(world, 4 * 60 + 35, 5)
     log = await rows(world, "SELECT d.action, max(value_num) FILTER (WHERE name = 'nudges_today') AS sent,"

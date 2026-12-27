@@ -648,6 +648,7 @@ async def test_not_while_you_do_a_chore(world):
 
 async def test_ordinary_nudges_wait_for_the_game_to_end(world):
     await put(world, "nudges", 1)
+    await put(world, "nudge_again_minutes", 1000)
     await put(world, "explore_percent", 0)
     await reply(world, await asked(world), "120")
     await passes(world, 100)

@@ -151,6 +151,12 @@ the assistant hands them out, so no other device has to reach GitHub.
   before the question was asked as the moment it was asked.
 - A chore that comes back (after a snooze, eating or a shower) is a new `nudge`
   question. It waits for quiet hours and rest to end.
+- `completed` is answered with what's next, a `nudge` with `doing`, `another`, `not_this` and `snooze`, in
+  that order because a notification shows the first three. If something is to come first, or nothing may
+  ask now, it isn't. After `POST /v1/completions`, it's in the next `GET /v1/current`.
+- A `nudge` without an answer is asked again as a new question after 15 minutes, and the old one is
+  `replaced`. An answer to the old one counts for the new one.
+- `another` with nothing left to offer is answered with a silent `notice`.
 - An `in_progress` question that takes long is followed by another one, "Still on Litter?", with the
   extra option `going`. An answer to the first one then counts for that one.
 - A 400 means the answer can't be given to that question. Drop it.

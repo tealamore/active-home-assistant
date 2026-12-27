@@ -38,7 +38,7 @@ never explore past it):
 | Quiet hours | Nothing proactive is sent, ever. The models are not even asked. |
 | Rest mode | Only critical deadlines get through. |
 | Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row, and bounds the worst case of a model that has learned something wrong. Spacing above the floor is learned. |
-| What you answered | Not today means "not again today"; Snooze means "not for a while". |
+| What you answered | Not today means "not again today"; Snooze means "not for a while"; Something else means "not until I've seen the rest". |
 | Pickability (`blocked`, `Early: no`, `Gap:`, pinned, due window) | These are the user's own markers on the task. |
 | What can't be done now: at home while you're out, outside in the dark or in bad weather | You asked for it, and there's nothing to learn from mowing in the snow. This was a lean at first (the priors below still have it), which let a model that explores suggest it now and then. |
 
@@ -103,6 +103,25 @@ task, and it is dark" is a reason to wait, not only a reason to pick something
 else.
 
 I'm free and Something else skip the timing decision: the user asked.
+
+### What's next isn't a timing decision
+
+Finishing something brings the next task at once, and one without an answer is asked again every 15
+minutes ([`assistant/whats_next.py`](../assistant/whats_next.py)). The user asked for exactly that, so
+there's nothing to learn about the moment, and the 45 minutes between nudges don't apply:
+
+- **After finishing something** the choice model picks the task and learns from the answer, as for I'm
+  free. Nothing is logged for timing, and nothing is tried on purpose.
+- **Asking again** isn't a decision at all, since it's the same task. The answer, or completing it within
+  3 hours of the first time, counts for the first time.
+
+Logging each time as a decision instead would teach the timing model, from some 40 unanswered ones on a
+day away from the phone, never to nudge. What's left for timing is the first nudge of the day and
+after a break. That's far fewer decisions than before, so it learns more slowly.
+
+"Nudges sent today" and "minutes since the last one" count each first time, not the times it's asked
+again. In learned mode the starting belief that nudges should be 2 hours apart then still counts for the
+first one after a short break, so that one can come later than the rules would send it.
 
 ### Decision slots
 
