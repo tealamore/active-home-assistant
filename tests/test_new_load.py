@@ -170,7 +170,8 @@ async def test_a_load_from_before_the_update(conn):
     await conn.execute("DROP INDEX workflows_one_in_the_machine")
     await conn.execute("CREATE UNIQUE INDEX workflows_one_open ON workflows (kind) WHERE closed_at IS NULL")
     await conn.execute("DELETE FROM schema_migrations WHERE name = '032_free_washer.sql'")
-    await conn.execute("INSERT INTO workflows (kind, state, data) VALUES ('laundry', 'put_away', '{\"seq\": 5}')")
+    await conn.execute("INSERT INTO workflows (kind, state, data, started_at, updated_at) VALUES"
+                       " ('laundry', 'put_away', '{\"seq\": 5}', %s, %s)", (NOON - timedelta(hours=3), NOON - timedelta(hours=1)))
     assert await db.migrate(conn) == ["032_free_washer.sql"]
     async with live_world(conn, add_tasks, start=NOON, firebase=StubFirebase()) as w:
         w.phone = Phone(w)
