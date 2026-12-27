@@ -72,7 +72,7 @@ async def test_a_whole_load_in_the_app(world):
     due = (world.clock.now + timedelta(minutes=2)).strftime(UTC)
     assert reply == {"started": True, "workflow": {
         "id": reply["workflow"]["id"], "kind": "laundry", "text": "Washing", "due_at": due, "waits_for_you": False,
-        "question_id": None}}
+        "question_id": None, "can_ask": True}}
     assert await start(world) == {**reply, "started": False}
 
     await world.tick(minutes=2)

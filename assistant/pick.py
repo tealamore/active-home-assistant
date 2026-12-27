@@ -27,7 +27,8 @@ from .tasks import daily_choice, is_pinned
 
 AHEAD_DAYS = 7
 IN_THE_MACHINE = {"running", "washing", "wash_done"}   # it can't take another load
-WASHED = {"clothes", "towels", "sheets", "bedding", "blankets", "linens"}   # "Put clothes away" is about the laundry
+# With "away", these are about the laundry too: "Put clothes away".
+WASHED = {"wash", "washing", "clothes", "towels", "sheets", "bedding", "blankets", "linens"}
 
 
 @dataclass

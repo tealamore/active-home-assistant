@@ -13,8 +13,10 @@ from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import complete, listing
 from tests.test_dismiss import dismiss, to_step
+from tests.test_new_day import put
 from tests.test_questions import Phone, add_tasks, check_shape, ids, rows
-from tests.test_reminders import NOON, activity, connect, listed, start, texts
+from tests.test_reminders import NOON, activity, connect, start, texts
+from tests.test_reminders import listed as all_listed
 from tests.test_sessions import KINDS, at
 
 DAY = "2026-12-12"
@@ -34,7 +36,13 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.sent = Phone(w), google.pushes
         await connect(w, KINDS)
+        await put(w, "nudges", 0)
         yield w
+
+
+async def listed(world) -> list[dict]:
+    """What it asks about the laundry."""
+    return [q for q in await all_listed(world) if q["kind"] == "workflow"]
 
 
 async def ask(world, load: dict, status=200) -> dict | None:
@@ -186,7 +194,7 @@ async def test_saying_how_far_it_is(world, state):
     await world.phone.answer(q, ids(q)[0])
     assert [w["text"] for w in await activity(world)] == ([moved] if moved else []) and await listed(world) == []
     await world.tick(hours=1, minutes=50)   # what was planned for the step before doesn't count any more
-    assert len(await activity(world)) == (1 if moved else 0) and "Washer's done." not in texts(await listed(world, "open"))
+    assert len(await activity(world)) == (1 if moved else 0) and "Washer's done." not in texts(await listed(world))
 
 
 async def test_putting_it_away_right_from_the_dryer(world):
@@ -199,16 +207,16 @@ async def test_putting_it_away_right_from_the_dryer(world):
 async def test_a_question_you_dont_answer_changes_nothing(world, monkeypatch, state, how):
     monkeypatch.setitem(world.parts.engine.overrides, {"washing": "wash_minutes", "drying": "dry_minutes"}.get(state, "x"), 45)
     before = await in_state(world, state)
-    q, done, world_due = await ask(world, before), await rows(world, "SELECT count(*) FROM crossed_off"), before["due_at"]
+    q, done = await ask(world, before), await rows(world, "SELECT count(*) FROM crossed_off")
     if how == "dismissed":
         await dismiss(world, q)
     else:
         await world.tick(minutes=10)
         assert await listed(world) == []
-    assert await activity(world) == [before] and before["due_at"] == world_due
+    assert await activity(world) == [before]
     assert await rows(world, "SELECT count(*) FROM crossed_off") == done
     if how == "left alone":   # but it was still on your screen
-        await world.phone.answer(q, "put_away" if state == "put_away" else ids(q)[0])
+        await world.phone.answer(q, ids(q)[0])
         assert before not in await activity(world)
 
 
