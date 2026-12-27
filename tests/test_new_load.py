@@ -592,11 +592,27 @@ async def test_one_you_put_away_before_this_load(world):
     assert len(await activity(world)) == 1
 
 
-async def test_its_running_on_switch(world):
-    """Tapped on the nudge. It's the dryer that runs then, not another load."""
+async def test_two_tasks_that_say_it_at_once(world):
+    await with_task(world)
+    world.asana.add("9", "Put away laundry (10)", due_on=DAY)
+    await world.sync()
+    await in_state(world, "put_away")
+    await world.tick(seconds=1)
+    moment = world.clock.now.isoformat()
+    world.asana.tasks["8"].update(notes=LAUNDRY.replace("[ ] put", "[x] put"), modified_at=moment)
+    world.asana.tasks["9"].update(completed=True, completed_at=moment, modified_at=moment)
+    await world.sync()
+    assert await activity(world) == []
+
+
+@pytest.mark.parametrize("already", [False, True])
+async def test_its_running_on_switch(world, already):
+    """Tapped on the nudge. It's the dryer that runs then, not another load. Also if you'd tapped Moved to dryer."""
     await with_task(world)
     await in_state(world, "wash_done")
     r = await world.phone.http.post("/v1/starts", json={"id": str(uuid4()), "task_gid": "8", "subtask": "switch (5)", "block_minutes": None,
                                                         "started_at": world.clock.now.isoformat()})
+    if already:
+        await tap(world, "dryer")
     await world.phone.answer(r.json()["question"], "running")
     assert [w["text"] for w in await activity(world)] == ["Drying"]
