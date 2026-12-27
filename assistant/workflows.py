@@ -295,7 +295,8 @@ class Engine:
 
     async def heard(self, conn, chore: int) -> None:
         """Every open load knows of the chores up to this one, so none counts twice."""
-        await conn.execute("UPDATE workflows SET data = data || %s WHERE closed_at IS NULL", (Jsonb({"heard": chore}),))
+        await conn.execute("UPDATE workflows SET data = data || jsonb_build_object('heard',"
+                           " GREATEST(%s, (data->>'heard')::bigint)) WHERE closed_at IS NULL", (chore,))
 
     async def take_back(self, conn, now: datetime) -> None:
         """You undid a chore that had moved a load. If nothing has happened to the load since, it's back where it was."""

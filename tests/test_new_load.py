@@ -174,7 +174,12 @@ async def test_a_load_from_before_the_update(conn):
     assert await db.migrate(conn) == ["032_free_washer.sql"]
     async with live_world(conn, add_tasks, start=NOON, firebase=StubFirebase()) as w:
         w.phone = Phone(w)
+        await put(w, "nudges", 0)
+        await with_task(w)
         assert (await start(w))["started"] and len(await activity(w)) == 2
+        await w.tick(minutes=1)
+        await finish(w, "put away (10)")   # and it can be put away from your list
+        assert [x["text"] for x in await activity(w)] == ["Washing"]
 
 
 # ---------- without waiting for the reminder ----------
