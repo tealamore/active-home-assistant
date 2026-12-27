@@ -1,9 +1,10 @@
-"""What can't be done right now: a chore at home while you're out.
+"""What can't be done right now: a chore at home while you're out, and one outside in the dark or in bad weather.
 
 This only keeps it from being suggested: in nudges, "I'm free", a game's chores and what's left in the
 evening. It stays on your list, you can start it yourself, and set times are still reminded of.
 
-Your phone works out whether you're home and says only that. Without word from it, everything can be done.
+Your phone works out whether you're home and says only that. Without word from it, without a location in .env,
+or with an old forecast, it counts as possible.
 """
 from __future__ import annotations
 
@@ -11,12 +12,20 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from . import weather
+from .bandit.sun import Daylight, daylight
+
 if TYPE_CHECKING:   # pick needs this
     from .pick import Unit
 
 QUIET_PHONE = timedelta(hours=12)   # it says so every few hours, so after this long it's off or can't tell
 HOUSEHOLD = ("home", "outside")     # what's in these categories is done at home, or in its yard
+OUTSIDE = "outside"                 # this one also needs daylight and dry weather
+SOME_TIME = 30                      # minutes, for a chore without an estimate
 OUT = "you're out"
+DARK, DARK_SOON = "it's dark", "it'll be dark soon"
+BAD = {weather.RAIN: "it's raining, or about to", weather.SNOW: "it's snowing, or about to",
+       weather.STORM: "there's a storm, or one is close"}
 
 
 async def told(conn, at_home: bool | None, since: datetime, now: datetime) -> None:
@@ -37,20 +46,40 @@ async def is_home(conn, now: datetime) -> bool | None:
 def at_home(unit: Unit) -> bool:
     """Whether this is done at home. "At home:" in the description says so. Without that it's what you filed
     under home or outside, now or the last time it had this name, and what runs by itself, like laundry."""
-    task = unit.task
-    if task["at_home"] is not None:
-        return task["at_home"]
-    return unit.by_machine or (task["category"] or task["guessed_category"]) in HOUSEHOLD
+    if unit.task["at_home"] is not None:
+        return unit.task["at_home"]
+    return unit.by_machine or _category(unit) in HOUSEHOLD
+
+
+def _category(unit: Unit) -> str | None:
+    return unit.task["category"] or unit.task["guessed_category"]
 
 
 @dataclass(frozen=True)
 class Possible:
     out: bool
+    at: datetime                             # when it would be done
+    light: Daylight | None                   # None: it doesn't know where home is
+    weather: list[tuple[datetime, str]]      # the hours with rain, snow or a storm
 
     @classmethod
-    async def load(cls, conn, now: datetime) -> Possible:
-        return cls(await is_home(conn, now) is False)
+    async def load(cls, conn, now: datetime, location: tuple[float, float] | None = None, at: datetime | None = None) -> Possible:
+        """For now, or for a game's break at `at`. `location` is the one in .env, for the sun."""
+        at = max(at or now, now)
+        return cls(await is_home(conn, now) is False, at, daylight(at, *location) if location else None,
+                   await weather.coming(conn, now, at))
 
     def why_not(self, unit: Unit) -> str | None:
         """Why this can't be done now, or None if it can."""
-        return OUT if self.out and at_home(unit) else None
+        if self.out and at_home(unit):
+            return OUT
+        return self._why_not_outside(unit.minutes or SOME_TIME) if _category(unit) == OUTSIDE else None
+
+    def _why_not_outside(self, minutes: int) -> str | None:
+        """It has to be light and dry until it's done."""
+        if self.light is not None and self.light.dark:
+            return DARK
+        if self.light is not None and self.light.minutes_to_sunset is not None and self.light.minutes_to_sunset < minutes:
+            return DARK_SOON
+        ends = self.at + timedelta(minutes=min(minutes, 24 * 60))
+        return next((BAD[what] for begins, what in self.weather if begins < ends), None)

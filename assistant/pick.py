@@ -175,14 +175,14 @@ def subject(task: dict) -> str:
     return f"{task['source']}:{task['external_id']}:{task['due_on']}"
 
 
-async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
-    """What can be suggested now: today's units, or (if none) units from the next 7 days. Returns
-    (units, getting_ahead)."""
+async def candidates(conn, now: datetime, tz, location=None, at: datetime | None = None) -> tuple[list[Unit], bool]:
+    """What can be suggested now, or for a break at `at`: today's units, or (if none) units from the next 7 days.
+    Returns (units, getting_ahead). `location` is for the sun (see possible.py)."""
     local = now.astimezone(tz)
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded = await _excluded_subjects(conn, now, day_start)
-    possible = await Possible.load(conn, now)
+    possible = await Possible.load(conn, now, location, at)
     today = await due_today(conn, now, tz, excluded, possible=possible)
     if today:
         return today, False
