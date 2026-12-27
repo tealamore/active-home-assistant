@@ -83,7 +83,7 @@ async def test_a_whole_load_in_the_app(world):
     assert [p["data"]["id"] for p in world.sent] == [washed["id"]]
     assert (await activity(world))[0] | {"id": 0} == {
         "id": 0, "kind": "laundry", "text": "Washer's done.", "due_at": None, "waits_for_you": False,
-        "question_id": washed["id"]}
+        "question_id": washed["id"], "can_ask": True}
 
     assert await world.phone.answer(washed, "dryer") is None
     assert (await activity(world))[0]["text"] == "Drying" and await listed(world) == []

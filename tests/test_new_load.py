@@ -252,7 +252,8 @@ async def test_you_marked_it_on_your_list_and_the_next_load_starts(world):
     assert await activity(world) == []   # nothing "waiting to be put away"
     new = await start(world)
     assert new["started"] and [w["id"] for w in await activity(world)] == [new["workflow"]["id"]]
-    await world.tick(minutes=2)
+    await world.tick(seconds=31)
+    await world.tick(seconds=89)
     assert texts(await listed(world)) == ["Washer's done."] and len(await activity(world)) == 1
 
 
