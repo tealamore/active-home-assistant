@@ -246,18 +246,22 @@ class Questions(Asker):
         async with self.alone(conn):
             return await self.workflows.early(conn, workflow_id, now)
 
-    async def put_away(self, conn, noticed_by: datetime) -> list[int]:
-        """The open loads that you've put away according to your list: you completed "Put away laundry" since
-        they came out of the dryer."""
+    async def _chores_done(self, conn, now: datetime) -> None:
+        """Completing "Switch laundry" or "Put away laundry" says the same as the laundry's own buttons, wherever you
+        complete it. The time counts from then."""
+        await self.workflows.take_back(conn, now)
         cur = await conn.execute(
-            "SELECT w.id, w.kind, w.state, c.kind AS part, c.name, COALESCE(t.name, c.name) AS task FROM workflows w"
-            " JOIN crossed_off c ON c.kind IN ('task', 'subtask', 'pomodoro') AND c.noticed_at BETWEEN w.updated_at AND %s"
-            "  AND c.crossed_at >= w.started_at"
-            " LEFT JOIN tasks t ON t.source = c.source AND t.external_id = c.external_id WHERE w.closed_at IS NULL", (noticed_by,))
+            "SELECT w.id, w.kind, w.state, w.data, c.id AS chore, c.kind AS part, c.name, c.crossed_at, COALESCE(t.name, c.name) AS task"
+            " FROM workflows w JOIN crossed_off c ON c.kind IN ('task', 'subtask', 'pomodoro')"
+            "  AND c.noticed_at > w.updated_at AND c.crossed_at >= w.started_at"
+            " LEFT JOIN tasks t ON t.source = c.source AND t.external_id = c.external_id"
+            " WHERE w.closed_at IS NULL ORDER BY c.crossed_at, c.id, w.id")
         found = await cur.fetchall()
-        machines = await pick.Machines.load(conn, noticed_by) if found else None
-        return sorted({f["id"] for f in found if (f["kind"], f["state"]) in machines.puts_away(
-            pick.Unit({"name": f["task"]}, "", 0.0, subtask=None if f["part"] == "task" else f["name"]))})
+        machines = await pick.Machines.load(conn, now) if found else None
+        for f in found:
+            chore = machines.chore(pick.Unit({"name": f["task"]}, "", 0.0, subtask=None if f["part"] == "task" else f["name"]))
+            if chore and chore[0] == f["kind"] and (option := workflows.says(*chore, f["state"])):
+                await self.workflows.press(conn, f["id"], f["data"]["seq"], option, min(f["crossed_at"], now), chore=f["chore"], told=now)
 
     async def doing(self, conn, now: datetime) -> dict | None:
         """The question about the task you're doing now. Never a shower, or a machine that runs by itself."""
@@ -724,9 +728,13 @@ class Questions(Asker):
         if task is not None:
             machines = await pick.Machines.load(conn, now)
             until = now + await self._time(conn, "running_minutes")
-            machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until,
-                                           WORKFLOWS)
-            if machine in WORKFLOWS:
+            unit = pick.Unit(task, "", 0.0, subtask=q["subtask"])
+            machine = await machines.start(conn, unit, now, until, WORKFLOWS)
+            if machine in WORKFLOWS and (words := machines.chore(unit)[1]):   # "Switch laundry": it's the dryer that runs
+                load = await self.workflows.open_one(conn, machine)
+                if load is not None and (option := workflows.says(machine, words, load["state"])):
+                    await self.workflows.press(conn, load["id"], load["data"]["seq"], option, now)
+            elif machine in WORKFLOWS:
                 await self.workflows.begin(conn, machine, now)   # its own reminders take it from here
             else:
                 await crossed.record_step(conn, q["gid"], f"{q['name']}: started", now)
@@ -794,9 +802,7 @@ class Questions(Asker):
                     await self._not_today(conn, q, q["expires_at"], now)
                 else:
                     await self.sessions.ran_out(conn, q, now)
-            # Once you can't undo it any more.
-            for id in await self.put_away(conn, now - timedelta(seconds=await settings.number(conn, "undo_seconds"))):
-                await self.workflows.enter(conn, await self.workflows.get(conn, id, lock=True), "closed", now)
+            await self._chores_done(conn, now)
             await conn.execute(   # it moved on some other way
                 "UPDATE questions q SET status = 'expired' FROM workflows w WHERE q.status = 'open' AND w.id = q.workflow_id"
                 " AND (w.closed_at IS NOT NULL OR (w.data->>'seq')::int <> q.workflow_seq)")

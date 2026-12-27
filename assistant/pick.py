@@ -137,10 +137,15 @@ class Machines:
     def _words(unit: Unit) -> set[str]:
         return set(re.findall(r"\w+", subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])))
 
-    def puts_away(self, unit: Unit) -> set[tuple[str, str]]:
-        """The (machine, state)s that are over once this is done: "Put away laundry", or "Put clothes away"."""
-        machine = self.of(unit) or ("laundry" if WASHED & self._words(unit) else "")
-        return {(machine, r["state"]) for r in self._steps(unit, machine) if r["word"] == "away"}
+    def chore(self, unit: Unit) -> tuple[str, set[str]] | None:
+        """The (machine, words) of a step like "Switch laundry", or "switch" under Laundry. No words for the whole of
+        Laundry, and None for something else."""
+        words = self._words(unit)
+        machine = self.of(unit) or ("laundry" if "away" in words and WASHED & words else None)
+        if machine is None:
+            return None
+        steps = {r["word"] for r in self._steps(unit, machine)}
+        return None if unit.subtask and not steps else (machine, steps)
 
     async def start(self, conn, unit: Unit, now: datetime, until: datetime, followed) -> str:
         """You said it's running: remember that this chore runs by itself. Returns the machine, which is

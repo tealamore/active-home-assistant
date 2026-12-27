@@ -22,6 +22,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from . import crossed, possible, scheduler, settings, views
+from .pick import IN_THE_MACHINE
 
 log = logging.getLogger(__name__)
 
@@ -59,9 +60,18 @@ LAUNDRY = {
             ("not_today", "Not today", ("tomorrow", "10:00")),
         ]},
     },
+    # A chore on your list that says so too, by the words in it (machine_steps has them all): the button that it
+    # stands for, and where the load has to be. Without any of them, it's the whole chore.
+    "chores": [
+        ({"away"}, "put_away", {"dry_done", "put_away", "put_away_due"}),
+        ({"hang"}, "hang", {"washing", "wash_done"}),
+        ({"switch", "move", "transfer", "dryer", "dry"}, "dryer", {"washing", "wash_done"}),
+        (set(), "put_away", {"put_away", "put_away_due"}),
+    ],
 }
 
 WORKFLOWS = {"laundry": LAUNDRY}
+TAKE_BACK = timedelta(minutes=10)   # how long undoing such a chore also takes back what it did to the load
 STALE = "stale"   # asked in the app when one has been open for over a day
 STALE_CHOICES = {"still_going": "Still going", "close": "Close it"}
 
@@ -71,6 +81,14 @@ def buttons(states: dict, state: str) -> list[tuple]:
     if "wait" in states[state]:
         return [b for b in states[states[state]["then"]]["buttons"] if b[2][0] == "go"]
     return states[state]["buttons"]
+
+
+def says(kind: str, words: set[str], state: str) -> str | None:
+    """The button that completing a chore with these words stands for, if a load is where that makes sense."""
+    for about, option, states in WORKFLOWS[kind]["chores"]:
+        if about & words or about == words:
+            return option if state in states else None
+    return None
 
 
 def choices(state: str) -> dict[str, str]:
@@ -204,8 +222,10 @@ class Engine:
         wf = await self.get(conn, q["workflow_id"])
         return wf["closed_at"] is None and wf["data"]["seq"] == q["workflow_seq"]
 
-    async def press(self, conn, workflow_id: int, seq: int, option: str, now: datetime) -> bool:
-        """An answer to a step's question. False if it's no longer waiting for that."""
+    async def press(self, conn, workflow_id: int, seq: int, option: str, now: datetime, *, chore: int | None = None,
+                    told: datetime | None = None) -> bool:
+        """An answer to a step's question. False if it's no longer waiting for that. Or you completed a `chore`
+        that says it (a row of crossed_off), which you `told` us just now."""
         wf = await self.get(conn, workflow_id, lock=True)
         if wf is None or wf["closed_at"] is not None or wf["data"].get("seq") != seq:
             return False
@@ -215,8 +235,13 @@ class Engine:
             return False
         label, action, arg = found
         if action == "go":
-            await crossed.record_step(conn, wf["id"], f"{wf['kind']}: {label.lower()}", now)
-            await self.enter(conn, wf, arg, now)
+            if chore is None:   # that's crossed off itself
+                await crossed.record_step(conn, wf["id"], f"{wf['kind']}: {label.lower()}", now)
+            moved = await self.enter(conn, wf, arg, now)
+            if chore is not None:
+                await conn.execute("UPDATE workflows SET data = data || %s WHERE id = %s", (Jsonb({"before": {
+                    "chore": chore, "state": wf["state"], "due_at": wf["data"].get("due_at"), "seq": moved["data"]["seq"],
+                    "until": (told + TAKE_BACK).isoformat()}}), wf["id"]))
             return True
         if action == "snooze":
             due = now + timedelta(minutes=arg)
@@ -226,6 +251,27 @@ class Engine:
             due = datetime.combine(local.date() + timedelta(days=1), time(h, m), tzinfo=self.tz)
         await self._ask_again(conn, wf, due, now)
         return True
+
+    async def take_back(self, conn, now: datetime) -> None:
+        """You undid a chore that had moved a load. If nothing has happened to the load since, it's back where it was."""
+        cur = await conn.execute(
+            "SELECT * FROM workflows w WHERE (data->'before'->>'until')::timestamptz > %s AND data->'before'->'seq' = data->'seq'"
+            " AND NOT EXISTS (SELECT 1 FROM crossed_off c WHERE c.id = (w.data->'before'->>'chore')::bigint) FOR UPDATE", (now,))
+        for wf in await cur.fetchall():
+            before, states = wf["data"].pop("before"), WORKFLOWS[wf["kind"]]["states"]
+            there = await self.open_one(conn, wf["kind"])
+            if before["state"] in IN_THE_MACHINE and there and there["id"] != wf["id"] and there["state"] in IN_THE_MACHINE:
+                continue   # the next load is in there by now
+            data = {**wf["data"], "seq": wf["data"]["seq"] + 1, "due_at": before["due_at"]}
+            cur = await conn.execute(
+                "UPDATE workflows SET state = %s, data = %s, updated_at = %s, closed_at = NULL WHERE id = %s RETURNING *",
+                (before["state"], Jsonb({k: v for k, v in data.items() if v is not None}), now, wf["id"]))
+            wf, spec = await cur.fetchone(), states[before["state"]]
+            if "say" in spec:
+                await self.prompt(conn, wf, now, count=RENUDGE_MAX)
+            else:
+                await self._later(conn, "wf_step", max(datetime.fromisoformat(before["due_at"]), now), wf,
+                                  follow_up=not spec.get("explicit"))
 
     async def _ask_again(self, conn, wf: dict, due: datetime, now: datetime, **fields) -> None:
         """The same step, later. What was planned for it before doesn't count any more."""

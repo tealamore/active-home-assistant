@@ -14,6 +14,7 @@ from tests.stubs import StubFirebase
 from tests.test_app_calls import complete, listing
 from tests.test_dismiss import dismiss, to_step
 from tests.test_new_day import put
+from tests.test_plugin_calls import PluginClient
 from tests.test_questions import Phone, add_tasks, check_shape, ids, rows
 from tests.test_reminders import NOON, activity, connect, start, texts
 from tests.test_reminders import listed as all_listed
@@ -239,85 +240,200 @@ async def test_a_load_that_isnt_there(world):
 
 # ---------- a task on your list that says so ----------
 
-async def with_task(world, name="Put away laundry (10)", notes="") -> None:
+LAUNDRY = "Subtasks:\n- [ ] switch (5)\n- [ ] put away (10)"
+
+
+async def with_task(world, name="laundry (60)", notes=LAUNDRY) -> None:
     world.asana.add("8", name, notes, due_on=DAY)
     await world.sync()
 
 
-async def test_you_marked_it_on_your_list_and_the_next_load_starts(world):
-    """What happened: the old load was put away, that was completed as a task, and Start laundry still refused."""
+async def finish(world, what: str | None, how="app") -> str:
+    """Complete a subtask, or the whole task, in Nudge, in Obsidian or in Asana itself."""
+    task, id = world.asana.tasks["8"], str(uuid4())
+    notes = task["notes"].replace(f"[ ] {what}", f"[x] {what}")
+    assert what is None or notes != task["notes"]
+    if how == "app":
+        r = await complete(world, task_gid="8", subtask=what, id=id)
+        assert r.json()["status"] == "completed"
+    elif how == "obsidian":
+        plugin = PluginClient(world.port, world.http["plugin"].headers["Authorization"].removeprefix("Bearer "))
+        r = await plugin.put("8", {"notes": notes} if what else {"completed": True})
+        assert r.status_code == 200, r.text
+        await plugin.http.aclose()
+    else:
+        task.update({"notes": notes} if what else {"completed": True, "completed_at": world.clock.now.isoformat()},
+                    modified_at=world.clock.now.isoformat())
+        await world.sync()
+    return id
+
+
+HOW = ["app", "obsidian", "asana"]
+
+
+@pytest.mark.parametrize("how", HOW)
+async def test_you_marked_it_on_your_list_and_the_next_load_starts(world, how):
+    """What happened: the old load was put away, that was completed as a subtask of laundry, and Start laundry still
+    refused, with "Waiting to be put away" under Running now."""
     await with_task(world)
     await in_state(world, "put_away")
-    await complete(world, task_gid="8")
-    assert await activity(world) == []   # nothing "waiting to be put away"
+    await world.tick(minutes=20)
+    await finish(world, "put away (10)", how)
+    assert await activity(world) == []
     new = await start(world)
-    assert new["started"] and [w["id"] for w in await activity(world)] == [new["workflow"]["id"]]
-    await world.tick(seconds=31)
-    await world.tick(seconds=89)
+    assert new["started"] and [w["text"] for w in await activity(world)] == ["Washing"]
+    await world.tick(minutes=2)
     assert texts(await listed(world)) == ["Washer's done."] and len(await activity(world)) == 1
 
 
-@pytest.mark.parametrize("name", ["Put clothes away (10)", "put away the towels (5)", "Put away wash (10)", "Fold and put away laundry"])
-async def test_other_words_for_it(world, name):
-    await with_task(world, name)
-    await in_state(world, "put_away")
-    await complete(world, task_gid="8")
-    assert await activity(world) == []
-
-
-@pytest.mark.parametrize("state", ["dry_done", "put_away", "put_away_due"])
-async def test_completing_put_away_laundry(world, state):
+@pytest.mark.parametrize("how", HOW)
+@pytest.mark.parametrize("state", ["dry_done", "put_away_due"])
+async def test_putting_it_away_answers_its_question(world, state, how):
     await with_task(world)
     await in_state(world, state)
-    assert (await complete(world, task_gid="8")).json()["status"] == "completed"
-    assert await activity(world) == []   # right away
-    await world.tick(seconds=31)
+    await world.tick(minutes=1)
+    await finish(world, "put away (10)", how)
     assert await activity(world) == [] and await listed(world) == []
     await world.tick(hours=3)
-    assert not any("laundry" in t for t in texts(await listed(world)))
+    assert await activity(world) == [] and await listed(world) == []
 
 
-async def test_undoing_that(world):
+@pytest.mark.parametrize("how", HOW)
+@pytest.mark.parametrize("state", ["washing", "wash_done"])
+async def test_switching_it(world, monkeypatch, state, how):
+    """The same as Moved to dryer, also if you were quicker than the washer's timer."""
+    monkeypatch.setitem(world.parts.engine.overrides, "dry_minutes", 40)
     await with_task(world)
-    load, id = await in_state(world, "put_away"), str(uuid4())
-    await complete(world, task_gid="8", id=id)
+    await in_state(world, state)
+    await world.tick(minutes=1)
+    await finish(world, "switch (5)", how)
+    (load,) = await activity(world)
+    assert (load["text"], load["due_at"]) == ("Drying", at(world, 40)) and await listed(world) == []
+    assert (await start(world))["started"]   # and the washer is free
+    steps = [name for (name,) in await rows(world, "SELECT name FROM crossed_off ORDER BY id")]
+    assert steps == ["laundry: started", "switch (5)", "laundry: started"]   # it counts once
+
+
+async def test_the_dryer_counts_from_when_you_switched_it(world, monkeypatch):
+    """Your phone was offline for a while."""
+    monkeypatch.setitem(world.parts.engine.overrides, "dry_minutes", 40)
+    await with_task(world)
+    await in_state(world, "wash_done")
+    then = world.clock.now + timedelta(minutes=5)
+    await world.tick(minutes=15)
+    await complete(world, task_gid="8", subtask="switch (5)", completed_at=then.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert (await activity(world))[0]["due_at"] == at(world, 30)
+
+
+async def test_two_loads_and_one_list(world):
+    """`switch` is about the one in the washer, and `put away` about the one that's dry."""
+    await with_task(world, notes="Subtasks:\n- [ ] switch (5)\n- [ ] put away (10)")
+    await in_state(world, "put_away")
+    await start(world)
+    await world.tick(minutes=2)
+    await finish(world, "switch (5)")
+    assert [w["text"].split(" (")[0] for w in await activity(world)] == [AWAY, "Drying"]
+    await finish(world, "put away (10)")
+    assert [w["text"] for w in await activity(world)] == ["Drying"]
+
+
+@pytest.mark.parametrize("what,state", [("put away (10)", "put_away"), ("put away (10)", "put_away_due"), ("put away (10)", "dry_done"),
+                                        ("switch (5)", "washing"), ("switch (5)", "wash_done")])
+async def test_undoing_that(world, what, state):
+    await with_task(world)
+    before, asked = await in_state(world, state), texts(await listed(world))
+    await world.tick(seconds=1)
+    id = await finish(world, what)
+    assert await activity(world) != [before]
     await world.tick(seconds=20)
     assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
-    await world.tick(minutes=1)
-    assert await activity(world) == [load]
+    (load,) = await activity(world)
+    assert load == {**before, "question_id": load["question_id"]} and (load["question_id"] is None) == (asked == [])
+    assert texts(await listed(world)) == [f"Reminder: {text}" for text in asked]
+    await world.tick(hours=2)
+    assert len(await activity(world)) == 1 and len(await listed(world)) == 1   # and it goes on from there
 
 
-async def test_a_subtask_that_says_so(world):
-    await with_task(world, "Clothes", "Subtasks:\n- [ ] laundry: put away (10)")
-    await in_state(world, "put_away")
-    await complete(world, task_gid="8", subtask="laundry: put away (10)")
-    assert await activity(world) == []
+async def test_undoing_it_after_the_next_step(world):
+    """The next load is in the washer, so this one can't be back in there. Nor if you've said more about it since."""
+    await with_task(world)
+    await in_state(world, "wash_done")
+    await world.tick(seconds=1)
+    id = await finish(world, "switch (5)")
+    await start(world)
+    await world.phone.http.delete(f"/v1/completions/{id}")
+    assert [w["text"].split(" (")[0] for w in await activity(world)] == ["Drying", "Washing"]
 
 
-async def test_completing_it_in_asana(world):
+async def test_unticking_it_much_later(world):
     await with_task(world)
     await in_state(world, "put_away")
-    await world.tick(minutes=5)
-    world.asana.tasks["8"].update(completed=True, completed_at=world.clock.now.isoformat())
+    await world.tick(minutes=1)
+    await finish(world, "put away (10)", "asana")
+    await world.tick(minutes=11)
+    world.asana.tasks["8"]["notes"] = LAUNDRY
     await world.sync()
     assert await activity(world) == []
 
 
-@pytest.mark.parametrize("name,state", [("Put away laundry (10)", "washing"), ("Put away laundry (10)", "wash_done"),
-                                        ("Put away laundry (10)", "drying"), ("Fold laundry (10)", "put_away"), ("Laundry (10)", "put_away"),
-                                        ("Put away dishes (10)", "put_away"), ("Buy sheets (10)", "put_away")])
-async def test_what_doesnt_say_so(world, name, state):
-    """It's in a machine, or you did something else."""
-    await with_task(world, name)
-    load = await in_state(world, state)
-    await complete(world, task_gid="8")
+@pytest.mark.parametrize("how", HOW)
+@pytest.mark.parametrize("state,left", [("washing", 1), ("wash_done", 1), ("drying", 1), ("dry_done", 1), ("put_away", 0), ("put_away_due", 0)])
+async def test_completing_laundry_itself(world, state, left, how):
+    """Only what's left to put away is over then. It could still be in a machine otherwise."""
+    await with_task(world, notes="")
+    before = await in_state(world, state)
+    await world.tick(seconds=1)
+    await finish(world, None, how)
+    assert await activity(world) == [before] * left
+
+
+@pytest.mark.parametrize("name", ["Put away laundry (10)", "PUT AWAY LAUNDRY", "Put clothes away (10)", "put away the towels (5)",
+                                  "Put away wash (10)", "Fold and put away laundry"])
+async def test_a_task_of_its_own(world, name):
+    await with_task(world, name, "")
+    await in_state(world, "put_away")
+    await world.tick(seconds=1)
+    await finish(world, None)
+    assert await activity(world) == []
+
+
+async def test_hanging_it(world):
+    await with_task(world, "Clothes", "Subtasks:\n- [ ] laundry: hang up to dry (10)")
+    await in_state(world, "wash_done")
+    await world.tick(seconds=1)
+    await finish(world, "laundry: hang up to dry (10)")
+    assert [w["text"] for w in await activity(world)] == [AWAY]
+
+
+@pytest.mark.parametrize("name,what,state", [
+    ("laundry (60)", "put away (10)", "washing"), ("laundry (60)", "put away (10)", "wash_done"), ("laundry (60)", "put away (10)", "drying"),
+    ("laundry (60)", "switch (5)", "drying"), ("laundry (60)", "switch (5)", "dry_done"), ("laundry (60)", "switch (5)", "put_away"),
+    ("laundry (60)", "fold (10)", "put_away"), ("laundry (60)", "buy soap (5)", "put_away"),
+    ("dishes (10)", "put away (10)", "put_away"), ("Lego (30)", "put away (10)", "put_away"), ("Study (30)", "switch (5)", "wash_done"),
+    ("Buy sheets (10)", None, "put_away"), ("Put away dishes (10)", None, "put_away")])
+async def test_what_doesnt_move_it(world, name, what, state):
+    await with_task(world, name, f"Subtasks:\n- [ ] {what}" if what else "")
+    before = await in_state(world, state)
+    await world.tick(seconds=1)
+    await finish(world, what)
     await world.tick(seconds=31)
-    assert [w["id"] for w in await activity(world)] == [load["id"]]
+    assert await activity(world) == [before]
 
 
 async def test_one_you_put_away_before_this_load(world):
     await with_task(world)
-    await complete(world, task_gid="8", completed_at=(world.clock.now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    await complete(world, task_gid="8", subtask="put away (10)")
+    await world.tick(minutes=1)
     await in_state(world, "put_away")
     await world.tick(minutes=1)
     assert len(await activity(world)) == 1
+
+
+async def test_its_running_on_switch(world):
+    """Tapped on the nudge. It's the dryer that runs then, not another load."""
+    await with_task(world)
+    await in_state(world, "wash_done")
+    r = await world.phone.http.post("/v1/starts", json={"id": str(uuid4()), "task_gid": "8", "subtask": "switch (5)", "block_minutes": None,
+                                                        "started_at": world.clock.now.isoformat()})
+    await world.phone.answer(r.json()["question"], "running")
+    assert [w["text"] for w in await activity(world)] == ["Drying"]
