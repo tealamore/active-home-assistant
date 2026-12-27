@@ -174,8 +174,9 @@ class Asker:
 
     async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
         """The open question about this workflow, if any."""
-        cur = await conn.execute("SELECT id FROM questions WHERE workflow_id = %s AND status = 'open'"
-                                 " ORDER BY show_at DESC LIMIT 1", (workflow_id,))
+        cur = await conn.execute("SELECT q.id FROM questions q JOIN workflows w ON w.id = q.workflow_id WHERE w.id = %s"
+                                 " AND q.status = 'open' AND q.workflow_seq = (w.data->>'seq')::int ORDER BY q.show_at DESC LIMIT 1",
+                                 (workflow_id,))
         row = await cur.fetchone()
         return row and row["id"]
 
