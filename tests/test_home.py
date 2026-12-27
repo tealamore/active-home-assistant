@@ -129,7 +129,7 @@ async def test_only_the_last_word_is_kept_and_never_a_place(world):
     (row,) = await rows(world, "SELECT at_home, since <= heard_at FROM whereabouts")
     assert row == (True, True)
     columns = await rows(world, "SELECT column_name FROM information_schema.columns WHERE table_name = 'whereabouts'")
-    assert {name for name, in columns} == {"only_one", "at_home", "since", "heard_at"}
+    assert {name for name, in columns} == {"only_one", "at_home", "since", "heard_at", "came_home_at"}
 
 
 @pytest.mark.parametrize("body", [{}, {"at_home": True}, {"at_home": "yes", "since": "2026-12-12T21:00:00Z"},

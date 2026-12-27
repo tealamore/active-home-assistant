@@ -225,9 +225,10 @@ what's done at home, and is never written to Asana.
 
 If you tell the app where home is, it works out whether you're there, and tells the
 assistant only "home" or "out". Where home is and where you are stay on your phone. The database
-keeps only the last word and since when. The log, which Docker keeps on this PC, can say that a task
-wasn't suggested because you were out. While you're out, at-home tasks aren't suggested: not in nudges, **I'm
-free** or a game's chores. They stay on your list, and set times are still reminded of. The
+keeps only the last word, since when, and when you last came home. A task that was offered because you
+came home is kept with that reason, like every suggestion, and the log on this PC can say that you were
+out or came home. While you're out, at-home tasks aren't suggested: not in nudges, **I'm free** or a
+game's chores. They stay on your list, and set times are still reminded of. The
 evening reminder is then about what you can do there, like "1 task is left today (10 minutes).
 3 more are for when you're home."
 
@@ -240,6 +241,11 @@ Which tasks are at-home ones:
 
 The phone says it again every few hours. If it hasn't for 12 hours, or can't tell, everything is
 suggested as if you were home.
+
+**When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
+task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
+hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
+comes as long after it as after any other.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
