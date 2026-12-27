@@ -15,6 +15,8 @@ from . import fields
 from .server import ApiError, bad_field, read_json, route
 
 NOT_FOUND = ApiError(404, "not_found", "There's no such question.")
+NO_LOAD = ApiError(404, "not_found", "There's no such load, or it's put away.")
+SECOND_TAP = timedelta(minutes=5)   # "Start laundry" again so soon, or sent again, isn't about another load
 # What completion.NotCompleted's codes mean for a call.
 REFUSED = {"unknown": (404, "not_found"), "not_a_block": (400, "bad_field"), "too_late": (409, "too_late")}
 
@@ -170,13 +172,26 @@ class App:
         engine = self.questions.workflows
         async with request.app.state.pool.connection() as conn:
             started = await engine.begin(conn, kind, now)
-            return {"started": started, "workflow": await engine.as_app(conn, await engine.open_one(conn, kind))}
+            load = await engine.open_one(conn, kind)
+            if not started and now - load["started_at"] >= SECOND_TAP:   # so ask what became of the one in it
+                await self.questions.about_load(conn, load["id"], now)
+            return {"started": started, "workflow": await engine.as_app(conn, load, now)}
+
+    async def about_load(self, request: Request):
+        now, id = request.app.state.now(), request.path_params["id"]
+        async with request.app.state.pool.connection() as conn:
+            await self.questions.settle(conn, now)
+            question = await self.questions.about_load(conn, id, now)
+            if question is None:
+                raise NO_LOAD
+            return {"question": await self.questions.get(conn, question, now)}
 
     async def activity(self, request: Request):
-        engine = self.questions.workflows
+        engine, now = self.questions.workflows, request.app.state.now()
         async with request.app.state.pool.connection() as conn:
-            await self.questions.settle(conn, request.app.state.now())
-            return {"workflows": [await engine.as_app(conn, w) for w in await engine.open_all(conn)],
+            await self.questions.settle(conn, now)
+            gone = await self.questions.put_away(conn, now)   # it closes once you can't undo that any more
+            return {"workflows": [await engine.as_app(conn, w, now) for w in await engine.open_all(conn) if w["id"] not in gone],
                     "timers": [_timer(e) for e in await scheduler.pending(conn, kind="timer")]}
 
     async def start_timer(self, request: Request):
@@ -237,6 +252,7 @@ def routes(questions: Questions, adder: adding.Adder) -> list[Route]:
             route("PUT", "/v1/device", "app", app.device),
             route("PUT", "/v1/home", "app", app.home),
             route("POST", "/v1/workflows", "app", app.start_workflow),
+            route("POST", "/v1/workflows/{id:int}/ask", "app", app.about_load),
             route("GET", "/v1/activity", "app", app.activity),
             route("POST", "/v1/timers", "app", app.start_timer),
             route("DELETE", "/v1/timers/{id}", "app", app.cancel_timer)]

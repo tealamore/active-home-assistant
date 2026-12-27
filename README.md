@@ -152,6 +152,11 @@ turned down, and nothing else is asked in its place. The task stays on your list
 90 minutes (`not_today_minutes`), and no other nudge comes for 45 (`nudge_gap_minutes`). Laundry isn't forgotten: it stays where it was, and reminds you once more
 2 hours later. In a game, the next break is 90 minutes away.
 
+**A new load** can go in as soon as the washer is free, also while the last one is in the dryer or waits to be put
+away. Each has its own reminders, which then say when you started that load. You don't have to wait for a reminder to
+say what you did: tap **Update** beside the load. Completing a task like "Put away laundry" puts the load away too,
+if it's out of the washer and the dryer is done.
+
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
 your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes
 while you're doing a chore: after **Doing it**, or when you start one yourself with **Start** beside it

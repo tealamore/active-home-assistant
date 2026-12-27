@@ -52,7 +52,7 @@ async def learned(world) -> list[tuple]:
 
 # ---------- none without one ----------
 
-@pytest.mark.parametrize("kind,state", [(kind, None) for kind in questions.LABELS] + [("workflow", s) for _, s in [*STEPS, ("", STALE)]])
+@pytest.mark.parametrize("kind,state", [(kind, None) for kind in questions.LABELS] + [("workflow", s) for w in WORKFLOWS.values() for s in w["states"]] + [("workflow", STALE)])
 def test_every_question_can_be_dismissed(kind, state):
     """Whatever it's about. A new kind of question or a new step of a machine is in here by itself."""
     for gid, yes, checks, snoozes in itertools.product((None, "1"), (False, True), (0, 1), (0, 2)):

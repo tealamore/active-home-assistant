@@ -241,6 +241,24 @@ class Questions(Asker):
                 await self._start(conn, {"session_id": None, "suggestion_id": None}, chore, now, id=id, since=at,
                                   why="you started it yourself")
 
+    async def about_load(self, conn, workflow_id: int, now: datetime) -> UUID | None:
+        """You want to say how far a load is, without being asked. None if there's no such load any more."""
+        async with self.alone(conn):
+            return await self.workflows.early(conn, workflow_id, now)
+
+    async def put_away(self, conn, noticed_by: datetime) -> list[int]:
+        """The open loads that you've put away according to your list: you completed "Put away laundry" since
+        they came out of the dryer."""
+        cur = await conn.execute(
+            "SELECT w.id, w.kind, w.state, c.kind AS part, c.name, COALESCE(t.name, c.name) AS task FROM workflows w"
+            " JOIN crossed_off c ON c.kind IN ('task', 'subtask', 'pomodoro') AND c.noticed_at BETWEEN w.updated_at AND %s"
+            "  AND c.crossed_at >= w.started_at"
+            " LEFT JOIN tasks t ON t.source = c.source AND t.external_id = c.external_id WHERE w.closed_at IS NULL", (noticed_by,))
+        found = await cur.fetchall()
+        machines = await pick.Machines.load(conn, noticed_by) if found else None
+        return sorted({f["id"] for f in found if (f["kind"], f["state"]) in machines.puts_away(
+            pick.Unit({"name": f["task"]}, "", 0.0, subtask=None if f["part"] == "task" else f["name"]))})
+
     async def doing(self, conn, now: datetime) -> dict | None:
         """The question about the task you're doing now. Never a shower, or a machine that runs by itself."""
         cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND kind = 'in_progress' AND NOT reminder"
@@ -486,6 +504,8 @@ class Questions(Asker):
         """Whether you answered before this ran out, and it still fits. If so, what followed from your
         silence is taken back. A time from before it was asked, or from the future, is a wrong clock and
         doesn't count: the answer came after the end, and nothing says that you gave it earlier."""
+        if q["status"] == "expired" and q["kind"] == "workflow":
+            return await self.workflows.still_there(conn, q)
         if q["status"] != "expired" or q["expires_at"] is None or q["kind"] not in [*NUDGES, *GAME]:
             return False
         if a.option not in [*options(q), "stopped"]:
@@ -774,6 +794,9 @@ class Questions(Asker):
                     await self._not_today(conn, q, q["expires_at"], now)
                 else:
                     await self.sessions.ran_out(conn, q, now)
+            # Once you can't undo it any more.
+            for id in await self.put_away(conn, now - timedelta(seconds=await settings.number(conn, "undo_seconds"))):
+                await self.workflows.enter(conn, await self.workflows.get(conn, id, lock=True), "closed", now)
             await conn.execute(   # it moved on some other way
                 "UPDATE questions q SET status = 'expired' FROM workflows w WHERE q.status = 'open' AND w.id = q.workflow_id"
                 " AND (w.closed_at IS NOT NULL OR (w.data->>'seq')::int <> q.workflow_seq)")

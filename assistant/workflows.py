@@ -3,8 +3,12 @@
 A workflow is a dict of states. A state either waits (a timer) and then moves
 on, or prompts: it sends a message with buttons, and each button moves to
 another state, snoozes, or pushes the prompt to tomorrow. Dismissing one moves
-nothing on: it comes back once, later. Adding a dishwasher is a copy of LAUNDRY
-with different words.
+nothing on: it comes back once, later. While a state waits, you can still say that
+it's over (`early`), with the buttons of the state after it. Adding a dishwasher is
+a copy of LAUNDRY with different words.
+
+The machine takes one load at a time, but the one before can still be open: it's in
+the dryer, say, or waits to be put away.
 
 Every transition bumps `data.seq`. Buttons and timers carry the seq they were
 made for, so a stale button press or an old re-nudge does nothing.
@@ -13,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, time, timedelta
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -23,6 +28,7 @@ log = logging.getLogger(__name__)
 RENUDGE_MINUTES = 30
 RENUDGE_MAX = 3
 DISMISSED_MINUTES = 120
+EARLY_LASTS = timedelta(minutes=10)
 
 # Buttons: (id for the app, label, action). Actions: ("go", state) | ("snooze", minutes) | ("tomorrow", "HH:MM")
 LAUNDRY = {
@@ -32,18 +38,21 @@ LAUNDRY = {
         # wait: minutes, or the name of a setting holding minutes.
         # explicit=True: a timer you started, so it fires even in quiet hours.
         "washing": {"wait": "wash_minutes", "then": "wash_done", "explicit": True,
-                    "status": "Washing"},
+                    "status": "Washing", "early": "Is the washer done already?"},
         "wash_done": {"say": "Washer's done.", "buttons": [
             ("dryer", "Moved to dryer", ("go", "drying")),
             ("hang", "Hanging to dry", ("go", "put_away")),
             ("snooze", "Snooze 15m", ("snooze", 15)),
         ]},
-        "drying": {"wait": "dry_minutes", "then": "dry_done", "explicit": True, "status": "Drying"},
+        "drying": {"wait": "dry_minutes", "then": "dry_done", "explicit": True,
+                   "status": "Drying", "early": "Is the dryer done already?"},
         "dry_done": {"say": "Dryer's done.", "buttons": [
             ("out", "Got them out", ("go", "put_away")),
+            ("put_away", "All put away", ("go", "closed")),
             ("snooze", "Snooze 15m", ("snooze", 15)),
         ]},
-        "put_away": {"wait": 120, "then": "put_away_due", "status": "Waiting to be put away"},
+        "put_away": {"wait": 120, "then": "put_away_due", "status": "Waiting to be put away",
+                     "early": "Is the laundry put away?"},
         "put_away_due": {"say": "Time to put the laundry away.", "buttons": [
             ("put_away", "Put away", ("go", "closed")),
             ("snooze", "Snooze 1h", ("snooze", 60)),
@@ -57,12 +66,19 @@ STALE = "stale"   # asked in the app when one has been open for over a day
 STALE_CHOICES = {"still_going": "Still going", "close": "Close it"}
 
 
+def buttons(states: dict, state: str) -> list[tuple]:
+    """What can be answered in a state. In one that waits, what moves on the state after it."""
+    if "wait" in states[state]:
+        return [b for b in states[states[state]["then"]]["buttons"] if b[2][0] == "go"]
+    return states[state]["buttons"]
+
+
 def choices(state: str) -> dict[str, str]:
     """The answers to a step's question in the app: {id: label}. States have their own names across workflows."""
     if state == STALE:
         return STALE_CHOICES
-    (spec,) = [w["states"][state] for w in WORKFLOWS.values() if state in w["states"]]
-    return {id: label for id, label, _ in spec["buttons"]}
+    (states,) = [w["states"] for w in WORKFLOWS.values() if state in w["states"]]
+    return {id: label for id, label, _ in buttons(states, state)}
 
 
 class Engine:
@@ -78,7 +94,9 @@ class Engine:
         return await cur.fetchone()
 
     async def open_one(self, conn, kind: str) -> dict | None:
-        cur = await conn.execute("SELECT * FROM workflows WHERE kind = %s AND closed_at IS NULL", (kind,))
+        """The newest. If the machine isn't free, that's the one in it."""
+        cur = await conn.execute("SELECT * FROM workflows WHERE kind = %s AND closed_at IS NULL"
+                                 " ORDER BY started_at DESC, id DESC LIMIT 1", (kind,))
         return await cur.fetchone()
 
     async def open_all(self, conn) -> list[dict]:
@@ -103,10 +121,11 @@ class Engine:
     # ----- changing -----
 
     async def begin(self, conn, kind: str, now: datetime) -> bool:
-        """Open a workflow. False if there's one open already: there can only be one of each kind."""
+        """Open a workflow. False if there's one in the machine. One that has got further doesn't matter."""
         cur = await conn.execute(
             "INSERT INTO workflows (kind, state, data, started_at, updated_at) VALUES (%s, 'new', '{\"seq\": 0}', %s, %s)"
-            " ON CONFLICT (kind) WHERE closed_at IS NULL DO NOTHING RETURNING *", (kind, now, now))
+            " ON CONFLICT (kind) WHERE closed_at IS NULL AND state IN ('new', 'washing', 'wash_done') DO NOTHING RETURNING *",
+            (kind, now, now))
         wf = await cur.fetchone()
         if wf is None:
             return False
@@ -153,6 +172,7 @@ class Engine:
         text = spec["say"] if count == 0 else f"Reminder: {spec['say']}"
         if finished is not None:
             text += f" It finished {views.at_time(finished, now, self.tz)}."
+        text += await self._which(conn, wf, now)
         if late:
             text = scheduler.LATE_PREFIX + text
         await self.asker.ask(conn, "workflow", None, text, now, workflow_id=wf["id"], workflow_seq=wf["data"]["seq"],
@@ -160,13 +180,37 @@ class Engine:
         if count < RENUDGE_MAX:
             await self._later(conn, "wf_renudge", now + timedelta(minutes=RENUDGE_MINUTES), wf, count=count + 1, follow_up=True)
 
+    async def _which(self, conn, wf: dict, now: datetime) -> str:
+        """Says which load this is, if there are more."""
+        others = [w for w in await self.open_all(conn) if w["kind"] == wf["kind"] and w["id"] != wf["id"]]
+        return f" That's the load you started {views.at_time(wf['started_at'], now, self.tz)}." if others else ""
+
+    async def early(self, conn, workflow_id: int, now: datetime) -> UUID | None:
+        """You want to say something about it before it asks. Returns the question to answer, or None if it's closed.
+        If you don't answer, or dismiss it, nothing changes."""
+        wf = await self.get(conn, workflow_id, lock=True)
+        if wf is None or wf["closed_at"] is not None:
+            return None
+        waiting = await self.asker.waiting_on(conn, wf["id"])
+        if waiting is not None:
+            return waiting
+        spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
+        return await self.asker.ask(conn, "workflow", None, spec.get("early", spec.get("say")) + await self._which(conn, wf, now), now,
+                                    workflow_id=wf["id"], workflow_seq=wf["data"]["seq"], workflow_state=wf["state"],
+                                    lasts=EARLY_LASTS)
+
+    async def still_there(self, conn, q: dict) -> bool:
+        """Whether nothing has moved since this was asked."""
+        wf = await self.get(conn, q["workflow_id"])
+        return wf["closed_at"] is None and wf["data"]["seq"] == q["workflow_seq"]
+
     async def press(self, conn, workflow_id: int, seq: int, option: str, now: datetime) -> bool:
         """An answer to a step's question. False if it's no longer waiting for that."""
         wf = await self.get(conn, workflow_id, lock=True)
         if wf is None or wf["closed_at"] is not None or wf["data"].get("seq") != seq:
             return False
-        buttons = WORKFLOWS[wf["kind"]]["states"][wf["state"]].get("buttons", [])
-        found = next(((label, *does) for id, label, does in buttons if id == option), None)
+        offered = buttons(WORKFLOWS[wf["kind"]]["states"], wf["state"])
+        found = next(((label, *does) for id, label, does in offered if id == option), None)
         if found is None:
             return False
         label, action, arg = found
@@ -210,15 +254,18 @@ class Engine:
             return await self.asker.waiting_on(conn, wf["id"])
         return None
 
-    async def as_app(self, conn, wf: dict) -> dict:
+    async def as_app(self, conn, wf: dict, now: datetime) -> dict:
         """A workflow as the app gets it."""
         spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
+        text = spec.get("status") or spec["say"]
+        if which := await self._which(conn, wf, now):
+            text = f"{text}{which}" if "say" in spec else f"{text} (started {views.at_time(wf['started_at'], now, self.tz)})"
         cur = await conn.execute(
             "SELECT due_at, payload FROM scheduled_events WHERE workflow_id = %s AND status = 'pending'"
             " AND kind IN ('wf_step', 'wf_prompt') AND (payload->>'seq')::int = %s", (wf["id"], wf["data"]["seq"]))
         later = await cur.fetchone() or {"due_at": None, "payload": {}}   # there's only ever one
         waiting = await self.asker.waiting_on(conn, wf["id"])
-        return {"id": str(wf["id"]), "kind": wf["kind"], "text": spec.get("status") or spec["say"],
+        return {"id": str(wf["id"]), "kind": wf["kind"], "text": text, "can_ask": True,
                 "due_at": views.utc(later["due_at"]), "waits_for_you": scheduler.HELD in later["payload"],
                 "question_id": waiting and str(waiting)}
 

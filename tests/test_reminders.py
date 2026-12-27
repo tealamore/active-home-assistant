@@ -50,7 +50,7 @@ async def start(world, kind="laundry"):
 async def activity(world) -> list[dict]:
     r = (await world.phone.http.get("/v1/activity")).json()
     assert set(r) == {"workflows", "timers"} and all(
-        set(w) == {"id", "kind", "text", "due_at", "waits_for_you", "question_id"} for w in r["workflows"])
+        set(w) == {"id", "kind", "text", "due_at", "waits_for_you", "question_id", "can_ask"} for w in r["workflows"])
     return r["workflows"]
 
 
@@ -89,7 +89,7 @@ async def test_a_whole_load_in_the_app(world):
     assert (await activity(world))[0]["text"] == "Drying" and await listed(world) == []
     await world.tick(minutes=2)
     (dried,) = await listed(world)
-    assert ids(dried) == ["out", "snooze"]
+    assert ids(dried) == ["out", "put_away", "snooze"]
     await world.phone.answer(dried, "out")
     await world.tick(hours=2)
     (put_away,) = await listed(world)

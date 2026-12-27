@@ -26,6 +26,8 @@ from .possible import Possible
 from .tasks import daily_choice, is_pinned
 
 AHEAD_DAYS = 7
+IN_THE_MACHINE = {"running", "washing", "wash_done"}   # it can't take another load
+WASHED = {"clothes", "towels", "sheets", "bedding", "blankets", "linens"}   # "Put clothes away" is about the laundry
 
 
 @dataclass
@@ -41,6 +43,7 @@ class Unit:
     self_running: bool = False
     later_step: bool = False     # it comes after starting a machine: "Switch laundry"
     ready: bool = True           # false while its machine is running, or before the load has got that far
+    can_start: bool = True       # by yourself: also while an earlier load is in the dryer, or waits to be put away
 
     @property
     def subject_key(self) -> str:
@@ -80,9 +83,9 @@ def _nests_others(task: dict, others: list[dict]) -> bool:
 class Machines:
     """Chores that run by themselves, what comes after starting one, and what's running now."""
 
-    def __init__(self, chores: list[dict], steps: list[dict], states: dict[str, str]):
+    def __init__(self, chores: list[dict], steps: list[dict], states: dict[str, set[str]]):
         self.chores, self.steps = chores, steps
-        self.states = states   # of the ones that are running: a workflow's state, or 'running'
+        self.states = states   # of the ones that are running: the state of each open workflow, or 'running'
 
     @classmethod
     async def load(cls, conn, now: datetime) -> Machines:
@@ -94,7 +97,10 @@ class Machines:
         cur = await conn.execute(
             "SELECT machine, 'running' AS state FROM running_machines WHERE until > %s"
             " UNION ALL SELECT kind, state FROM workflows WHERE closed_at IS NULL", (now,))
-        return cls(chores, steps, {r["machine"]: r["state"] for r in await cur.fetchall()})
+        states: dict[str, set[str]] = {}
+        for r in await cur.fetchall():
+            states.setdefault(r["machine"], set()).add(r["state"])
+        return cls(chores, steps, states)
 
     def of(self, unit: Unit) -> str | None:
         """The machine this runs on: `Do the dishes (30)` -> `dishwasher`. A subtask's own name comes first."""
@@ -108,6 +114,7 @@ class Machines:
     def place(self, unit: Unit) -> bool:
         """Whether this can be done now. Marks that on it, and if it runs by itself once started."""
         unit.ready = self._ready(unit)
+        unit.can_start = unit.ready or not unit.later_step and self.states[self.of(unit)].isdisjoint(IN_THE_MACHINE)
         return unit.ready
 
     def _ready(self, unit: Unit) -> bool:
@@ -115,13 +122,24 @@ class Machines:
         if machine is None:
             return True
         unit.by_machine = True
-        state = self.states.get(machine, "idle")
-        # "Switch laundry", or just "switch" under Laundry.
-        words = set(re.findall(r"\w+", subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])))
-        steps = [r for r in self.steps if r["machine"] == machine and r["word"] in words]
+        states = self.states.get(machine, {"idle"})
+        steps = self._steps(unit, machine)
         unit.later_step = bool(steps)
         unit.self_running = any(r["starts"] for r in steps) if steps else True
-        return state in {r["state"] for r in steps} if steps else state == "idle"
+        return not states.isdisjoint(r["state"] for r in steps) if steps else states == {"idle"}
+
+    def _steps(self, unit: Unit, machine: str) -> list[dict]:
+        """"Switch laundry", or just "switch" under Laundry."""
+        return [r for r in self.steps if r["machine"] == machine and r["word"] in self._words(unit)]
+
+    @staticmethod
+    def _words(unit: Unit) -> set[str]:
+        return set(re.findall(r"\w+", subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])))
+
+    def puts_away(self, unit: Unit) -> set[tuple[str, str]]:
+        """The (machine, state)s that are over once this is done: "Put away laundry", or "Put clothes away"."""
+        machine = self.of(unit) or ("laundry" if WASHED & self._words(unit) else "")
+        return {(machine, r["state"]) for r in self._steps(unit, machine) if r["word"] == "away"}
 
     async def start(self, conn, unit: Unit, now: datetime, until: datetime, followed) -> str:
         """You said it's running: remember that this chore runs by itself. Returns the machine, which is
