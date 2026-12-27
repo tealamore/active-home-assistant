@@ -584,10 +584,8 @@ class Questions(Asker):
             await self._for_later(conn, q, at, now)
         elif q["kind"] == "in_progress":   # in a game, what was to come after it is for the next break
             await self._next_break(conn, q, _chore(q, "then_"), at, now)
-        elif q["kind"] == "how_long":
-            s = await self.sessions.of(conn, q)
-            if s is not None:
-                await self.sessions.how_long(conn, s, "no_plan", at, now)
+        elif q["kind"] == "how_long" and (s := await self.sessions.of(conn, q)) is not None:
+            await self.sessions.how_long(conn, s, "no_plan", at, now)
         elif q["kind"] == "deadline":
             await self._respond(conn, q, "dismissed", None, now)
         elif q["kind"] == "workflow":
