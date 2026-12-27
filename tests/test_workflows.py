@@ -36,8 +36,8 @@ class Load:
         wf = await self.now()
         return await self.engine.press(self.conn, wf["id"], wf["data"]["seq"] if seq is None else seq, option, at)
 
-    async def says(self) -> str:
-        return self.engine.describe(await self.now())
+    async def says(self, now=T0) -> str:
+        return self.engine.describe(await self.now(), now)
 
 
 @pytest.fixture

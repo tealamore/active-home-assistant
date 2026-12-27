@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import completion, db, push, rules, scheduler, updates, weather
+from . import completion, db, possible, push, rules, scheduler, updates, weather
 from .adding import Adder
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -113,7 +113,7 @@ class Service:
         now = now or datetime.now(timezone.utc)
         await self._start_day(now)
         async with self.pool.connection() as conn:
-            lines = [self.workflows.describe(w) for w in await self.workflows.open_all(conn)]
+            lines = [self.workflows.describe(w, now) for w in await self.workflows.open_all(conn)]
             return await rules.run_once(conn, self.questions, now, self.tz, lines, self.location)
 
     async def _start_day(self, now: datetime) -> None:
@@ -146,7 +146,8 @@ class Service:
         now = now or datetime.now(timezone.utc)
         await self._start_day(now)
         async with self.pool.connection() as conn:
-            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter)
+            home = await possible.is_home(conn, now)
+            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter, home=home)
         async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
             await self.questions.settle(conn, now)
             over_time = await self.questions.over_time(conn, now)
@@ -220,7 +221,7 @@ def assemble(config: Config, pool, asana_transport=None, weather_transport=None,
 
     # What the rest uses to reach you
     phone = push.Phone(make_firebase(config, firebase_transport))
-    asker = Asker(phone)
+    asker = Asker(phone, config.tz)
     messenger = Messenger(pool)
     reporter = ErrorReporter(messenger)
 

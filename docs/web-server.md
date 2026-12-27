@@ -133,7 +133,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `PUT /v1/home` | `{"at_home", "since"}`: whether you're home, `null` if the phone can't tell, and since when. Send it when it changes, and again every few hours, since it stops counting after 12. Never a place: anything else in it is ignored. |
 | `GET /v1/questions?status=open` | `{"questions"}`: the open ones, newest first. With `status=recent`, the last 50. |
 | `POST /v1/workflows` | `{"kind": "laundry"}` starts a load: `{"started", "workflow"}`, or `false` with the one that's going |
-| `GET /v1/activity` | `{"workflows", "timers"}`: what's running now |
+| `GET /v1/activity` | `{"workflows", "timers"}`: what's running now. `waits_for_you` in each says that it's done and goes off once you're home. |
 | `POST /v1/timers` | `{"id", "minutes", "label"}` starts one. The same id never starts a second. |
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 | `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |

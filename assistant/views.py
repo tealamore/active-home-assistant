@@ -15,6 +15,14 @@ def utc(moment: datetime | None) -> str | None:
     return moment and moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def at_time(moment: datetime, now: datetime, tz) -> str:
+    """For something you hear of later: "at 3:10 PM", "yesterday at 3:10 PM" or "on Friday at 3:10 PM"."""
+    local = moment.astimezone(tz)
+    days = (now.astimezone(tz).date() - local.date()).days
+    day = "" if days == 0 else "yesterday " if days == 1 else f"on {local:%A} "
+    return f"{day}at {local.hour % 12 or 12}:{local:%M %p}"
+
+
 def getting_ahead(unit: Unit) -> str:
     """Said when nothing that's due today can be done, so this is for another day."""
     return f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."

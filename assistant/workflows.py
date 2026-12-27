@@ -15,7 +15,7 @@ from datetime import datetime, time, timedelta
 
 from psycopg.types.json import Jsonb
 
-from . import crossed, scheduler, settings, views
+from . import crossed, possible, scheduler, settings, views
 
 log = logging.getLogger(__name__)
 
@@ -88,12 +88,13 @@ class Engine:
             return wait
         return int(self.overrides.get(wait) or await settings.get(conn, wait, 60))
 
-    def describe(self, wf: dict) -> str:
+    def describe(self, wf: dict, now: datetime) -> str:
         state = WORKFLOWS[wf["kind"]]["states"].get(wf["state"], {})
         name = wf["kind"].capitalize()
         if "wait" in state:
-            due = wf["data"].get("due_at")
-            when = f", next step at {datetime.fromisoformat(due).astimezone(self.tz):%H:%M}" if due else ""
+            due = wf["data"].get("due_at") and datetime.fromisoformat(wf["data"]["due_at"])
+            # Past that, it's waiting until you're home.
+            when = f", {'next step' if due > now else 'done'} at {due.astimezone(self.tz):%H:%M}" if due else ""
             return f"{name}: {state['status']}{when}."
         return f"{name}: {state.get('say', wf['state'])} (waiting for you)"
 
@@ -111,9 +112,13 @@ class Engine:
         await crossed.record_step(conn, wf["id"], f"{kind}: started", now)
         return True
 
-    async def enter(self, conn, wf: dict, state: str, now: datetime, late: bool = False) -> dict:
+    async def enter(self, conn, wf: dict, state: str, now: datetime, late: bool = False,
+                    finished: datetime | None = None) -> dict:
         seq = wf["data"].get("seq", 0) + 1
         data = {"seq": seq}
+        # Started at home, or you've been there with it since. Its reminders then wait while you're out.
+        if scheduler.FROM_HOME in wf["data"] or await possible.is_home(conn, now):
+            data[scheduler.FROM_HOME] = True
         if state == "closed":
             await conn.execute(
                 "UPDATE scheduled_events SET status = 'cancelled' WHERE workflow_id = %s AND status = 'pending'",
@@ -126,27 +131,32 @@ class Engine:
         if "wait" in spec:
             due = now + timedelta(minutes=await self.minutes(conn, spec["wait"]))
             data["due_at"] = due.isoformat()
-            await scheduler.schedule(conn, "wf_step", due, {
-                "workflow_id": wf["id"], "seq": seq, "follow_up": not spec.get("explicit")}, wf["id"])
+            await self._later(conn, "wf_step", due, {**wf, "data": data}, follow_up=not spec.get("explicit"))
         cur = await conn.execute(
             "UPDATE workflows SET state = %s, data = %s, updated_at = %s WHERE id = %s RETURNING *",
             (state, Jsonb(data), now, wf["id"]))
         wf = await cur.fetchone()
         if "say" in spec:
-            await self.prompt(conn, wf, now, late=late)
+            await self.prompt(conn, wf, now, late=late, finished=finished)
         return wf
 
-    async def prompt(self, conn, wf: dict, now: datetime, count: int = 0, late: bool = False) -> None:
+    async def _later(self, conn, kind: str, due: datetime, wf: dict, **fields) -> None:
+        """Something the workflow does later, unless it has moved on by then."""
+        home = {key: True for key in wf["data"] if key == scheduler.FROM_HOME}
+        await scheduler.schedule(conn, kind, due, {"workflow_id": wf["id"], "seq": wf["data"]["seq"], **home, **fields}, wf["id"])
+
+    async def prompt(self, conn, wf: dict, now: datetime, count: int = 0, late: bool = False,
+                     finished: datetime | None = None) -> None:
         spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
         text = spec["say"] if count == 0 else f"Reminder: {spec['say']}"
+        if finished is not None:
+            text += f" It finished {views.at_time(finished, now, self.tz)}."
         if late:
             text = scheduler.LATE_PREFIX + text
         await self.asker.ask(conn, "workflow", None, text, now, workflow_id=wf["id"], workflow_seq=wf["data"]["seq"],
                              workflow_state=wf["state"])
         if count < RENUDGE_MAX:
-            await scheduler.schedule(conn, "wf_renudge", now + timedelta(minutes=RENUDGE_MINUTES), {
-                "workflow_id": wf["id"], "seq": wf["data"]["seq"], "count": count + 1, "follow_up": True,
-            }, wf["id"])
+            await self._later(conn, "wf_renudge", now + timedelta(minutes=RENUDGE_MINUTES), wf, count=count + 1, follow_up=True)
 
     async def press(self, conn, workflow_id: int, seq: int, option: str, now: datetime) -> bool:
         """An answer to a step's question. False if it's no longer waiting for that."""
@@ -169,9 +179,9 @@ class Engine:
             local = now.astimezone(self.tz)
             due = datetime.combine(local.date() + timedelta(days=1), time(h, m), tzinfo=self.tz)
         new_seq = seq + 1
-        await conn.execute("UPDATE workflows SET data = data || %s, updated_at = %s WHERE id = %s",
-                           (Jsonb({"seq": new_seq}), now, wf["id"]))
-        await scheduler.schedule(conn, "wf_prompt", due, {"workflow_id": wf["id"], "seq": new_seq}, wf["id"])
+        cur = await conn.execute("UPDATE workflows SET data = data || %s, updated_at = %s WHERE id = %s RETURNING *",
+                                 (Jsonb({"seq": new_seq}), now, wf["id"]))
+        await self._later(conn, "wf_prompt", due, await cur.fetchone())
         return True
 
     async def answer(self, conn, q: dict, option: str, at: datetime, now: datetime):
@@ -191,11 +201,13 @@ class Engine:
         """A workflow as the app gets it."""
         spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
         cur = await conn.execute(
-            "SELECT min(due_at) AS at FROM scheduled_events WHERE workflow_id = %s AND status = 'pending'"
+            "SELECT due_at, payload FROM scheduled_events WHERE workflow_id = %s AND status = 'pending'"
             " AND kind IN ('wf_step', 'wf_prompt') AND (payload->>'seq')::int = %s", (wf["id"], wf["data"]["seq"]))
+        later = await cur.fetchone() or {"due_at": None, "payload": {}}   # there's only ever one
         waiting = await self.asker.waiting_on(conn, wf["id"])
         return {"id": str(wf["id"]), "kind": wf["kind"], "text": spec.get("status") or spec["say"],
-                "due_at": views.utc((await cur.fetchone())["at"]), "question_id": waiting and str(waiting)}
+                "due_at": views.utc(later["due_at"]), "waits_for_you": scheduler.HELD in later["payload"],
+                "question_id": waiting and str(waiting)}
 
     # ----- scheduler handlers -----
 
@@ -209,7 +221,9 @@ class Engine:
         wf = await self._current(conn, ev)
         if wf:
             spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
-            await self.enter(conn, wf, spec["then"], now, late=late)
+            # A machine you came home to: it says since when it's done.
+            finished = ev["due_at"] if scheduler.HELD in ev["payload"] and spec.get("explicit") else None
+            await self.enter(conn, wf, spec["then"], now, late=late, finished=finished)
 
     async def on_prompt(self, conn, ev, late, now: datetime) -> None:
         wf = await self._current(conn, ev)

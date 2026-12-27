@@ -82,10 +82,12 @@ async def limits(conn, now: datetime, tz) -> str | None:
     return None
 
 
-async def just_reminded(conn, now: datetime) -> bool:
-    """Whether something else came a moment ago, like the evening reminder, so that two don't land together."""
+async def just_reminded(conn, now: datetime, after: datetime | None = None) -> bool:
+    """Whether something else came a moment ago, like the evening reminder, so that two don't land together. With
+    `after`, only what came since then counts."""
+    since = now - timedelta(minutes=await settings.number(conn, "apart_minutes"))
     cur = await conn.execute("SELECT 1 FROM questions WHERE kind <> ALL(%s) AND alert = 'normal' AND show_at <= %s AND show_at > %s"
-                             " LIMIT 1", (NUDGES, now, now - timedelta(minutes=await settings.number(conn, "apart_minutes"))))
+                             " LIMIT 1", (NUDGES, now, max(since, after or since)))
     return await cur.fetchone() is not None
 
 

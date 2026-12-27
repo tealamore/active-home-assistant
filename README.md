@@ -142,7 +142,7 @@ deadline's reminder goes away after a day, the brief after 16 hours and the even
 - **What's left**, once at 6 PM: "4 tasks are left today (95 minutes). 1 has no estimate."
   Blocked tasks don't count. Static Day tasks do, and don't need an estimate.
 - **Deadlines**, only for a task with a set time: a day, 3 hours and an hour before.
-- **Laundry and timers**, when they're done.
+- **Laundry and timers**, when they're done, or once you're home if you went out.
 - **Problems**, like Asana not answering for half an hour.
 
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
@@ -263,6 +263,13 @@ suggested as if you were home.
 task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
 hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
 comes as long after it as after any other. One you haven't answered for 15 minutes makes way for it.
+
+**Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
+you're out. It does within half a minute of the phone saying that you're home, before anything else
+is offered: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. A timer you
+set while you're out, or in the 30 minutes before the phone noticed that you left, goes off as usual,
+because it may be for a parking meter. So does everything when nobody knows where you are. If the
+phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask

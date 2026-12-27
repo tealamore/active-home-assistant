@@ -43,7 +43,11 @@ class WhatsNext:
         """What you've just crossed off, if nothing has been offered since."""
         last = await crossed.last(conn)
         fresh = last is not None and now - last["crossed_at"] < await self._minutes(conn, "next_within_minutes")
-        return last if fresh and last["id"] > await settings.get(conn, "next_after", 0) else None
+        if not fresh or last["id"] <= await settings.get(conn, "next_after", 0):
+            return None
+        # You come home, and the washer that waited for you goes off. That comes first, and what you say to it is something
+        # you finish as well.
+        return None if await nudge.just_reminded(conn, now, after=last["crossed_at"]) else last
 
     async def _time_for_one(self, conn, now: datetime) -> bool:
         """Whether `soon` is now. Not hours later, when quiet hours or a rest end."""
