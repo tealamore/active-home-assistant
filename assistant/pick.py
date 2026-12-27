@@ -28,7 +28,11 @@ from .tasks import daily_choice, is_pinned
 AHEAD_DAYS = 7
 IN_THE_MACHINE = {"running", "washing", "wash_done"}   # it can't take another load
 # With "away", these are about the laundry too: "Put clothes away".
-WASHED = {"wash", "washing", "clothes", "towels", "sheets", "bedding", "blankets", "linens"}
+WASHED = {"laundry", "wash", "washing", "clothes", "towels", "sheets", "bedding", "blankets", "linens"}
+# The words that the name of a step can have besides, and all that the name of the whole chore can have. With any other
+# word it's about something else: "Give away clothes", or "Buy laundry detergent".
+STEP_WORDS = {"put", "putting", "and", "the", "my", "all", "to", "in", "into", "up", "it", "them", "from", "washer"}
+WHOLE = {"do", "the", "my", "a", "load", "of", "laundry"}
 
 
 @dataclass
@@ -139,13 +143,17 @@ class Machines:
 
     def chore(self, unit: Unit) -> tuple[str, set[str]] | None:
         """The (machine, words) of a step like "Switch laundry", or "switch" under Laundry. No words for the whole of
-        Laundry, and None for something else."""
-        words = self._words(unit)
+        Laundry, and None for something else, also if it's only about it: "Clean laundry room"."""
+        words, under = self._words(unit), set(re.findall(r"\w+", base_name(unit.task["name"]))) if unit.subtask else set()
         machine = self.of(unit) or ("laundry" if "away" in words and WASHED & words else None)
         if machine is None:
             return None
         steps = {r["word"] for r in self._steps(unit, machine)}
-        return None if unit.subtask and not steps else (machine, steps)
+        if not steps:
+            return None if unit.subtask or words - WHOLE else (machine, steps)
+        plain = steps | WASHED | STEP_WORDS
+        # Under "Clean laundry room", "put away" is about something else.
+        return None if words - plain or not words & WASHED and under - WASHED - WHOLE else (machine, steps)
 
     async def start(self, conn, unit: Unit, now: datetime, until: datetime, followed) -> str:
         """You said it's running: remember that this chore runs by itself. Returns the machine, which is

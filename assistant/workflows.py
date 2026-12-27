@@ -71,7 +71,9 @@ LAUNDRY = {
 }
 
 WORKFLOWS = {"laundry": LAUNDRY}
-TAKE_BACK = timedelta(minutes=10)   # how long undoing such a chore also takes back what it did to the load
+TAKE_BACK = timedelta(minutes=30)   # how long undoing such a chore also takes back what it did to the load
+# If you tapped the button for another load this long before completing the chore, the chore can be about that one.
+SWITCHED_BEFORE, PUT_AWAY_BEFORE = timedelta(hours=12), timedelta(minutes=30)
 STALE = "stale"   # asked in the app when one has been open for over a day
 STALE_CHOICES = {"still_going": "Still going", "close": "Close it"}
 
@@ -89,6 +91,12 @@ def says(kind: str, words: set[str], state: str) -> str | None:
         if about & words or about == words:
             return option if state in states else None
     return None
+
+
+def _state_at(wf: dict, at: datetime) -> str:
+    """Where a load was then. One from before it kept that counts as being there already."""
+    been = reversed(wf["data"].get("entered", []))
+    return next((state for state, since in been if datetime.fromisoformat(since) <= at), wf["state"])
 
 
 def choices(state: str) -> dict[str, str]:
@@ -141,7 +149,8 @@ class Engine:
     async def begin(self, conn, kind: str, now: datetime) -> bool:
         """Open a workflow. False if there's one in the machine. One that has got further doesn't matter."""
         cur = await conn.execute(
-            "INSERT INTO workflows (kind, state, data, started_at, updated_at) VALUES (%s, 'new', '{\"seq\": 0}', %s, %s)"
+            "INSERT INTO workflows (kind, state, data, started_at, updated_at) VALUES (%s, 'new', jsonb_build_object('seq', 0,"
+            "  'heard', (SELECT COALESCE(max(id), 0) FROM crossed_off)), %s, %s)"
             " ON CONFLICT (kind) WHERE closed_at IS NULL AND state IN ('new', 'washing', 'wash_done') DO NOTHING RETURNING *",
             (kind, now, now))
         wf = await cur.fetchone()
@@ -154,7 +163,8 @@ class Engine:
     async def enter(self, conn, wf: dict, state: str, now: datetime, late: bool = False,
                     finished: datetime | None = None) -> dict:
         seq = wf["data"].get("seq", 0) + 1
-        data = {"seq": seq}
+        data = {**{key: wf["data"][key] for key in ("heard",) if key in wf["data"]}, "seq": seq,
+                "entered": [*wf["data"].get("entered", []), (state, now.isoformat())]}
         # Started at home, or you've been there with it since. Its reminders then wait while you're out.
         if scheduler.FROM_HOME in wf["data"] or await possible.is_home(conn, now):
             data[scheduler.FROM_HOME] = True
@@ -252,6 +262,41 @@ class Engine:
         await self._ask_again(conn, wf, due, now)
         return True
 
+    async def chore_done(self, conn, kind: str, words: set[str], chore: dict, now: datetime) -> None:
+        """You completed a chore that says how far a load is, at `crossed_at`. What counts is where the load was then.
+        If it could be about another load, it asks. `loads` are the ones that haven't heard of this yet."""
+        at, loads = min(chore["crossed_at"], now), []
+        for id in sorted(chore["loads"]):
+            wf = await self.get(conn, id, lock=True)
+            if wf["kind"] == kind and wf["closed_at"] is None:
+                loads.append((wf, _state_at(wf, at)))
+        about = [(wf, state, option) for wf, state in loads if (option := says(kind, words, state)) and says(kind, words, wf["state"])]
+        for wf, state, option in about:
+            if words and await self._said_already(conn, wf, state, option, at):
+                await self.early(conn, wf["id"], now)
+            else:
+                await self.press(conn, wf["id"], wf["data"]["seq"], option, at, chore=chore["id"], told=now)
+        if not about and "away" in words:   # it can't be, with the dryer still running. Unless you were quicker
+            for wf, state in loads:
+                if state == wf["state"] == "drying":
+                    await self.early(conn, wf["id"], now)
+
+    async def _said_already(self, conn, wf: dict, state: str, option: str, at: datetime) -> bool:
+        """Whether you had said this about another load with the button, so that the chore can be about that one. A load
+        that's done in the washer is the only one it can be about."""
+        if state == "wash_done":
+            return False
+        since = at - (SWITCHED_BEFORE if state == "washing" else PUT_AWAY_BEFORE)
+        labels = {f"{wf['kind']}: {label.lower()}" for spec in WORKFLOWS[wf["kind"]]["states"].values()
+                  for id, label, _ in spec.get("buttons", []) if id in (("dryer", "hang") if state == "washing" else (option,))}
+        cur = await conn.execute("SELECT 1 FROM crossed_off WHERE kind = 'step' AND source = 'workflow' AND external_id <> %s"
+                                 " AND name = ANY(%s) AND crossed_at BETWEEN %s AND %s LIMIT 1", (str(wf["id"]), list(labels), since, at))
+        return await cur.fetchone() is not None
+
+    async def heard(self, conn, chore: int) -> None:
+        """Every open load knows of the chores up to this one, so none counts twice."""
+        await conn.execute("UPDATE workflows SET data = data || %s WHERE closed_at IS NULL", (Jsonb({"heard": chore}),))
+
     async def take_back(self, conn, now: datetime) -> None:
         """You undid a chore that had moved a load. If nothing has happened to the load since, it's back where it was."""
         cur = await conn.execute(
@@ -259,10 +304,12 @@ class Engine:
             " AND NOT EXISTS (SELECT 1 FROM crossed_off c WHERE c.id = (w.data->'before'->>'chore')::bigint) FOR UPDATE", (now,))
         for wf in await cur.fetchall():
             before, states = wf["data"].pop("before"), WORKFLOWS[wf["kind"]]["states"]
-            there = await self.open_one(conn, wf["kind"])
-            if before["state"] in IN_THE_MACHINE and there and there["id"] != wf["id"] and there["state"] in IN_THE_MACHINE:
-                continue   # the next load is in there by now
-            data = {**wf["data"], "seq": wf["data"]["seq"] + 1, "due_at": before["due_at"]}
+            cur = await conn.execute("SELECT 1 FROM workflows WHERE kind = %s AND id > %s LIMIT 1", (wf["kind"], wf["id"]))
+            if before["state"] in IN_THE_MACHINE and await cur.fetchone() is not None:
+                await conn.execute("UPDATE workflows SET data = data - 'before' WHERE id = %s", (wf["id"],))
+                continue   # another load has been in there since
+            data = {**wf["data"], "seq": wf["data"]["seq"] + 1, "due_at": before["due_at"],
+                    "entered": [*wf["data"]["entered"], (before["state"], now.isoformat())]}
             cur = await conn.execute(
                 "UPDATE workflows SET state = %s, data = %s, updated_at = %s, closed_at = NULL WHERE id = %s RETURNING *",
                 (before["state"], Jsonb({k: v for k, v in data.items() if v is not None}), now, wf["id"]))

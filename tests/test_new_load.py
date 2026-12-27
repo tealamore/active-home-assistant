@@ -355,6 +355,154 @@ async def test_undoing_that(world, what, state):
     assert len(await activity(world)) == 1 and len(await listed(world)) == 1   # and it goes on from there
 
 
+async def tap(world, option: str) -> None:
+    """A button of the reminder that has it."""
+    (q,) = [q for q in await listed(world) if option in ids(q)]
+    await world.phone.answer(q, option)
+
+
+async def slower(world, monkeypatch) -> None:
+    for key in ("wash_minutes", "dry_minutes"):
+        monkeypatch.setitem(world.parts.engine.overrides, key, 45)
+
+
+@pytest.mark.parametrize("how", HOW)
+async def test_saying_it_twice_doesnt_move_the_next_load(world, monkeypatch, how):
+    """Moved to dryer, the next load in, and only then `switch` ticked for the first one. Or you were quicker than the
+    washer with the second: it can't tell, so it asks."""
+    await slower(world, monkeypatch)
+    await with_task(world)
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "dryer")
+    await start(world)
+    await world.tick(minutes=3)
+    await finish(world, "switch (5)", how)
+    assert [w["text"].split(" (")[0] for w in await activity(world)] == ["Drying", "Washing"]
+    (q,) = await listed(world)
+    assert (q["text"].split("?")[0], ids(q)) == ("Is the washer done already", ["dryer", "hang"])
+    if how == "app":   # it was about the first
+        await dismiss(world, q)
+        await world.tick(minutes=1)
+        assert await listed(world) == []   # asked once
+        await world.tick(minutes=41)
+        assert "Washer's done." in " ".join(texts(await listed(world)))
+    else:
+        await world.phone.answer(q, "dryer")
+        assert [w["text"].split(" (")[0] for w in await activity(world)] == ["Drying", "Drying"]
+
+
+async def test_switching_the_next_load_once_its_done(world, monkeypatch):
+    """Then it's clear which one you mean, though you used the button for the first."""
+    await slower(world, monkeypatch)
+    await with_task(world)
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "dryer")
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "put_away")
+    await world.tick(minutes=1)
+    await finish(world, "switch (5)")
+    assert [w["text"] for w in await activity(world)] == ["Drying"] and await listed(world) == []
+
+
+async def test_putting_one_away_twice(world, monkeypatch):
+    """All put away with the button, and then ticked. The other one waits too, and that isn't lost."""
+    await slower(world, monkeypatch)
+    await with_task(world)
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "hang")
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "hang")
+    first, second = await activity(world)
+    await world.phone.answer(await ask(world, first), "put_away")
+    await world.tick(minutes=1)
+    await finish(world, "put away (10)")
+    assert [w["id"] for w in await activity(world)] == [second["id"]]
+    (q,) = await listed(world)
+    assert (q["text"], ids(q)) == ("Is the laundry put away?", ["put_away"])
+
+
+@pytest.mark.parametrize("how", ["app", "asana"])
+async def test_a_tick_from_before_it_was_dry(world, monkeypatch, how):
+    """Load one put away while load two was drying, but it hears that only once two is dry."""
+    await slower(world, monkeypatch)
+    await with_task(world)
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "hang")
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "dryer")
+    await world.tick(minutes=40)
+    then = world.clock.now
+    await world.tick(minutes=10)
+    if how == "app":   # your phone had no signal
+        await complete(world, task_gid="8", subtask="put away (10)", completed_at=then.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    else:
+        world.asana.tasks["8"].update(notes=LAUNDRY.replace("[ ] put", "[x] put"), modified_at=then.isoformat())
+        await world.sync()
+    assert [w["text"] for w in await activity(world)] == ["Dryer's done."]
+    await world.tick(minutes=1)
+    assert len(await activity(world)) == 1
+
+
+@pytest.mark.parametrize("how", HOW)
+async def test_putting_it_away_while_its_drying(world, monkeypatch, how):
+    """It could be about a load it doesn't know of, or the dryer was quicker. So it asks, and clears nothing itself."""
+    await slower(world, monkeypatch)
+    await with_task(world)
+    await start(world)
+    await world.tick(minutes=45)
+    await tap(world, "dryer")
+    (before,) = await activity(world)
+    await world.tick(minutes=30)
+    await finish(world, "put away (10)", how)
+    (q,) = await listed(world)
+    assert (q["text"], ids(q)) == ("Is the dryer done already?", ["out", "put_away"])
+    assert await activity(world) == [{**before, "question_id": q["id"]}]
+    await world.phone.answer(q, "put_away")
+    assert await activity(world) == []
+
+
+async def test_both_at_once(world):
+    """Ticked one after the other in Obsidian or Asana, which are noticed together."""
+    await with_task(world)
+    await in_state(world, "wash_done")
+    await world.tick(seconds=1)
+    world.asana.tasks["8"].update(notes=LAUNDRY.replace("[ ]", "[x]"), modified_at=world.clock.now.isoformat())
+    await world.sync()
+    assert [w["text"] for w in await activity(world)] == ["Drying"]
+    assert texts(await listed(world)) == ["Is the dryer done already?"]
+
+
+@pytest.mark.parametrize("first", ["first", "second"])
+async def test_undoing_two_switches(world, first):
+    """Only the last load can go back into the washer: the first made way for it."""
+    await with_task(world, notes="Subtasks:\n- [ ] switch (5x2)")
+    await start(world)
+    await world.tick(minutes=2)
+    done = [await finish(world, "switch (5x2)")]
+    await start(world)
+    await world.tick(seconds=30)
+    done.append(await finish(world, "switch (5)"))
+    await world.tick(seconds=1)
+    assert len(await activity(world)) == 2
+    for id in done if first == "first" else reversed(done):
+        await world.phone.http.delete(f"/v1/completions/{id}")
+    for _ in range(3):
+        for call in ("activity", "current", "tasks", "questions?status=open"):
+            assert (await world.phone.http.get(f"/v1/{call}")).status_code == 200
+        await world.tick(seconds=20)
+    shown = [w["text"].split(" (")[0] for w in await activity(world)]
+    assert sum(t.startswith("Wash") for t in shown) <= 1 and len(shown) == 2
+    again = await start(world)   # and it's about the one in the washer
+    assert not again["started"] and again["workflow"]["text"].startswith("Wash")
+
+
 async def test_undoing_it_after_the_next_step(world):
     """The next load is in the washer, so this one can't be back in there. Nor if you've said more about it since."""
     await with_task(world)
@@ -372,7 +520,7 @@ async def test_unticking_it_much_later(world):
     await world.tick(minutes=1)
     await finish(world, "put away (10)", "asana")
     assert await activity(world) == []
-    await world.tick(minutes=11)
+    await world.tick(minutes=31)
     world.asana.tasks["8"]["notes"] = LAUNDRY
     await world.sync()
     assert await activity(world) == []
@@ -408,11 +556,18 @@ async def test_hanging_it(world):
 
 
 @pytest.mark.parametrize("name,what,state", [
-    ("laundry (60)", "put away (10)", "washing"), ("laundry (60)", "put away (10)", "wash_done"), ("laundry (60)", "put away (10)", "drying"),
+    ("laundry (60)", "put away (10)", "washing"), ("laundry (60)", "put away (10)", "wash_done"),
     ("laundry (60)", "switch (5)", "drying"), ("laundry (60)", "switch (5)", "dry_done"), ("laundry (60)", "switch (5)", "put_away"),
     ("laundry (60)", "fold (10)", "put_away"), ("laundry (60)", "buy soap (5)", "put_away"),
     ("dishes (10)", "put away (10)", "put_away"), ("Lego (30)", "put away (10)", "put_away"), ("Study (30)", "switch (5)", "wash_done"),
-    ("Buy sheets (10)", None, "put_away"), ("Put away dishes (10)", None, "put_away")])
+    ("Buy sheets (10)", None, "put_away"), ("Put away dishes (10)", None, "put_away"),
+    # It's only about laundry.
+    ("Buy laundry detergent (5)", None, "put_away"), ("Clean laundry room (20)", None, "put_away"),
+    ("Fix laundry door (5)", None, "put_away"), ("wash clothes (30)", None, "put_away"),
+    ("Give away old clothes (20)", None, "dry_done"), ("Throw away towels (5)", None, "dry_done"),
+    ("Clean laundry room (20)", "put away (5)", "put_away"), ("laundry (60)", "clean dryer lint (5)", "wash_done"),
+    ("laundry (60)", "buy dryer sheets (5)", "wash_done"), ("laundry (60)", "move shoes (5)", "wash_done"),
+    ("laundry (60)", "hang pictures (5)", "wash_done"), ("laundry (60)", "put away soap (2)", "put_away")])
 async def test_what_doesnt_move_it(world, name, what, state):
     await with_task(world, name, f"Subtasks:\n- [ ] {what}" if what else "")
     before = await in_state(world, state)

@@ -157,7 +157,9 @@ away. Each has its own reminders, which then say when you started that load. You
 say what you did: tap **Update** beside the load. Your list says it too, wherever you complete it. "Switch laundry",
 or `switch` under Laundry, moves the load that's in the washer to the dryer, and `hang` hangs it to dry. `put away`
 puts away every load that's done in the dryer or waits for that, never one that's washing or drying. Completing Laundry
-itself only clears loads that wait to be put away. Undo it within 10 minutes, and the load is back where it was.
+itself only clears loads that wait to be put away. Undo it within half an hour, and the load is back where it was. If
+it can't tell which load you mean, it asks: you tapped **Moved to dryer** for the last load, say, and tick `switch` while
+the next one is washing. The name has to be about just that, so "Buy laundry detergent" or "Clean laundry room" does nothing.
 
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
 your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes

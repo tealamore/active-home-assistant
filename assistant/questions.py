@@ -251,17 +251,21 @@ class Questions(Asker):
         complete it. The time counts from then."""
         await self.workflows.take_back(conn, now)
         cur = await conn.execute(
-            "SELECT w.id, w.kind, w.state, w.data, c.id AS chore, c.kind AS part, c.name, c.crossed_at, COALESCE(t.name, c.name) AS task"
-            " FROM workflows w JOIN crossed_off c ON c.kind IN ('task', 'subtask', 'pomodoro')"
-            "  AND c.noticed_at > w.updated_at AND c.crossed_at >= w.started_at"
+            "SELECT c.id, c.kind AS part, c.name, c.crossed_at, COALESCE(t.name, c.name) AS task, array_agg(w.id) AS loads"
+            " FROM workflows w JOIN crossed_off c ON c.kind IN ('task', 'subtask', 'pomodoro') AND c.crossed_at >= w.started_at"
+            # The second is for a load from before it kept that.
+            "  AND CASE WHEN w.data ? 'heard' THEN c.id > (w.data->>'heard')::bigint ELSE c.noticed_at > w.updated_at END"
             " LEFT JOIN tasks t ON t.source = c.source AND t.external_id = c.external_id"
-            " WHERE w.closed_at IS NULL ORDER BY c.crossed_at, c.id, w.id")
-        found = await cur.fetchall()
-        machines = await pick.Machines.load(conn, now) if found else None
-        for f in found:
-            chore = machines.chore(pick.Unit({"name": f["task"]}, "", 0.0, subtask=None if f["part"] == "task" else f["name"]))
-            if chore and chore[0] == f["kind"] and (option := workflows.says(*chore, f["state"])):
-                await self.workflows.press(conn, f["id"], f["data"]["seq"], option, min(f["crossed_at"], now), chore=f["chore"], told=now)
+            " WHERE w.closed_at IS NULL GROUP BY c.id, t.id ORDER BY c.crossed_at, c.id")
+        chores = await cur.fetchall()
+        if not chores:
+            return
+        machines = await pick.Machines.load(conn, now)
+        for c in chores:
+            said = machines.chore(pick.Unit({"name": c["task"]}, "", 0.0, subtask=None if c["part"] == "task" else c["name"]))
+            if said and said[0] in WORKFLOWS:
+                await self.workflows.chore_done(conn, *said, c, now)
+        await self.workflows.heard(conn, max(c["id"] for c in chores))
 
     async def doing(self, conn, now: datetime) -> dict | None:
         """The question about the task you're doing now. Never a shower, or a machine that runs by itself."""
@@ -730,9 +734,10 @@ class Questions(Asker):
             until = now + await self._time(conn, "running_minutes")
             unit = pick.Unit(task, "", 0.0, subtask=q["subtask"])
             machine = await machines.start(conn, unit, now, until, WORKFLOWS)
-            if machine in WORKFLOWS and (words := machines.chore(unit)[1]):   # "Switch laundry": it's the dryer that runs
-                load = await self.workflows.open_one(conn, machine)
-                if load is not None and (option := workflows.says(machine, words, load["state"])):
+            machines.place(unit)   # marks what a machine does
+            if machine in WORKFLOWS and unit.later_step:   # "Switch laundry": it's the dryer that runs
+                load, said = await self.workflows.open_one(conn, machine), machines.chore(unit)
+                if load is not None and said and (option := workflows.says(*said, load["state"])):
                     await self.workflows.press(conn, load["id"], load["data"]["seq"], option, now)
             elif machine in WORKFLOWS:
                 await self.workflows.begin(conn, machine, now)   # its own reminders take it from here
