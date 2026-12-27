@@ -205,6 +205,16 @@ async def test_every_decision_is_logged_waiting_too(world):
     assert log == [("wait", "shadow", 1.0), ("send", "shadow", 1.0)]
 
 
+async def test_each_decision_knows_how_many_came_before_it(world):
+    """Not counting itself, and in the morning brief's company."""
+    await world.rules()
+    await times(world, 4 * 60 + 35, 5)
+    log = await rows(world, "SELECT d.action, max(value_num) FILTER (WHERE name = 'nudges_today') AS sent,"
+                            " max(value_num) FILTER (WHERE name = 'minutes_since_nudge') AS since FROM bandit_decisions d"
+                            " JOIN bandit_context c ON c.decision_id = d.id WHERE d.model = 'timing' GROUP BY d.id ORDER BY d.id")
+    assert log == [("wait", 0, None), ("send", 0, None), ("wait", 1, 45), ("send", 1, 90), ("wait", 2, 45), ("send", 2, 90)]
+
+
 async def test_trying_things_on_purpose(world, monkeypatch):
     """With the rules' odds at 50 to 50, it nudges at 45 minutes some of the time, and the log has the chance."""
     await put(world, "explore_percent", 100)

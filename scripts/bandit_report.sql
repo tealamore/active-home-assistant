@@ -20,7 +20,7 @@ GROUP BY 1, 2 ORDER BY 1 DESC, 2;
 
 \echo 'Non-critical nudges per day'
 SELECT (sent_at AT TIME ZONE current_setting('TimeZone'))::date AS day, count(*) AS nudges
-FROM suggestions WHERE NOT critical AND split_part(rule, ':', 1) IN ('r1', 'r2', 'r4', 'r5')
+FROM suggestions WHERE NOT critical AND split_part(rule, ':', 1) IN ('nudge', 'r1', 'r4', 'r5')
 GROUP BY 1 ORDER BY 1 DESC LIMIT 14;
 
 \echo 'Timing by local hour: how often a slot sent, and how those nudges were answered'
