@@ -5,7 +5,8 @@ asks the assistant for the rest, so Google never sees a task or a question.
 
 `Pusher.run` runs with the 30-second loop and right after a nudge. It announces the current
 question unless the app has it already, from an answer's reply or by asking. A push that didn't get
-through is tried again as long as its question stands. If Google refuses them, which only you can
+through is tried again as long as its question stands. When you finish or stop in Obsidian what the app
+shows you doing, the same push makes it look again, and it finds that gone. If Google refuses them, which only you can
 fix, the app says so and your reminders wait in it. Once an hour it then tries {"type": "check"},
 which the app ignores, until Google takes one.
 """
@@ -22,6 +23,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from . import settings
 from .messages import notice
 
 log = logging.getLogger(__name__)
@@ -126,6 +128,14 @@ async def connect(conn, push_token: str, app_version: str | None, now: datetime,
     await conn.execute("INSERT INTO phone_kinds SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING", (list(kinds),))
 
 
+LOOK_AGAIN = "phone_look_again"   # the setting with the question that the app still shows
+
+
+async def look_again(conn, question_id) -> None:
+    """The app shows this question, and it's over because of something you did in Obsidian."""
+    await settings.put(conn, LOOK_AGAIN, str(question_id))
+
+
 class Phone:
     """Your phone, as far as it can be woken. `firebase` is None when it isn't set up: the app then
     only sees a question when you open it."""
@@ -165,9 +175,10 @@ class Pusher:
                 if now - self.phone.refused < REFUSED_FOR or not await self._check(now):
                     return
             await self._push_session()
-            for _ in range(20):   # more can wait half a minute
-                if not await self._push_one(now):
-                    return
+            sent = 0
+            while sent < 20 and await self._push_one(now):   # more can wait half a minute
+                sent += 1
+            await self._push_ended(now, looked=sent > 0)
 
     async def _check(self, now: datetime) -> bool:
         """Whether Google takes pushes again. What was waiting may have been seen in the app by now, so
@@ -211,6 +222,19 @@ class Pusher:
             await self.questions.told(conn, q["id"], now)
             await self._took(conn)
         return True
+
+    async def _push_ended(self, now: datetime, looked: bool) -> None:
+        """Have the app look again, unless a push just did: it then asks for everything that's open."""
+        async with self.pool.connection() as conn:
+            ended = await settings.get(conn, LOOK_AGAIN)
+            push_token = await self._push_token(conn) if ended is not None else None
+        if push_token is None or self.phone.refused is not None:
+            return
+        if not looked and not await self._send(push_token, {"type": "question", "id": ended}, False, now):
+            return
+        async with self.pool.connection() as conn:
+            await conn.execute("DELETE FROM settings WHERE key = %s AND value #>> '{}' = %s", (LOOK_AGAIN, ended))
+            await self._took(conn)
 
     async def _send(self, push_token: str, data: dict[str, str], urgent: bool, now: datetime) -> bool:
         """Whether Google took it. If not, this deals with why."""

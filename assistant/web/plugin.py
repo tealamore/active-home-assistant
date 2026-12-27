@@ -4,20 +4,24 @@ The plugin's API base URL points here instead of at Asana. Only the calls it mak
 answered, with only the fields it sends, and only for tasks it can see in its list, so
 its key can do nothing else in Asana. Completions are saved first and sent later
 (completion.py); a new due date or description goes straight on to Asana.
+
+What you're doing isn't Asana's: it's the assistant's, the same one that the app shows (questions.py).
+So starting, stopping or finishing it here does what it does in the app, and your phone hears of it.
 """
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 from uuid import uuid4
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import completion, tasks
+from .. import completion, pick, push, tasks, views
 from ..asana.client import AsanaClient, AsanaError
 from ..asana.sync import store_notes
+from ..questions import Answer, NotStarted
 from . import fields
 from .server import ApiError, bad_field, error_response, read_json, route
 
@@ -61,8 +65,8 @@ def _notes(value) -> str:
 
 
 class Plugin:
-    def __init__(self, copy, tz):
-        self.copy, self.asana, self.tz = copy, copy.asana, tz
+    def __init__(self, copy, questions, tz):
+        self.copy, self.asana, self.questions, self.tz = copy, copy.asana, questions, tz
         self.listed: set[str] = set()   # tasks it was shown, which can be more than we copy (ASANA_PROJECT_GIDS)
 
     def _asana(self) -> AsanaClient:
@@ -132,10 +136,17 @@ class Plugin:
             copied = await self._copied(request, gid)
             if not copied and gid not in self.listed:
                 raise ApiError(404, "not_found", "There's no such task on your list.")
+        now = request.app.state.now()
+        async with request.app.state.pool.connection() as conn:
+            before = await self.questions.doing(conn, now)
         try:
             await step(request, asana, gid, copied, *args)
         except AsanaError as e:
             return _failed(e)
+        async with request.app.state.pool.connection() as conn:
+            if field == "due_on" and before and before["gid"] == gid and args[0] > self._today(now).isoformat():
+                await self.questions.answer(conn, before["id"], Answer(uuid4(), "stop", now, via="plugin"), now)
+            await self._now_doing(conn, before, now)
         return {"data": {"gid": gid}}
 
     async def _copied(self, request: Request, gid: str) -> bool:
@@ -192,8 +203,79 @@ class Plugin:
                 await store_notes(conn, gid, notes, request.app.state.now())
 
 
-def routes(copy, tz) -> list[Route]:
-    plugin = Plugin(copy, tz)
+    # ---------- the task you're doing ----------
+
+    def _today(self, now: datetime) -> date:
+        return now.astimezone(self.tz).date()
+
+    async def _now_doing(self, conn, before: dict | None, now: datetime) -> dict:
+        """What you're doing after something you did here. `before` is what it was, which your phone may still show."""
+        await self.questions.settle(conn, now)
+        q = await self.questions.doing(conn, now)
+        if before is not None and before["told_at"] is not None and (q is None or q["id"] != before["id"]):
+            await push.look_again(conn, before["id"])
+        return {"data": q and {"id": str(q["id"]), "gid": q["gid"], "subtask": q["subtask"], "block_minutes": q["block_minutes"],
+                               "started_at": views.utc(q["doing_since"] or q["show_at"])}}
+
+    @staticmethod
+    async def _data(request: Request, names: set[str]) -> dict:
+        body = await read_json(request)
+        data = body.get("data")
+        if set(body) != {"data"} or not isinstance(data, dict) or not set(data) <= names:
+            raise bad_field(f'The body must be {{"data": {{...}}}} with only {", ".join(sorted(names))}.')
+        return data
+
+    async def doing(self, request: Request):
+        async with request.app.state.pool.connection() as conn:
+            return await self._now_doing(conn, None, request.app.state.now())
+
+    async def start(self, request: Request):
+        """The same as Start in the app. Of a task like "Research (t 120)" that's its next block, as there."""
+        self._asana()
+        data, now = await self._data(request, {"id", "gid", "subtask", "started_at"}), request.app.state.now()
+        id, at = fields.uuid(data.get("id"), "id"), fields.moment(data.get("started_at"), "started_at")
+        gid, subtask = fields.gid(data.get("gid"), "gid"), fields.exact(data.get("subtask"), "subtask")
+        if gid is None:
+            raise bad_field("gid is needed.")
+        if not await self._copied(request, gid):
+            await self.copy.sync_once(now)   # it may be newer than our copy
+        async with request.app.state.pool.connection() as conn:
+            before = await self.questions.doing(conn, now)
+            await self.questions.settle(conn, now)
+            task = await tasks.by_gid(conn, gid) if subtask is None else None
+            units = pick.units(task, self._today(now)) if task is not None else []
+            try:
+                await self.questions.start(conn, id, gid, subtask, units[0].block_minutes if units else None, at, now)
+            except NotStarted as e:
+                raise ApiError(409, "not_started", str(e)) from None
+            return await self._now_doing(conn, before, now)
+
+    async def finish(self, request: Request):
+        """Done, or Stop for now, on what you're doing. Sent again with the same answer_id, it changes nothing."""
+        data, now = await self._data(request, {"answer_id", "option", "answered_at"}), request.app.state.now()
+        if data.get("option") not in ("completed", "stop"):
+            raise bad_field("option must be completed or stop.")
+        answer = Answer(fields.uuid(data.get("answer_id"), "answer_id"), data["option"],
+                        fields.moment(data.get("answered_at"), "answered_at"), via="plugin")
+        id = fields.uuid(request.path_params["id"], "id")
+        async with request.app.state.pool.connection() as conn:
+            before = await self.questions.doing(conn, now)
+            await self.questions.settle(conn, now)
+            cur = await conn.execute("SELECT 1 FROM questions WHERE id = %s AND kind = 'in_progress' AND gid IS NOT NULL", (id,))
+            if await cur.fetchone() is None:
+                raise ApiError(409, "not_doing", "You weren't doing that.")
+            reply = await self.questions.answer(conn, id, answer, now)
+            doing = await self._now_doing(conn, before, now)
+        if answer.option == "completed" and reply["status"] != "accepted":
+            return error_response(409, "not_completed", "That has changed or left your list, so it isn't completed.")
+        return doing
+
+
+def routes(copy, questions, tz) -> list[Route]:
+    plugin = Plugin(copy, questions, tz)
     return [route("GET", "/asana/users/me", "plugin", plugin.me),
             route("GET", "/asana/tasks", "plugin", plugin.tasks),
-            route("PUT", "/asana/tasks/{gid}", "plugin", plugin.change)]
+            route("PUT", "/asana/tasks/{gid}", "plugin", plugin.change),
+            route("GET", "/asana/doing", "plugin", plugin.doing),
+            route("POST", "/asana/doing", "plugin", plugin.start),
+            route("PUT", "/asana/doing/{id}", "plugin", plugin.finish)]

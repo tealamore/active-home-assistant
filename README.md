@@ -80,8 +80,10 @@ protects against.
 was. Completing a task is saved here first, so it counts even while Asana is down,
 and goes to Asana after 30 seconds (`undo_seconds` in the settings table). The
 plugin has no undo itself: reopen the task in Asana.
-Bumps and description edits go straight on to Asana. The list doesn't load
-while the assistant is off. To go back, restore the two old settings.
+Bumps and description edits go straight on to Asana. What you start in Obsidian
+shows as in progress in the app, and the other way round, one task at a time
+([docs/web-server.md](docs/web-server.md#the-obsidian-plugins-calls)). It takes up to
+half a minute to reach your phone. The list doesn't load while the assistant is off. To go back, restore the two old settings.
 
 **Your phone:** to be woken for a nudge, it needs a free Firebase project. In
 the Firebase console, open **Project settings**, then **Service accounts**, and
