@@ -25,12 +25,12 @@ WITH incoming AS (
     SELECT * FROM jsonb_to_recordset(%(rows)s) AS x(
         gid text, name text, due_on date, due_at timestamptz, completed_at timestamptz, url text,
         minutes int, trackable boolean, category text, blocked boolean, early_ok boolean, gap_days int,
-        bump_ok boolean, name_key text)
+        bump_ok boolean, at_home boolean, name_key text)
 )
 INSERT INTO tasks (source, external_id, name, due_on, due_at, completed_at, url, synced_at,
-                   minutes, trackable, category, blocked, early_ok, gap_days, bump_ok, guessed_category)
+                   minutes, trackable, category, blocked, early_ok, gap_days, bump_ok, at_home, guessed_category)
 SELECT 'asana', gid, name, due_on, due_at, completed_at, url, %(now)s,
-       minutes, trackable, category, blocked, early_ok, gap_days, bump_ok,
+       minutes, trackable, category, blocked, early_ok, gap_days, bump_ok, at_home,
        -- Looked up only for uncategorized tasks; the lookup is by primary key.
        CASE WHEN category IS NULL THEN (SELECT l.category FROM category_log l WHERE l.name_key = incoming.name_key) END
 FROM incoming
@@ -43,6 +43,7 @@ ON CONFLICT (source, external_id) DO UPDATE SET
     minutes = EXCLUDED.minutes, trackable = EXCLUDED.trackable, category = EXCLUDED.category,
     blocked = EXCLUDED.blocked,
     early_ok = EXCLUDED.early_ok, gap_days = EXCLUDED.gap_days, bump_ok = EXCLUDED.bump_ok,
+    at_home = EXCLUDED.at_home,
     -- You gave it a new date yourself, back to where it was or earlier: it's no longer late.
     first_due_on = CASE WHEN EXCLUDED.due_on > tasks.first_due_on THEN tasks.first_due_on END,
     -- Keep the first guess; a real category clears it.
@@ -130,6 +131,7 @@ def to_row(task: dict, now: datetime) -> dict:
         "early_ok": desc.early_ok,
         "gap_days": desc.gap_days,
         "bump_ok": desc.bump_ok,
+        "at_home": desc.at_home,
     }
 
 
@@ -189,9 +191,9 @@ async def store_notes(conn: psycopg.AsyncConnection, gid: str, notes: str, now: 
         await crossed.record_subtasks(conn, gid, *crossed.subtask_changes(before[gid]["subtasks"], row["subtasks"]), now)
         cur = await conn.execute(
             "UPDATE tasks SET category = %(category)s, blocked = %(blocked)s, early_ok = %(early_ok)s,"
-            " gap_days = %(gap_days)s, bump_ok = %(bump_ok)s, guessed_category = CASE WHEN %(category)s::text IS NULL THEN guessed_category END"
+            " gap_days = %(gap_days)s, bump_ok = %(bump_ok)s, at_home = %(at_home)s, guessed_category = CASE WHEN %(category)s::text IS NULL THEN guessed_category END"
             " WHERE source = 'asana' AND external_id = %(gid)s RETURNING id",
-            {k: row[k] for k in ("gid", "category", "blocked", "early_ok", "gap_days", "bump_ok")})
+            {k: row[k] for k in ("gid", "category", "blocked", "early_ok", "gap_days", "bump_ok", "at_home")})
         task_id = (await cur.fetchone())["id"]
         await conn.execute("DELETE FROM subtasks WHERE task_id = %s", (task_id,))
         await conn.execute("DELETE FROM task_pick_options WHERE task_id = %s", (task_id,))

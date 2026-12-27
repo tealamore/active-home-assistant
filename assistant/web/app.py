@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.routing import Route
 
-from .. import adding, completion, push, scheduler, views
+from .. import adding, completion, possible, push, scheduler, views
 from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, NotStarted, Questions
 from ..workflows import WORKFLOWS
@@ -143,6 +143,14 @@ class App:
             raise bad_field("kinds must be a list of question kinds.")
         return [tuple(kinds)]
 
+    async def home(self, request: Request):
+        data, now = await read_json(request), request.app.state.now()
+        at_home, since = data.get("at_home"), fields.moment(data.get("since"), "since")
+        if not (at_home is None or isinstance(at_home, bool)):
+            raise bad_field("at_home must be true, false or null.")
+        async with request.app.state.pool.connection() as conn:
+            await possible.told(conn, at_home, since, now)
+
     async def listing(self, request: Request):
         status, now = request.query_params.get("status"), request.app.state.now()
         if status not in ("open", "recent"):
@@ -222,6 +230,7 @@ def routes(questions: Questions, adder: adding.Adder) -> list[Route]:
             route("POST", "/v1/completions", "app", app.complete),
             route("DELETE", "/v1/completions/{id}", "app", app.undo),
             route("PUT", "/v1/device", "app", app.device),
+            route("PUT", "/v1/home", "app", app.home),
             route("POST", "/v1/workflows", "app", app.start_workflow),
             route("GET", "/v1/activity", "app", app.activity),
             route("POST", "/v1/timers", "app", app.start_timer),

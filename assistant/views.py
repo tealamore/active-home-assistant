@@ -6,12 +6,18 @@ from datetime import datetime, time, timedelta, timezone
 from . import crossed, pick, tasks
 from .asana.parse import display_name, open_subtasks
 from .pick import Unit
+from .possible import Possible, at_home
 
 NAMED_FOR = timedelta(days=7)   # a chore you named under Other stays near the top this long
 
 
 def utc(moment: datetime | None) -> str | None:
     return moment and moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def getting_ahead(unit: Unit) -> str:
+    """Said when nothing that's due today can be done, so this is for another day."""
+    return f" It's due {unit.task['due_on']:%A}, so you'd be getting ahead."
 
 
 def phrase(unit: Unit) -> str:
@@ -30,7 +36,8 @@ def _task(unit: Unit, worked: dict[str, int]) -> dict:
             "due_on": t["due_on"] and t["due_on"].isoformat(),
             "first_due_on": (t["first_due_on"] or t["due_on"]) and (t["first_due_on"] or t["due_on"]).isoformat(),
             "url": t["url"] if (t["url"] or "").startswith("https://app.asana.com/") else None,
-            "blocked": t["blocked"], "can_start": unit.ready and not t["blocked"], "self_running": unit.self_running, "subtasks": [s["text"] for s in open_subtasks(t["subtasks"])],
+            "blocked": t["blocked"], "can_start": unit.ready and not t["blocked"], "at_home": at_home(unit),
+            "self_running": unit.self_running, "subtasks": [s["text"] for s in open_subtasks(t["subtasks"])],
             "pick": {"label": unit.name, "minutes": unit.minutes, "subtask": unit.subtask,
                      "block_minutes": unit.block_minutes}}
 
@@ -50,12 +57,12 @@ async def others(conn, now: datetime, tz, listed: list[dict]) -> list[dict]:
     return [{**_task(u, worked), "pick": None} for u in due]
 
 
-async def choices(conn, now: datetime, tz, running: bool = False) -> list[dict]:
+async def choices(conn, now: datetime, tz, running: bool = False, possible: Possible | None = None) -> list[dict]:
     """What's due today and can be picked, one entry for each part you can pick: chores that run by
     themselves, then ones you put off today because of another, then ones you named as being in
     the way this week, then the shortest. `running` also gives the chores that are running already:
-    there's nothing to start, but you can still complete them."""
-    units = await pick.due_today(conn, now, tz, running=running)
+    there's nothing to start, but you can still complete them. `possible` leaves out what can't be done where you are."""
+    units = await pick.due_today(conn, now, tz, running=running, possible=possible)
     day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
     cur = await conn.execute(
         "SELECT q.gid, q.subtask FROM answers a JOIN questions q ON q.id = a.question_id"
@@ -77,15 +84,21 @@ async def choices(conn, now: datetime, tz, running: bool = False) -> list[dict]:
     return [_task(u, worked) for u in sorted(units, key=order)]
 
 
-async def one(conn, gid: str, now: datetime, tz, subtask: str | None, block_minutes: int | None) -> list[dict]:
-    """The task a question is about, with the part it suggests. Empty if the task has left Asana."""
+async def part(conn, gid: str, now: datetime, tz, subtask: str | None, block_minutes: int | None) -> Unit | None:
+    """The part of a task that a question is about. None if the task has left Asana."""
     task = await tasks.by_gid(conn, gid)
     if task is None:
-        return []
+        return None
     unit = next((u for u in pick.units(task, now.astimezone(tz).date())
                  if (u.subtask, u.block_minutes) == (subtask, block_minutes)), None)
     if unit is None:   # finished since, or never had an estimate
         minutes = block_minutes or (None if subtask else task["minutes"])
         unit = Unit(task, "", 0.0, minutes, pick.name_of(task, subtask), subtask, block_minutes)
     (await pick.Machines.load(conn, now)).place(unit)   # marks it if it runs by itself
-    return [_task(unit, await _worked(conn, [unit], tz))]
+    return unit
+
+
+async def one(conn, gid: str, now: datetime, tz, subtask: str | None, block_minutes: int | None) -> list[dict]:
+    """The same, as the app gets it: a list with one task, or none."""
+    unit = await part(conn, gid, now, tz, subtask, block_minutes)
+    return [_task(unit, await _worked(conn, [unit], tz))] if unit else []

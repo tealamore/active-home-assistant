@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from .asana.parse import base_name, chunks, display_name, open_subtasks, subtask_display_name, subtask_name, weight
+from .possible import Possible
 from .tasks import daily_choice, is_pinned
 
 AHEAD_DAYS = 7
@@ -35,6 +36,7 @@ class Unit:
     name: str = ""               # what to call it: "study", or the task's name, without the estimate
     subtask: str | None = None   # the subtask as written, if it is one
     block_minutes: int | None = None   # set for one chunk of a trackable task
+    by_machine: bool = False     # laundry, dishes, or a step of them
     self_running: bool = False
     later_step: bool = False     # it comes after starting a machine: "Switch laundry"
     ready: bool = True           # false while its machine is running, or before the load has got that far
@@ -111,6 +113,7 @@ class Machines:
         machine = self.of(unit)
         if machine is None:
             return True
+        unit.by_machine = True
         state = self.states.get(machine, "idle")
         # "Switch laundry", or just "switch" under Laundry.
         words = set(re.findall(r"\w+", subtask_name(unit.subtask) if unit.subtask else base_name(unit.task["name"])))
@@ -153,9 +156,10 @@ async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
     return latest
 
 
-async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), running: bool = False) -> list[Unit]:
+async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), running: bool = False,
+                    possible: Possible | None = None) -> list[Unit]:
     """Everything due today that can be picked, except these subjects and (unless `running`) the
-    chores that are running."""
+    chores that are running. With `possible`, only what can be done where you are."""
     day = now.astimezone(tz).date()
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND NOT blocked AND due_on = %s ORDER BY id", (day,))
@@ -163,7 +167,7 @@ async def due_today(conn, now: datetime, tz, excluded: set[str] = frozenset(), r
     machines = await Machines.load(conn, now)
     return [u for t in due if subject(t) not in excluded
             and (open_subtasks(t["subtasks"]) or not _nests_others(t, due))
-            for u in units(t, day) if machines.place(u) or running]
+            for u in units(t, day) if (machines.place(u) or running) and not (possible and possible.why_not(u))]
 
 
 def subject(task: dict) -> str:
@@ -172,12 +176,14 @@ def subject(task: dict) -> str:
 
 
 async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
-    """Today's pickable units, or (if none) units from the next 7 days. Returns (units, getting_ahead)."""
+    """What can be suggested now: today's units, or (if none) units from the next 7 days. Returns
+    (units, getting_ahead)."""
     local = now.astimezone(tz)
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded = await _excluded_subjects(conn, now, day_start)
-    today = await due_today(conn, now, tz, excluded)
+    possible = await Possible.load(conn, now)
+    today = await due_today(conn, now, tz, excluded, possible=possible)
     if today:
         return today, False
     machines = await Machines.load(conn, now)
@@ -192,7 +198,7 @@ async def candidates(conn, now: datetime, tz) -> tuple[list[Unit], bool]:
         last = done.get(base_name(t["name"]))
         if t["gap_days"] and last and now - last < timedelta(days=t["gap_days"]):
             continue
-        ahead += [u for u in units(t, day) if machines.place(u)]
+        ahead += [u for u in units(t, day) if machines.place(u) and not possible.why_not(u)]
     return ahead, bool(ahead)
 
 
