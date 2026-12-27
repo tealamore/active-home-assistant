@@ -174,8 +174,9 @@ class Asker:
 
     async def waiting_on(self, conn, workflow_id: int) -> UUID | None:
         """The open question about this workflow, if any."""
-        cur = await conn.execute("SELECT id FROM questions WHERE workflow_id = %s AND status = 'open'"
-                                 " ORDER BY show_at DESC LIMIT 1", (workflow_id,))
+        cur = await conn.execute("SELECT q.id FROM questions q JOIN workflows w ON w.id = q.workflow_id WHERE w.id = %s"
+                                 " AND q.status = 'open' AND q.workflow_seq = (w.data->>'seq')::int ORDER BY q.show_at DESC LIMIT 1",
+                                 (workflow_id,))
         row = await cur.fetchone()
         return row and row["id"]
 
@@ -240,6 +241,32 @@ class Questions(Asker):
                     raise NotStarted("That was too long ago to still be going.")
                 await self._start(conn, {"session_id": None, "suggestion_id": None}, chore, now, id=id, since=at,
                                   why="you started it yourself")
+
+    async def about_load(self, conn, workflow_id: int, now: datetime) -> UUID | None:
+        """You want to say how far a load is, without being asked. None if there's no such load any more."""
+        async with self.alone(conn):
+            return await self.workflows.early(conn, workflow_id, now)
+
+    async def _chores_done(self, conn, now: datetime) -> None:
+        """Completing "Switch laundry" or "Put away laundry" says the same as the laundry's own buttons, wherever you
+        complete it. The time counts from then."""
+        await self.workflows.take_back(conn, now)
+        cur = await conn.execute(
+            "SELECT c.id, c.kind AS part, c.name, c.crossed_at, COALESCE(t.name, c.name) AS task, array_agg(w.id) AS loads"
+            " FROM workflows w JOIN crossed_off c ON c.kind IN ('task', 'subtask', 'pomodoro') AND c.crossed_at >= w.started_at"
+            # The second is for a load from before it kept that.
+            "  AND CASE WHEN w.data ? 'heard' THEN c.id > (w.data->>'heard')::bigint ELSE c.noticed_at > w.updated_at END"
+            " LEFT JOIN tasks t ON t.source = c.source AND t.external_id = c.external_id"
+            " WHERE w.closed_at IS NULL GROUP BY c.id, t.id ORDER BY c.crossed_at, c.id")
+        chores = await cur.fetchall()
+        if not chores:
+            return
+        machines = await pick.Machines.load(conn, now)
+        for c in chores:
+            said = machines.chore(pick.Unit({"name": c["task"]}, "", 0.0, subtask=None if c["part"] == "task" else c["name"]))
+            if said and said[0] in WORKFLOWS:
+                await self.workflows.chore_done(conn, *said, c, now)
+        await self.workflows.heard(conn, max(c["id"] for c in chores))
 
     async def doing(self, conn, now: datetime) -> dict | None:
         """The question about the task you're doing now. Never a shower, or a machine that runs by itself."""
@@ -486,6 +513,8 @@ class Questions(Asker):
         """Whether you answered before this ran out, and it still fits. If so, what followed from your
         silence is taken back. A time from before it was asked, or from the future, is a wrong clock and
         doesn't count: the answer came after the end, and nothing says that you gave it earlier."""
+        if q["status"] == "expired" and q["kind"] == "workflow":
+            return await self.workflows.still_there(conn, q)
         if q["status"] != "expired" or q["expires_at"] is None or q["kind"] not in [*NUDGES, *GAME]:
             return False
         if a.option not in [*options(q), "stopped"]:
@@ -704,9 +733,14 @@ class Questions(Asker):
         if task is not None:
             machines = await pick.Machines.load(conn, now)
             until = now + await self._time(conn, "running_minutes")
-            machine = await machines.start(conn, pick.Unit(task, "", 0.0, subtask=q["subtask"]), now, until,
-                                           WORKFLOWS)
-            if machine in WORKFLOWS:
+            unit = pick.Unit(task, "", 0.0, subtask=q["subtask"])
+            machine = await machines.start(conn, unit, now, until, WORKFLOWS)
+            machines.place(unit)   # marks what a machine does
+            if machine in WORKFLOWS and unit.later_step:   # "Switch laundry": it's the dryer that runs
+                load, said = await self.workflows.open_one(conn, machine), machines.chore(unit)
+                if load is not None and said and (option := workflows.says(*said, load["state"])):
+                    await self.workflows.press(conn, load["id"], load["data"]["seq"], option, now)
+            elif machine in WORKFLOWS:
                 await self.workflows.begin(conn, machine, now)   # its own reminders take it from here
             else:
                 await crossed.record_step(conn, q["gid"], f"{q['name']}: started", now)
@@ -774,6 +808,7 @@ class Questions(Asker):
                     await self._not_today(conn, q, q["expires_at"], now)
                 else:
                     await self.sessions.ran_out(conn, q, now)
+            await self._chores_done(conn, now)
             await conn.execute(   # it moved on some other way
                 "UPDATE questions q SET status = 'expired' FROM workflows w WHERE q.status = 'open' AND w.id = q.workflow_id"
                 " AND (w.closed_at IS NOT NULL OR (w.data->>'seq')::int <> q.workflow_seq)")

@@ -52,7 +52,7 @@ async def learned(world) -> list[tuple]:
 
 # ---------- none without one ----------
 
-@pytest.mark.parametrize("kind,state", [(kind, None) for kind in questions.LABELS] + [("workflow", s) for _, s in [*STEPS, ("", STALE)]])
+@pytest.mark.parametrize("kind,state", [(kind, None) for kind in questions.LABELS] + [("workflow", s) for w in WORKFLOWS.values() for s in w["states"]] + [("workflow", STALE)])
 def test_every_question_can_be_dismissed(kind, state):
     """Whatever it's about. A new kind of question or a new step of a machine is in here by itself."""
     for gid, yes, checks, snoozes in itertools.product((None, "1"), (False, True), (0, 1), (0, 2)):
@@ -115,6 +115,18 @@ async def test_no_other_nudge_for_a_while(world, then):
         if (await world.phone.current()) is not None:
             return
     pytest.fail("no more nudges")
+
+
+async def test_no_other_nudge_counts_from_when_you_dismiss(world):
+    """Not from the last nudge, which can be a while ago by then."""
+    await put(world, "nudges", 1)
+    await world.tick(hours=2)
+    q = await world.phone.answer(await world_free(world), "doing")
+    await world.tick(minutes=14)
+    await dismiss(world, q)
+    for _ in range(44):
+        await world.tick(minutes=1)
+        assert await world.phone.current() is None
 
 
 async def test_a_tap_that_arrives_after_it_ran_out(world):
