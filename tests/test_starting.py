@@ -129,7 +129,7 @@ async def test_it_reaches_your_phone(world):
     assert [p["data"] for p in world.pushes] == [{"type": "question", "id": q["id"]}]
     assert (q["kind"], q["text"], ids(q), labels(q)) == (
         "in_progress", "Still on Water plants?", ["completed", "going", "stop", "running"], ["Water plants"])
-    assert [o["label"] for o in q["options"]] == ["Done", "Still going", "Stop for now", "It's running"]
+    assert [o["label"] for o in q["options"]] == ["Done", "Still going", "Stop for now", "It's running", "Dismiss"]
     assert (await world.phone.get(doing["id"]))["status"] == "replaced"
     await world.phone.answer(q, "completed")
     await world.tick(seconds=31)

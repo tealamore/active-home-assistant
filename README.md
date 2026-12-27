@@ -147,6 +147,11 @@ deadline's reminder goes away after a day, the brief after 16 hours and the even
 - **Laundry and timers**, when they're done, or once you're home if you went out.
 - **Problems**, like Asana not answering for half an hour.
 
+**Dismiss** is on every question. It closes it without an answer, so nothing counts as done, moved or
+turned down, and nothing else is asked in its place. The task stays on your list and isn't suggested for
+90 minutes (`not_today_minutes`), and no other nudge comes for 45 (`nudge_gap_minutes`). Laundry isn't forgotten: it stays where it was, and reminds you once more
+2 hours later. In a game, the next break is 90 minutes away.
+
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
 your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes
 while you're doing a chore: after **Doing it**, or when you start one yourself with **Start** beside it

@@ -2,8 +2,9 @@
 
 A workflow is a dict of states. A state either waits (a timer) and then moves
 on, or prompts: it sends a message with buttons, and each button moves to
-another state, snoozes, or pushes the prompt to tomorrow. Adding a dishwasher
-is a copy of LAUNDRY with different words.
+another state, snoozes, or pushes the prompt to tomorrow. Dismissing one moves
+nothing on: it comes back once, later. Adding a dishwasher is a copy of LAUNDRY
+with different words.
 
 Every transition bumps `data.seq`. Buttons and timers carry the seq they were
 made for, so a stale button press or an old re-nudge does nothing.
@@ -21,6 +22,7 @@ log = logging.getLogger(__name__)
 
 RENUDGE_MINUTES = 30
 RENUDGE_MAX = 3
+DISMISSED_MINUTES = 120
 
 # Buttons: (id for the app, label, action). Actions: ("go", state) | ("snooze", minutes) | ("tomorrow", "HH:MM")
 LAUNDRY = {
@@ -178,11 +180,22 @@ class Engine:
             h, m = map(int, arg.split(":"))
             local = now.astimezone(self.tz)
             due = datetime.combine(local.date() + timedelta(days=1), time(h, m), tzinfo=self.tz)
-        new_seq = seq + 1
-        cur = await conn.execute("UPDATE workflows SET data = data || %s, updated_at = %s WHERE id = %s RETURNING *",
-                                 (Jsonb({"seq": new_seq}), now, wf["id"]))
-        await self._later(conn, "wf_prompt", due, await cur.fetchone())
+        await self._ask_again(conn, wf, due, now)
         return True
+
+    async def _ask_again(self, conn, wf: dict, due: datetime, now: datetime, **fields) -> None:
+        """The same step, later. What was planned for it before doesn't count any more."""
+        cur = await conn.execute("UPDATE workflows SET data = data || %s, updated_at = %s WHERE id = %s RETURNING *",
+                                 (Jsonb({"seq": wf["data"]["seq"] + 1}), now, wf["id"]))
+        await self._later(conn, "wf_prompt", due, await cur.fetchone(), **fields)
+
+    async def dismissed(self, conn, q: dict, at: datetime) -> None:
+        """You closed a step's question, or the one after a day. The laundry is still where it was, so instead of
+        every half hour it asks once more in 2 hours, though not in quiet hours."""
+        wf = await self.get(conn, q["workflow_id"], lock=True)
+        if (wf["closed_at"] is None and wf["data"]["seq"] == q["workflow_seq"]
+                and "say" in WORKFLOWS[wf["kind"]]["states"][wf["state"]]):
+            await self._ask_again(conn, wf, at + timedelta(minutes=DISMISSED_MINUTES), at, count=RENUDGE_MAX, follow_up=True)
 
     async def answer(self, conn, q: dict, option: str, at: datetime, now: datetime):
         """An answer in the app, given at `at`. Returns the next question's id, if there is one now."""
@@ -228,7 +241,7 @@ class Engine:
     async def on_prompt(self, conn, ev, late, now: datetime) -> None:
         wf = await self._current(conn, ev)
         if wf:
-            await self.prompt(conn, wf, now, late=late)
+            await self.prompt(conn, wf, now, count=ev["payload"].get("count", 0), late=late)
 
     async def on_renudge(self, conn, ev, late, now: datetime) -> None:
         wf = await self._current(conn, ev)

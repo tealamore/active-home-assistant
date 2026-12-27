@@ -4,7 +4,7 @@ A nudge suggests a chore. Doing it shows a quiet note until it's done, and asks 
 if that takes much longer than it should. Not this asks what's
 blocking you, once, and the answer decides what comes next: a shower or another chore first
 with this one after it, some quiet time, or nothing until tomorrow. Finishing something brings the next
-one (whats_next.py).
+one (whats_next.py). Every question can be dismissed: that closes it, and says nothing about the chore.
 
 `ask` opens a question, `answer` handles an answer, and `settle` does what happens when you
 don't answer. Nothing here sends anything: the app reads the current question, and
@@ -43,10 +43,10 @@ LABELS = {
     "blocked_by": {"shower": "I want to shower", "hungry": "I'm hungry", "tired": "I'm tired", "other": "Other",
                    "not_today": "Not today", "out": "I'm out"},
     "after_blocker": {"now": "Now", "60": "In 1 hour", "120": "In 2 hours"},
-    "tiny_task": {"doing": "Doing it", "no": "No thanks"},
+    "tiny_task": {"doing": "Doing it", "no": "Dismiss"},
     "morning": {"move": "Move to tomorrow", "bump": "Move them to today", "undo": "Undo", "keep": "Keep the plan"},
     "deadline": {"completed": "Completed", "snooze": "Snooze 1 hour", "dismiss": "Dismiss"},
-    "timer": {"ok": "OK"}, "brief": {"ok": "OK"}, "notice": {"ok": "OK"},
+    "timer": {"ok": "Dismiss"}, "brief": {"ok": "Dismiss"}, "notice": {"ok": "Dismiss"},
     "how_long": {"60": "1 hour", "120": "2 hours", "no_plan": "No plan", "working": "I'm working"},
     "pick_chore": {"task": "This one"},
     # Your phone offers "stopped" by itself, when it rings and can't reach us.
@@ -85,8 +85,11 @@ class NotStarted(Exception):
 
 def labels(q: dict) -> dict[str, str]:
     if q["kind"] == "workflow":   # each step has its own
-        return workflows.choices(q["workflow_state"])
-    return NEXT if q["is_next"] else LABELS[q["kind"]]
+        own = workflows.choices(q["workflow_state"])
+    else:
+        own = NEXT if q["is_next"] else LABELS[q["kind"]]
+    # There's a way out of every question, also of one that's added later.
+    return own if "Dismiss" in own.values() else {**own, "dismiss": "Dismiss"}
 
 
 def options(q: dict) -> list[str]:
@@ -102,7 +105,7 @@ def options(q: dict) -> list[str]:
         ids.remove("another")
     if q["kind"] == "in_progress":
         # Something that isn't on your list can't be completed in Asana, only finished.
-        ids = ["done"] if q["gid"] is None else ["completed", "going", "stop", "running"]
+        ids = ["done", "dismiss"] if q["gid"] is None else ["completed", "going", "stop", "running", "dismiss"]
         if q["gid"] is not None and not q["checks"]:
             ids.remove("going")
         if q["reminder"]:
@@ -444,7 +447,9 @@ class Questions(Asker):
                 accepted = a.option != "completed" or await self._complete(conn, q, a, at, now)
                 await conn.execute("UPDATE questions SET status = 'answered' WHERE id = %s", (q["id"],))
                 if q["kind"] == "morning":
-                    next_id = None if a.option == "keep" else await self.morning.after(conn, now, told)
+                    next_id = None if a.option in ("keep", "dismiss") else await self.morning.after(conn, now, told)
+                elif a.option == "dismiss":
+                    next_id = await self._dismissed(conn, q, at, now)
                 else:
                     next_id = await getattr(self, f"_on_{q['kind']}")(conn, q, a, at, now, named)
                 if a.option == "stop" and next_id is None and q["session_id"] is None:
@@ -554,14 +559,38 @@ class Questions(Asker):
     async def _not_this(self, conn, q, at, now) -> UUID | None:
         chore = _chore(q)
         if q["asked_already"]:   # one question a time: this just keeps it for later
-            await self._respond(conn, q, "snoozed", None, now, now + await self._time(conn, "not_today_minutes"))
-            s = await self.sessions.of(conn, q)
-            if s is not None:
-                await self.sessions.next_break(conn, s, chore, at, now)
-            return None
+            return await self._for_later(conn, q, at, now)
         return await self.ask(conn, "blocked_by", chore, "What's blocking you?", now, suggestion_id=q["suggestion_id"],
                               session_id=q["session_id"],
                               lasts=timedelta(seconds=await settings.number(conn, "blocked_by_seconds")))
+
+    async def _for_later(self, conn, q, at, now) -> None:
+        """The chore stays on your list, and isn't suggested for a while. In a game it's for the next break."""
+        await self._respond(conn, q, "snoozed", None, now, now + await self._time(conn, "not_today_minutes"))
+        await self._next_break(conn, q, _chore(q), at, now)
+
+    async def _next_break(self, conn, q, chore: Chore | None, at, now) -> None:
+        s = await self.sessions.of(conn, q)
+        if s is not None and s["paused"]:   # back to the game, without asking how long
+            await self.sessions.resume(conn, s, now, ask=False)
+            s = await self.sessions.of(conn, q)
+        if s is not None:
+            await self.sessions.next_break(conn, s, chore, at, now)
+
+    async def _dismissed(self, conn, q, at, now) -> None:
+        """You closed it. That isn't an answer: nothing counts as done, moved or turned down, and nothing is asked
+        in its place. To the models it's one that you left unanswered."""
+        if q["kind"] in ("nudge", "time_up", "blocked_by", "after_blocker"):
+            await self._for_later(conn, q, at, now)
+        elif q["kind"] == "in_progress":   # in a game, what was to come after it is for the next break
+            await self._next_break(conn, q, _chore(q, "then_"), at, now)
+        elif q["kind"] == "how_long" and (s := await self.sessions.of(conn, q)) is not None:
+            await self.sessions.how_long(conn, s, "no_plan", at, now)
+        elif q["kind"] == "deadline":
+            await self._respond(conn, q, "dismissed", None, now)
+        elif q["kind"] == "workflow":
+            await self.workflows.dismissed(conn, q, at)
+        # With "pick_chore" the break keeps the first one on the list.
 
     async def _on_blocked_by(self, conn, q, a, at, now, named) -> UUID | None:
         chore = _chore(q)
@@ -698,15 +727,13 @@ class Questions(Asker):
         return await self.workflows.answer(conn, q, a.option, at, now)
 
     async def _on_message(self, conn, q, a, at, now, named) -> None:
-        """OK: you've seen it."""
+        """You've seen it."""
 
     _on_timer = _on_brief = _on_notice = _on_message
 
     async def _on_deadline(self, conn, q, a, at, now, named) -> None:
         if a.option == "completed":
             await self._respond(conn, q, "done", None, now)
-        elif a.option == "dismiss":
-            await self._respond(conn, q, "dismissed", None, now)
         else:
             until = at + timedelta(hours=1)
             await self._respond(conn, q, "snoozed", None, now, until)

@@ -100,9 +100,14 @@ async def held_back(conn, now: datetime, tz, gap: str = "nudge_gap_minutes") -> 
     cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind = 'nudge' AND show_at > created_at LIMIT 1")
     if await cur.fetchone() is not None:
         return "the one you put off"
+    space = timedelta(minutes=await settings.number(conn, gap))
     last = await last_one(conn)
-    if last is not None and now - last < timedelta(minutes=await settings.number(conn, gap)):
+    if last is not None and now - last < space:
         return "too soon after the last one"
+    cur = await conn.execute("SELECT 1 FROM answers a JOIN questions q ON q.id = a.question_id WHERE a.option = 'dismiss'"
+                             " AND a.accepted AND q.kind = ANY(%s) AND a.answered_at > %s LIMIT 1", (NUDGES, now - space))
+    if await cur.fetchone() is not None:
+        return "you've just dismissed one"
     soon = await settings.get(conn, "next_at")   # you've stopped, or turned everything down (whats_next.py)
     if soon and now < datetime.fromisoformat(soon):
         return "a while after you stopped"

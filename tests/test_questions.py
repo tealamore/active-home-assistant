@@ -67,13 +67,15 @@ def check_shape(q: dict) -> dict:
     for moment in filter(None, (q["created_at"], q["expires_at"])):
         datetime.strptime(moment, UTC)
     assert q["options"] and all(set(o) == {"id", "label"} for o in q["options"])
+    assert [o["label"] for o in q["options"]].count("Dismiss") == 1, f"no way out of {q['text']}"
     for t in q["tasks"]:
         assert set(t) == TASK and set(t["pick"]) == {"label", "minutes", "subtask", "block_minutes"}
     return q
 
 
 def ids(q: dict) -> list[str]:
-    return [o["id"] for o in q["options"]]
+    """What it offers besides `dismiss`, which `check_shape` looks for on every question."""
+    return [o["id"] for o in q["options"] if o["id"] != "dismiss"]
 
 
 def labels(q: dict) -> list[str]:
@@ -118,7 +120,7 @@ async def test_a_nudge_as_the_app_reads_it(world):
     assert q == await world.phone.current()
     assert (q["kind"], q["alert"], q["text"], q["status"]) == ("nudge", "normal", "Start laundry?", "open")
     assert q["options"] == [{"id": "doing", "label": "Doing it"}, {"id": "snooze", "label": "Snooze"},
-                            {"id": "not_this", "label": "Not this"}]
+                            {"id": "not_this", "label": "Not this"}, {"id": "dismiss", "label": "Dismiss"}]
     assert q["reasons"] == ["Nothing crossed off for 2 hours", "Laundry runs by itself"]
     assert q["tasks"] == [{
         "gid": "1", "name": "Laundry", "minutes": 20, "minutes_done": 0, "due_on": DAY, "first_due_on": DAY,
