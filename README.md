@@ -163,10 +163,10 @@ a line for each question, what you answered and until when that holds the others
 a task's name.
 
 When nothing's been crossed off for 90 minutes, the app nudges you: one
-task, at most 6 times a day, never in quiet hours, a rest or a chore you're
+task, as often as it takes, but never in quiet hours, a rest or a chore you're
 doing, or for a while after you say you're hungry, tired or out. Every number is
 in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
-`settings` table with the same key changes it. For example, `nudges_a_day` set
+`settings` table with the same key changes it. For example, `nudges` set
 to 0 turns these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
 which nudges work.
 

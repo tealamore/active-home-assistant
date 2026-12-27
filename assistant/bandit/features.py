@@ -47,7 +47,6 @@ RAW_FIELDS = {
     "weekday": "number",              # Monday = 0
     "minutes_since_nudge": "number",  # since the last non-critical nudge; None if none today
     "nudges_today": "number",
-    "daily_cap": "number",
     "recent_negative": "number",      # dismisses and ignores in the last 24 hours
     "category": "text",               # None for a task without one; leave out for no task
     "minutes": "number",              # the unit's estimate

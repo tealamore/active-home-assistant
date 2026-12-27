@@ -236,7 +236,7 @@ async def test_base_context_fatigue_counts_today_only(conn):
     await conn.execute("UPDATE suggestions SET critical = true WHERE rule = 'r1:3h'")
     raw = await base_context(conn, at(9), CHI, None)
     assert raw["nudges_today"] == 1 and raw["minutes_since_nudge"] == 60.0   # critical ones don't count
-    assert raw["recent_negative"] == 1 and raw["daily_cap"] == 6
+    assert raw["recent_negative"] == 1
     cur = await conn.execute("SELECT id FROM suggestions WHERE subject_key = 'b'")
     excluded = await base_context(conn, at(9), CHI, None, exclude_suggestion=(await cur.fetchone())["id"])
     assert excluded["nudges_today"] == 0 and "minutes_since_nudge" not in excluded
@@ -271,7 +271,7 @@ ENC = Encoder(("outside", "home"))
 
 
 def ctx(hour, since=None, today=0, **extra):
-    raw = {"local_hour": hour, "weekday": 2, "nudges_today": today, "daily_cap": 6, "category": "home",
+    raw = {"local_hour": hour, "weekday": 2, "nudges_today": today, "category": "home",
            "minutes": 15, "daylight_known": True, "dark": False, "minutes_to_sunset": 120}
     raw.update(extra)
     if since is not None:

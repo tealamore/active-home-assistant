@@ -85,8 +85,8 @@ async def test_what_the_evening_says(conn, task, text):
     assert [c.text for c in await rules.r2_evening(conn, at(18), CHI)] == ([text] if text else [])
 
 
-async def test_the_evening_waits_for_rest_but_not_for_the_cap(conn):
-    await settings.put(conn, "daily_cap", 0)
+async def test_the_evening_waits_for_rest_but_not_for_the_45_minutes(conn):
+    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES ('r1:24h', 'a', %s)", (at(19, 50),))
     await settings.put(conn, "rest_until", at(20).isoformat())
     await add_task(conn, "Gym (60)")
     assert await run(conn, at(18)) is None and await run(conn, at(20)) == "r2" and await run(conn, at(21)) is None
@@ -132,15 +132,13 @@ async def test_rest_mode_lets_only_critical_through(conn):
     assert await asked(conn) == ["Due at Sat 16:00: Essay"]
 
 
-async def test_daily_cap_and_spacing(conn):
-    await settings.put(conn, "daily_cap", 2)
-    for i in range(4):
+async def test_45_minutes_between_reminders_and_no_daily_limit(conn):
+    for i in range(8):
         await add_task(conn, f"Tomorrow {i} (5)", due="2026-12-13", due_at=at(9, day=13))
     assert await run(conn, at(10)) == "r1:24h"
     assert await run(conn, at(10, 30)) is None  # spacing: 45 min
-    assert await run(conn, at(11)) == "r1:24h"
-    assert await run(conn, at(12)) is None  # cap of 2 reached
-    assert await run(conn, at(16)) is None
+    assert [await run(conn, at(hour)) for hour in range(11, 18)] == ["r1:24h"] * 7
+    assert len(await asked(conn)) == 8
 
 
 async def test_one_per_run_and_critical_first(conn):
@@ -159,11 +157,12 @@ async def test_dedup_and_dismiss(conn):
     assert await run(conn, at(16, 30)) is None
 
 
-async def test_brief_is_exempt_from_cap(conn):
-    await settings.put(conn, "daily_cap", 0)
+async def test_the_brief_is_exempt_from_the_45_minutes(conn):
+    await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES ('r1:24h', 'a', %s)", (at(5),))
     await add_task(conn, "Essay (60)", due_at=at(17))
     assert await run(conn, at(5, 5)) == "r3"
-    assert await run(conn, at(9)) is None  # cap 0 blocks the r1:24h one
+    assert await run(conn, at(5, 40)) is None   # the one a day before isn't
+    assert await run(conn, at(5, 45)) == "r1:24h"
 
 
 async def test_a_snoozed_subject_is_held_back(conn):
