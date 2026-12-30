@@ -29,8 +29,8 @@ async def forecast(conn, now, codes=None, chances=None, hours=48, old=timedelta(
                                for i in range(hours)], now - old)
 
 
-async def suggested(conn, now=NOON, location=HERE, at=None) -> list[str]:
-    units, _ = await pick.candidates(conn, now, CHI, location, at)
+async def suggested(conn, now=NOON, location=HERE) -> list[str]:
+    units, _ = await pick.candidates(conn, now, CHI, location)
     return sorted(u.name for u in units)
 
 

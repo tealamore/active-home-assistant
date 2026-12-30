@@ -140,6 +140,7 @@ async def test_stop_for_now(world):
     assert await goes_on(world, 60) == [] and "Water plants" in labels(await listing(world))
 
 
+@pytest.mark.parametrize("where", ["app", "asana"])
 async def test_not_about_one_you_crossed_off(world, where):
     """In Asana it was a minute ago, so our copy doesn't have it yet."""
     await start(world, "4")

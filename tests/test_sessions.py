@@ -398,7 +398,9 @@ async def test_a_chore_that_runs_by_itself_is_done_while_you_play(world):
     await world.tick(minutes=121)
     _, reminder = await now(world)
     assert reminder["text"] == "Bread machine should be done by now."
-    await world.phone.answer(await told(world), "dismiss")
+    q = await told(world)
+    assert "bread machine" not in q["text"].lower()   # that's asked already
+    await world.phone.answer(q, "dismiss")
     assert (await now(world))[1]["id"] == reminder["id"]
     assert await world.phone.answer(reminder, "completed") is None
 

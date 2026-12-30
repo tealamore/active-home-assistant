@@ -137,4 +137,4 @@ async def test_the_report_runs_on_a_real_history(conn, live):
         results.append(await cur.fetchall())
     outcomes = results[1]
     assert any(r["mode"] == "live" and r["led_to_completion"] == 1 for r in outcomes)
-    assert {r["model"] for r in results[5]} == {"choice", "timing"}
+    assert {r["model"] for r in results[5]} == {"choice"}

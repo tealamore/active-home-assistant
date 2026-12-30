@@ -294,6 +294,7 @@ async def test_finishing_here_brings_nothing_new(world):
     task = await start(world, "2")
     await pushed(world)
     await finish(world, task)
+    assert await pushed(world) == [task["id"]]   # so that the phone takes it down
     await world.tick(hours=1)
     assert await pushed(world) == [] and await world.phone.current() is None
 

@@ -170,8 +170,8 @@ class Machines:
 
 
 async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> tuple[set[str], set[str]]:
-    """Done today, dismissed or still snoozed, or passed over a moment ago. And those with all that you passed over
-    today, which come round again only once nothing else is left."""
+    """Done today, dismissed or still snoozed, passed over a moment ago, or one that you're being reminded of. And those
+    with all that you passed over today, which come round again only once nothing else is left."""
     again = now - timedelta(minutes=await settings.number(conn, "passed_over_minutes"))
     cur = await conn.execute(
         "SELECT subject_key, bool_and(response = 'rerolled' AND responded_at <= %s) AS can_return FROM suggestions WHERE"
@@ -179,7 +179,11 @@ async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> tuple[
         " OR (response = 'dismissed')"
         " OR (response = 'snoozed' AND snooze_until > %s) GROUP BY subject_key", (again, day_start, now))
     rows = await cur.fetchall()
-    return {r["subject_key"] for r in rows if not r["can_return"]}, {r["subject_key"] for r in rows}
+    cur = await conn.execute(   # "Dishes should be done by now" is up: that asks for it already
+        "SELECT * FROM task_list WHERE source = 'asana' AND external_id IN"
+        " (SELECT gid FROM questions WHERE status = 'open' AND reminder AND show_at <= %s)", (now,))
+    reminded = {subject(t) for t in await cur.fetchall()}
+    return {r["subject_key"] for r in rows if not r["can_return"]} | reminded, {r["subject_key"] for r in rows}
 
 
 async def _recently_completed(conn, now: datetime) -> dict[str, datetime]:
