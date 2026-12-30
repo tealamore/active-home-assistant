@@ -122,44 +122,27 @@ async def test_a_slow_tick_is_not_marked_late(world):
     assert await world.asked() == ["Timer: tea"]
 
 
-# ---------- rest, quiet hours and spacing ----------
+# ---------- what doesn't come any more ----------
 
-async def due_in(world, gid: str, name: str, hours: float):
-    at = world.clock.now + timedelta(hours=hours)
-    world.asana.add(gid, name, due_at=at.isoformat(), due_on=at.date().isoformat())
+async def test_a_deadline_and_a_full_list_never_ask_by_themselves(world):
+    """A whole day goes by, hour by hour, with something due and nothing done."""
+    for i in range(8):
+        world.asana.add(str(50 + i), f"Chore {i} (5)", due_on="2026-12-13", due_at="2026-12-13T19:00:00+00:00")
     await world.sync()
+    for _ in range(26):
+        await world.tick(hours=1)
+        await world.rules()
+        assert await world.asked() == []
 
 
-async def test_rest_lets_only_critical_deadlines_through(world):
-    await due_in(world, "31", "Water plants (5)", 5)
-    await put(world, "rest_until", (START + timedelta(hours=2)).isoformat())
-    await world.rules()
-    assert await world.asked() == []
-    await due_in(world, "32", "Pay rent (5)", 2)
-    await world.rules()
-    assert await world.asked() == ["Due at Sat 17:00: Pay rent"]
-
-
-async def test_quiet_hours_silence_reminders_but_not_timers(world):
+async def test_quiet_hours_and_rest_dont_silence_a_timer(world):
     await put(world, "quiet_hours", {"start": "14:00", "end": "16:00"})
-    await due_in(world, "41", "Pay rent (5)", 2)
+    await put(world, "rest_until", (START + timedelta(hours=2)).isoformat())
     await timer(world, "tea", 1)
     await world.rules()
     assert await world.asked() == []
     await world.tick(minutes=1)
     assert await world.asked() == ["Timer: tea"]
-
-
-async def test_as_many_reminders_a_day_as_there_are(world):
-    for i in range(8):
-        world.asana.add(str(50 + i), f"Chore {i} (5)", due_on="2026-12-13", due_at="2026-12-13T19:00:00+00:00")
-    await world.sync()
-    counts = []
-    for _ in range(16):
-        await world.rules()
-        counts.append(len(await world.asked("deadline")))
-        world.clock.advance(minutes=23)   # two of these are past the 45-min spacing
-    assert counts == [n for n in range(1, 9) for _ in range(2)]
 
 
 # ---------- weather: fetched by its own loop, and never a reason to message you ----------

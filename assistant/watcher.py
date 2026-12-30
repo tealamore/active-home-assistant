@@ -89,15 +89,12 @@ class Seen:
     name: str | None = None
     since: datetime | None = None
     at: datetime | None = None        # when that was reported
-    background: bool = False          # a video is on, but you're doing something else
     used_at: datetime | None = None   # with a video on: when you last typed or clicked
 
 
-async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
-    """A game comes first, whatever else is playing. `last_words` is a watcher that just said it's
-    stopping: what it saw still counts this once."""
-    cur = await conn.execute("SELECT * FROM watchers WHERE received_at > %s AND (NOT stopping OR device = %s)",
-                             (now - FRESH, last_words))
+async def look(conn, now: datetime) -> Seen:
+    """A game comes first, whatever else is playing."""
+    cur = await conn.execute("SELECT * FROM watchers WHERE received_at > %s AND NOT stopping", (now - FRESH,))
     seen = await cur.fetchall()
     games = [w for w in seen if w["front_kind"] == "game"]
     if games:
@@ -110,7 +107,7 @@ async def look(conn, now: datetime, last_words: str | None = None) -> Seen:
     long_ago = timedelta(minutes=await settings.number(conn, "video_idle_minutes"))
     watched = [w for w in videos if _watching(w, seen, long_ago)]
     if not watched:
-        return Seen(True, background=True, used_at=used_at)
+        return Seen(True)   # it's on in the background
     first = min(watched, key=lambda w: w["video_since"])
     return Seen(True, "video", first["video"], max(first["video_since"], used_at),
                 max(w["received_at"] for w in watched), used_at=used_at)

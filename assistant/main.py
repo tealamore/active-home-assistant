@@ -19,9 +19,7 @@ from .asana.client import AsanaClient, AsanaError
 from .asana.sync import SyncMonitor, sync
 from .config import Config
 from .messages import Messenger
-from .morning import Morning
 from .new_day import NewDay
-from .nudge import Nudger
 from .questions import Asker, Questions
 from .web import app as web_app, controls, plugin, server, updates as web_updates, watch
 
@@ -97,27 +95,23 @@ class Service:
     handlers: dict          # what to do when a scheduled event is due
     on_failed: Callable     # and when it keeps failing
     workflows: Engine
-    bandit: Bandit          # the learned nudges
+    bandit: Bandit          # the learned suggestions
     questions: Questions    # what the app asks
     pusher: push.Pusher     # wakes the phone for them
     new_day: NewDay         # finishes and moves tasks at 12:01 AM, once it's turned on
-    morning: Morning        # adds up the day at 11 AM
-    nudger: Nudger          # decides when nothing's getting crossed off
     adder: Adder            # adds tasks from the app to Asana
     weather: weather.WeatherClient | None   # None without LATITUDE and LONGITUDE
     location: tuple[float, float] | None = field(default=None, repr=False)   # those two, for when it's dark
 
     async def rules_once(self, now: datetime | None = None):
-        """One pass of the reminder rules, run every RULES_SECONDS. Open workflows
-        such as laundry are passed in so the morning brief can mention them."""
+        """Look for laundry that's been open for over a day, every RULES_SECONDS."""
         now = now or datetime.now(timezone.utc)
         await self._start_day(now)
         async with self.pool.connection() as conn:
-            lines = [self.workflows.describe(w, now) for w in await self.workflows.open_all(conn)]
-            return await rules.run_once(conn, self.questions, now, self.tz, lines, self.location)
+            return await rules.remind(conn, self.questions, now, self.tz)
 
     async def _start_day(self, now: datetime) -> None:
-        """Before anything is sent, so that no list or nudge shows yesterday's tasks. A bug in it is
+        """Before anything is sent, so that no list or suggestion shows yesterday's tasks. A bug in it is
         reported and must not hold up your timers."""
         try:
             await self.new_day.run(now)
@@ -155,8 +149,6 @@ class Service:
             await self.copy.sync_once(now)   # you may have just crossed it off in Asana itself
             async with self.pool.connection() as conn:
                 await self.questions.still_on_it(conn, now)
-        await self.morning.run(now)
-        await self.nudger.run(now)
         await self.pusher.run(now)
         await self.adder.run(now)   # last, because Asana can take a while
         return fired
@@ -230,22 +222,19 @@ def assemble(config: Config, pool, asana_transport=None, weather_transport=None,
     location = (config.latitude, config.longitude) if config.has_location else None
     bandit = Bandit(config.tz, location, reporter)
     new_day = NewDay(pool, asana, config.tz, copy.refresh, copy.lock)
-    morning = Morning(pool, config.tz, asker, new_day, asana, copy.sync_once, copy.lock)
-    questions = Questions(config.tz, phone, engine, bandit, morning)
+    questions = Questions(config.tz, phone, engine, bandit)
     service = Service(
         pool, config.tz, copy, messenger, reporter,
         handlers={
             "timer": asker.timer,
             completion.SEND: completion.send_handler(asana),
-            "nudge_again": rules.again_handler(asker),
             shadow.EVENT: bandit.reward_handler(),
             **engine.handlers(),
         },
         on_failed=completion.on_failed,
         workflows=engine, bandit=bandit, questions=questions,
         pusher=push.Pusher(phone, pool, questions),
-        new_day=new_day, morning=morning,
-        nudger=Nudger(pool, config.tz, questions, bandit, copy.sync_once),
+        new_day=new_day,
         adder=Adder(pool, asana, config.tz, copy.lock),
         weather=make_weather(config, weather_transport), location=location)
     api = server.build_api(

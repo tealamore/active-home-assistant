@@ -14,8 +14,8 @@ from tests.live import live_world
 
 DAY = "2026-12-12"
 UTC = "%Y-%m-%dT%H:%M:%SZ"
-QUESTION = {"id", "kind", "status", "session_id", "alert", "text", "options", "tasks", "changes", "allow_text",
-            "reasons", "created_at", "expires_at"}
+QUESTION = {"id", "kind", "status", "session_id", "alert", "text", "options", "tasks", "allow_text",
+            "created_at", "expires_at"}
 TASK = {"gid", "name", "minutes", "minutes_done", "due_on", "first_due_on", "self_running", "subtasks", "pick", "url", "blocked", "can_start", "at_home"}
 
 
@@ -63,7 +63,7 @@ class Phone:
 def check_shape(q: dict) -> dict:
     assert set(q) == QUESTION
     UUID(q["id"])
-    assert q["alert"] in ("ring", "normal", "silent") and q["status"] in ("open", "answered", "replaced", "expired")
+    assert q["alert"] in ("normal", "silent") and q["status"] in ("open", "answered", "replaced", "expired")
     for moment in filter(None, (q["created_at"], q["expires_at"])):
         datetime.strptime(moment, UTC)
     assert q["options"] and all(set(o) == {"id", "label"} for o in q["options"])
@@ -89,12 +89,23 @@ async def world(conn):
         yield w
 
 
-async def nudge(world, name="Laundry", **kw) -> dict:
-    """Nudge about the chore with this name, as the rules will, and read it on the phone."""
+async def suggest(world, name="Laundry", **kw) -> str:
+    """Suggest the chore with this name, without the phone having read it. Which one it suggests by itself is up to the
+    model. Returns the question's id."""
+    now, questions = world.clock.now, world.parts.service.questions
     async with world.pool.connection() as c:
-        unit = next(u for u in await pick.due_today(c, world.clock.now, world.parts.service.tz) if u.name == name)
-        id = await world.parts.service.questions.nudge(c, unit, views.phrase(unit), world.clock.now, **kw)
-    return await world.phone.get(id)
+        unit = next(u for u in await pick.due_today(c, now, world.parts.service.tz) if u.name == name)
+        cur = await c.execute("INSERT INTO suggestions (rule, subject_key, sent_at, text, task_id) VALUES ('app', %s, %s, '', %s)"
+                              " RETURNING id", (unit.subject_key, now, unit.task["id"]))
+        suggestion = (await cur.fetchone())["id"]
+        async with questions.alone(c):
+            return str(await questions.ask(c, "nudge", Chore.of(unit), views.phrase(unit), now,
+                                           **{"snoozes_left": 2, "suggestion_id": suggestion, **kw}))
+
+
+async def nudge(world, name="Laundry", **kw) -> dict:
+    """The same, as the phone reads it."""
+    return await world.phone.get(await suggest(world, name, **kw))
 
 
 async def rows(world, sql, *args) -> list[tuple]:
@@ -116,12 +127,11 @@ async def test_nothing_to_show(world):
 
 
 async def test_a_nudge_as_the_app_reads_it(world):
-    q = await nudge(world, reasons=("Nothing crossed off for 2 hours", "Laundry runs by itself"))
+    q = await nudge(world)
     assert q == await world.phone.current()
     assert (q["kind"], q["alert"], q["text"], q["status"]) == ("nudge", "normal", "Start laundry?", "open")
     assert q["options"] == [{"id": "doing", "label": "Doing it"}, {"id": "snooze", "label": "Snooze"},
                             {"id": "not_this", "label": "Not this"}, {"id": "dismiss", "label": "Dismiss"}]
-    assert q["reasons"] == ["Nothing crossed off for 2 hours", "Laundry runs by itself"]
     assert q["tasks"] == [{
         "gid": "1", "name": "Laundry", "minutes": 20, "minutes_done": 0, "due_on": DAY, "first_due_on": DAY,
         "self_running": True, "blocked": False, "can_start": True, "at_home": True, "subtasks": [], "url": "https://app.asana.com/0/0/1",
@@ -358,11 +368,9 @@ async def test_a_tap_from_before_you_crossed_it_off(world):
 # ---------- chores that run by themselves ----------
 
 async def test_laundry_is_running(world):
-    """The timers the assistant already has take it from here, and it offers something that needs you."""
+    """The timers the assistant already has take it from here. It doesn't suggest anything for in the meantime."""
     doing = await world.phone.answer(await nudge(world), "doing")
-    meanwhile = await world.phone.answer(doing, "running")
-    assert meanwhile["kind"] == "nudge" and meanwhile["text"].startswith("While that runs: ")
-    assert meanwhile["tasks"][0]["gid"] != "1"
+    assert await world.phone.answer(doing, "running") is None and await world.phone.current() is None
     assert await rows(world, "SELECT kind, state FROM workflows WHERE closed_at IS NULL") == [("laundry", "washing")]
     async with world.pool.connection() as c:
         assert not [u for u in await pick.due_today(c, world.clock.now, world.parts.service.tz) if u.self_running]
@@ -371,9 +379,7 @@ async def test_laundry_is_running(world):
 async def test_it_remembers_what_runs_by_itself(world):
     world.asana.add("9", "Bread machine (10)", due_on=DAY)
     await world.sync()
-    meanwhile = await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running")
-    assert meanwhile["tasks"][0]["gid"] != "9"
-    await world.phone.answer(meanwhile, "not_this")
+    assert await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running") is None
     await world.tick(hours=2)
     reminder = await world.phone.current()
     assert (reminder["text"], reminder["alert"]) == ("Bread machine should be done by now.", "normal")
@@ -382,13 +388,6 @@ async def test_it_remembers_what_runs_by_itself(world):
     async with world.pool.connection() as c:
         units = await pick.due_today(c, world.clock.now, world.parts.service.tz)
         assert {u.name for u in units if u.self_running} == {"Bread machine", "Laundry"}
-
-
-async def test_nothing_else_needs_you(world):
-    for gid in "234":
-        world.asana.tasks[gid]["completed"] = True
-    await world.sync()
-    assert await world.phone.answer(await world.phone.answer(await nudge(world), "doing"), "running") is None
 
 
 # ---------- late, repeated and simultaneous answers ----------
@@ -548,8 +547,7 @@ async def test_the_reminder_for_a_running_chore_waits_for_morning(world):
     world.asana.add("9", "Bread machine (10)", due_on=DAY)
     await world.sync()
     world.clock.now = datetime(2026, 12, 13, 4, 0, tzinfo=timezone.utc)
-    meanwhile = await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running")
-    await world.phone.answer(await world.phone.answer(meanwhile, "doing"), "stop")
+    await world.phone.answer(await world.phone.answer(await nudge(world, "Bread machine"), "doing"), "running")
     await world.tick(hours=3)
     assert await world.phone.current() is None
     await world.tick(hours=7, minutes=30)
@@ -584,7 +582,7 @@ async def test_a_restart_changes_nothing(world):
     await world.parts.service.scheduler_once(world.clock.now)
     before = await rows(world, "SELECT id, status, show_at FROM questions ORDER BY id")
     old = world.parts.service.questions
-    fresh = Questions(old.tz, old.phone, old.workflows, old.bandit, old.morning)
+    fresh = Questions(old.tz, old.phone, old.workflows, old.bandit)
     async with world.pool.connection() as c:
         await fresh.settle(c, world.clock.now)
         assert await rows(world, "SELECT id, status, show_at FROM questions ORDER BY id") == before
@@ -601,12 +599,12 @@ async def test_the_loudest_then_the_newest(world):
     questions = world.parts.service.questions
     async with world.pool.connection() as c:
         chore = next(iter(await pick.due_today(c, world.clock.now, world.parts.service.tz)))
-        for minutes, alert in ((1, "normal"), (2, "ring"), (3, "normal"), (4, "ring")):
+        for minutes, alert in ((1, "silent"), (2, "normal"), (3, "normal"), (4, "silent")):
             await questions.ask(c, "in_progress", Chore.of(chore),
                                 f"{alert} {minutes}", world.clock.now, alert=alert,
                                 show_at=world.clock.now + timedelta(minutes=minutes))
     world.clock.advance(minutes=10)
-    assert (await world.phone.current())["text"] == "ring 4"
+    assert (await world.phone.current())["text"] == "normal 3"
 
 
 # ---------- what isn't allowed ----------
@@ -706,7 +704,7 @@ async def test_running_after_the_task_left_asana(world):
         await c.execute("DELETE FROM tasks WHERE external_id = '1'")
         reply = await world.parts.service.questions.answer(
             c, UUID(doing["id"]), Answer(uuid4(), "running", world.clock.now), world.clock.now)
-    assert reply["question"]["kind"] == "nudge"
+    assert reply["status"] == "accepted" and reply["question"] is None
 
 
 async def test_a_later_laundry_step_is_put_plainly(world):

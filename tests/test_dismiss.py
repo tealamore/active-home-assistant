@@ -14,8 +14,8 @@ from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_new_day import put
 from tests.test_questions import Phone, add_tasks, blocked, held_minutes, ids, labels, nudge, rows
-from tests.test_reminders import NOON, activity, connect, deadline, listed, start, texts
-from tests.test_sessions import KINDS, Computer, asked, at, now, passes, reply, ringing
+from tests.test_reminders import NOON, activity, connect, listed, start, texts
+from tests.test_sessions import KINDS, Computer, at
 
 STEPS = [(name, state) for name, w in WORKFLOWS.items() for state, spec in w["states"].items() if "say" in spec]
 
@@ -33,7 +33,6 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.sent = Phone(w), google.pushes
         await connect(w, KINDS)
-        await put(w, "nudges", 0)
         w.pc = Computer(w, w.http["watcher"])
         yield w
 
@@ -56,8 +55,8 @@ async def learned(world) -> list[tuple]:
 def test_every_question_can_be_dismissed(kind, state):
     """Whatever it's about. A new kind of question or a new step of a machine is in here by itself."""
     for gid, yes, checks, snoozes in itertools.product((None, "1"), (False, True), (0, 1), (0, 2)):
-        q = {"kind": kind, "workflow_state": state, "gid": gid, "is_next": yes and kind == "nudge", "asked_for": yes,
-             "about_video": yes, "reminder": yes and gid is not None, "checks": checks, "snoozes_left": snoozes}
+        q = {"kind": kind, "workflow_state": state, "gid": gid, "asked_for": yes,
+             "session_id": yes and kind == "nudge" or None, "reminder": yes and gid is not None, "checks": checks, "snoozes_left": snoozes}
         assert [questions.labels(q)[o] for o in questions.options(q)].count("Dismiss") == 1
 
 
@@ -65,7 +64,6 @@ def test_every_question_can_be_dismissed(kind, state):
 
 async def test_whats_blocking_you(world):
     """The one that you couldn't get out of. Unlike Not today, it drops nothing and holds nothing back."""
-    await put(world, "nudges", 1)
     q = await world.phone.answer(await world_free(world), "not_this")
     assert q["text"] == "What's blocking you?"
     await dismiss(world, q)
@@ -98,35 +96,6 @@ async def test_it_stays_on_your_list_but_is_left_alone_for_a_while(world, which)
     assert chore not in await names() and await world.phone.current() is None
     await world.tick(minutes=1)
     assert chore in await names()
-
-
-@pytest.mark.parametrize("then", ["nudge", "not_this", "doing"])
-async def test_no_other_nudge_for_a_while(world, then):
-    """One without an answer is asked again after 15 minutes. This isn't, and nothing takes its place for 45."""
-    await put(world, "nudges", 1)
-    await world.tick(hours=2)   # long enough with nothing crossed off that one is due
-    q = await world_free(world)
-    await dismiss(world, q if then == "nudge" else await world.phone.answer(q, then))
-    for _ in range(44):
-        await world.tick(minutes=1)
-        assert await world.phone.current() is None
-    for _ in range(180):   # but they aren't over for the day
-        await world.tick(minutes=1)
-        if (await world.phone.current()) is not None:
-            return
-    pytest.fail("no more nudges")
-
-
-async def test_no_other_nudge_counts_from_when_you_dismiss(world):
-    """Not from the last nudge, which can be a while ago by then."""
-    await put(world, "nudges", 1)
-    await world.tick(hours=2)
-    q = await world.phone.answer(await world_free(world), "doing")
-    await world.tick(minutes=14)
-    await dismiss(world, q)
-    for _ in range(44):
-        await world.tick(minutes=1)
-        assert await world.phone.current() is None
 
 
 async def test_a_tap_that_arrives_after_it_ran_out(world):
@@ -271,74 +240,3 @@ async def test_a_load_thats_a_day_old(world, moved):
     await dismiss(world, q)
     after = (await activity(world))[0]
     assert after["due_at"] == (before["due_at"] if moved else at(world, 120)) and after["text"] == before["text"]
-
-
-# ---------- the rest of the reminders ----------
-
-async def test_a_deadline(world):
-    """As before: that one isn't brought up again."""
-    world.asana.add("8", "Report (60)", due_on="2026-12-12", due_at="2026-12-12T20:30:00+00:00")
-    await world.sync()
-    await dismiss(world, await deadline(world))
-    await world.tick(minutes=100)
-    await world.rules()
-    assert "deadline" not in [q["kind"] for q in await listed(world)]
-
-
-async def test_the_morning(world):
-    """Nothing is moved, and it isn't asked again that day."""
-    await put(world, "day_limit_minutes", 60)
-    await world.tick(minutes=1)
-    q = await world.phone.current()
-    assert q["kind"] == "morning" and q["tasks"]
-    await dismiss(world, q)
-    await world.tick(hours=1)
-    assert await world.phone.current() is None and world.asana.writes == []
-
-
-# ---------- in a game ----------
-
-async def test_how_long(world):
-    """No plan, so it looks again in 90 minutes."""
-    session, q = await reply(world, await asked(world), "dismiss")
-    assert q is None and (session["state"], session["ring_at"], session["heads_up_at"]) == ("playing", at(world, 90), None)
-
-
-async def test_which_chore(world):
-    session, q = await reply(world, await asked(world), "60")
-    after, q = await reply(world, q, "dismiss")
-    assert q is None and after == session and after["chore"]["name"] == "Laundry"
-
-
-@pytest.mark.parametrize("which", ["time_up", "blocked_by", "after_blocker", "in_progress", "first"])
-async def test_a_break(world, which):
-    """Back to the game, with the same chore for the next break in 90 minutes, and no questions."""
-    q = await ringing(world)
-    if which == "in_progress":
-        _, q = await reply(world, q, "doing")
-    elif which != "time_up":
-        _, q = await reply(world, q, "not_this")
-        if which != "blocked_by":
-            _, q = await reply(world, q, "shower")
-            if which == "after_blocker":
-                _, q = await reply(world, q, "done")
-    assert q["kind"] == ("in_progress" if which == "first" else which)
-    await passes(world, 1 if which == "first" else 0)
-    session, following = await reply(world, q, "dismiss")
-    assert following is None and (session["state"], session["ring_at"]) == ("playing", at(world, 90))
-    if which != "in_progress":
-        assert session["chore"]["name"] == "Laundry"
-    await passes(world, 89)
-    assert (await now(world))[1] is None
-    await passes(world, 1)
-    _, ring = await now(world)
-    assert (ring["kind"], ids(ring)) == ("time_up", ["doing", "snooze", "not_this"])
-    assert await rows(world, "SELECT * FROM crossed_off") == []
-
-
-async def test_the_game_is_closed_by_then(world):
-    q = await ringing(world)
-    await world.pc.close()
-    await world.phone.post(q, "dismiss")
-    await passes(world, 95)
-    assert "ring" not in [q["alert"] for q in await listed(world)]

@@ -36,8 +36,10 @@ class Load:
         wf = await self.now()
         return await self.engine.press(self.conn, wf["id"], wf["data"]["seq"] if seq is None else seq, option, at)
 
-    async def says(self, now=T0) -> str:
-        return self.engine.describe(await self.now(), now)
+    async def at(self) -> tuple[str, str | None]:
+        """How far it is, and when the next step is due, if it isn't waiting for you."""
+        steps = await scheduler.pending(self.conn, kind="wf_step")
+        return (await self.now())["state"], f"{steps[0]['due_at'].astimezone(CHI):%H:%M}" if steps else None
 
 
 @pytest.fixture
@@ -46,16 +48,16 @@ async def load(conn):
 
 
 async def test_full_laundry_flow(conn, load):
-    assert await load.says() == "Laundry: Washing, next step at 12:02." and await asked(conn) == []
+    assert await load.at() == ("washing", "12:02") and await asked(conn) == []
     assert not await load.engine.begin(conn, "laundry", T0)   # one at a time
     assert await load.due(minutes(2)) == 1
-    assert await asked(conn) == ["Washer's done."] and await load.says() == "Laundry: Washer's done. (waiting for you)"
+    assert await asked(conn) == ["Washer's done."] and await load.at() == ("wash_done", None)
     assert await load.press("dryer", minutes(3))
-    assert await load.says() == "Laundry: Drying, next step at 12:05."
+    assert await load.at() == ("drying", "12:05")
     await load.due(minutes(5))
     assert (await asked(conn))[-1] == "Dryer's done."
     assert await load.press("out", minutes(6))
-    assert await load.says() == "Laundry: Waiting to be put away, next step at 14:06."
+    assert await load.at() == ("put_away", "14:06")
     await load.due(minutes(126))
     assert (await asked(conn))[-1] == "Time to put the laundry away."
     assert await load.press("put_away", minutes(127))
@@ -70,7 +72,7 @@ async def test_hanging_to_dry_skips_the_dryer(load):
 
 
 async def test_default_minutes_come_from_settings(conn):
-    assert "12:45" in await (await Load(conn).start()).says()  # 45 minute default wash
+    assert await (await Load(conn).start()).at() == ("washing", "12:45")  # 45 minute default wash
 
 
 async def test_an_answer_to_an_earlier_step_does_nothing(conn, load):

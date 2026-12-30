@@ -1,7 +1,7 @@
 """What can't be done right now: a chore at home while you're out, and one outside in the dark or in bad weather.
 
-This only keeps it from being suggested: in nudges, "I'm free", a game's chores and what's left in the
-evening. It stays on your list, you can start it yourself, and set times are still reminded of.
+This only keeps it from being suggested, for "I'm free" and in a game or video. It stays on your list, and you can
+start it yourself.
 
 Your phone works out whether you're home and says only that. Without word from it, without a location in .env,
 or with an old forecast, it counts as possible.
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import scheduler, settings, weather
+from . import scheduler, weather
 from .bandit.sun import Daylight, daylight
 
 if TYPE_CHECKING:   # pick needs this
@@ -30,31 +30,11 @@ BAD = {weather.RAIN: "it's raining, or about to", weather.SNOW: "it's snowing, o
 
 async def told(conn, at_home: bool | None, since: datetime, now: datetime) -> None:
     """Your phone says that you're home, or out, or that it can't tell."""
-    a_while = timedelta(minutes=await settings.number(conn, "out_minutes_that_count"))
     await conn.execute(
-        "INSERT INTO whereabouts AS w (at_home, since, heard_at) VALUES (%s, %s, %s)"
-        " ON CONFLICT (only_one) DO UPDATE SET at_home = EXCLUDED.at_home, since = EXCLUDED.since, heard_at = EXCLUDED.heard_at,"
-        "   came_home_at = CASE WHEN EXCLUDED.at_home AND NOT w.at_home AND EXCLUDED.since - w.since >= %s"
-        "                       THEN EXCLUDED.since ELSE w.came_home_at END",
-        (at_home, min(since, now), now, a_while))
+        "INSERT INTO whereabouts (at_home, since, heard_at) VALUES (%s, %s, %s) ON CONFLICT (only_one) DO UPDATE"
+        " SET at_home = EXCLUDED.at_home, since = EXCLUDED.since, heard_at = EXCLUDED.heard_at", (at_home, min(since, now), now))
     if at_home is False:
         await scheduler.left_home(conn, min(since, now))
-
-
-async def came_home(conn, now: datetime) -> datetime | None:
-    """When you came home, if that's just long enough ago to offer something to do.
-
-    Only out again for a moment, you settle in anew, but it's still that same time you came home."""
-    cur = await conn.execute("SELECT came_home_at AS at, GREATEST(came_home_at, since) AS settled FROM whereabouts"
-                             " WHERE at_home AND came_home_at IS NOT NULL AND heard_at > %s", (now - QUIET_PHONE,))
-    row = await cur.fetchone()
-    first, last = [timedelta(minutes=await settings.number(conn, key)) for key in ("settle_in_minutes", "home_offer_minutes")]
-    return row["at"] if row and now - row["settled"] >= first and now - row["at"] < last else None
-
-
-async def welcomed(conn) -> None:
-    """Once for each time you come home."""
-    await conn.execute("UPDATE whereabouts SET came_home_at = NULL")
 
 
 async def is_home(conn, now: datetime) -> bool | None:
@@ -79,16 +59,15 @@ def _category(unit: Unit) -> str | None:
 @dataclass(frozen=True)
 class Possible:
     out: bool
-    at: datetime                             # when it would be done
+    at: datetime                             # now
     light: Daylight | None                   # None: it doesn't know where home is
     weather: list[tuple[datetime, str]]      # the hours with rain, snow or a storm
 
     @classmethod
-    async def load(cls, conn, now: datetime, location: tuple[float, float] | None = None, at: datetime | None = None) -> Possible:
-        """For now, or for a game's break at `at`. `location` is the one in .env, for the sun."""
-        at = max(at or now, now)
-        return cls(await is_home(conn, now) is False, at, daylight(at, *location) if location else None,
-                   await weather.coming(conn, now, at))
+    async def load(cls, conn, now: datetime, location: tuple[float, float] | None = None) -> Possible:
+        """`location` is the one in .env, for the sun."""
+        return cls(await is_home(conn, now) is False, now, daylight(now, *location) if location else None,
+                   await weather.coming(conn, now))
 
     def why_not(self, unit: Unit) -> str | None:
         """Why this can't be done now, or None if it can."""

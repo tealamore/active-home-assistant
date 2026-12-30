@@ -10,10 +10,9 @@ from assistant.asana.parse import parse_description
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import listing
-from tests.test_new_day import put
 from tests.test_questions import DAY, UTC, Phone, labels, nudge, rows
 from tests.test_reminders import connect
-from tests.test_sessions import KINDS, Computer, asked, now, passes, reply
+from tests.test_sessions import KINDS, Computer, told
 
 HOME = {"Laundry", "Litter", "Mow back", "Vacuum"}   # done at home, each for another reason
 ANYWHERE = {"Call mom", "Order stamps"}
@@ -41,7 +40,6 @@ async def world(conn, google):
     async with live_world(conn, tasks, firebase=google) as w:
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
-        await put(w, "explore_percent", 0)
         w.pc = Computer(w, w.http["watcher"])
         yield w
 
@@ -146,25 +144,6 @@ async def test_only_the_app_can_say_it(world):
 
 # ---------- everywhere something is suggested ----------
 
-async def test_nudges(world):
-    await is_home(world, False)
-    names = set()
-    for _ in range(3):   # each time another one: what you turned down is left out
-        for _ in range(120):
-            await world.tick(minutes=1)
-            await world.rules()
-            q = await world.phone.current()
-            if q and q["kind"] == "nudge":
-                break
-        else:
-            break
-        names.add(labels(q)[0])
-        await world.phone.answer(await world.phone.answer(q, "not_this"), "not_today")
-        world.clock.advance(minutes=90)
-        await is_home(world, False)
-    assert names == ANYWHERE   # and then nothing
-
-
 async def test_im_free(world):
     await is_home(world, False)
     names = set()
@@ -185,15 +164,13 @@ async def test_nothing_at_home_from_the_next_days_either(world):
     assert await suggested(world) == ANYWHERE
 
 
-async def test_a_nudge_says_so_when_it_is_for_another_day(world):
+async def test_it_says_so_when_it_is_for_another_day(world):
     """Everything left today is done at home, so it moves on, and doesn't pass tomorrow's task off as today's."""
     for gid in ("5", "6"):
         world.asana.tasks[gid]["due_on"] = "2026-12-13"
     await world.sync()
     await is_home(world, False)
-    for _ in range(100):
-        await world.tick(minutes=1)
-    q = await world.phone.current()
+    q = (await world.phone.http.post("/v1/free", json={})).json()["question"]
     assert q["text"].endswith(" It's due Sunday, so you'd be getting ahead.") and labels(q)[0] in ANYWHERE
 
 
@@ -205,22 +182,7 @@ async def test_something_tiny(world):
 
 async def test_a_game_on_a_laptop_somewhere_else(world):
     await is_home(world, False)
-    session, q = await reply(world, await asked(world), "60")
-    assert q["kind"] == "pick_chore" and set(labels(q)) == ANYWHERE
-    assert session["chore"]["name"] == "Call mom"
-
-
-async def test_leaving_with_a_game_on_changes_the_next_ring(world):
-    """Laundry was first on the list. The phone hears about the new one, because it rings by itself too."""
-    session, q = await reply(world, await asked(world), "60")
-    assert session["chore"]["name"] == "Laundry"
-    await is_home(world, False)
-    await world.tick(minutes=1)
-    after, _ = await now(world)
-    assert after["chore"]["name"] == "Call mom" and after["ring_at"] == session["ring_at"]
-    await is_home(world, True)
-    await world.tick(minutes=1)
-    assert (await now(world))[0]["chore"]["name"] == "Call mom"   # it doesn't go back and forth
+    assert labels(await told(world))[0] in ANYWHERE
 
 
 async def test_a_nudge_you_snoozed_does_not_follow_you_out(world):
@@ -229,7 +191,7 @@ async def test_a_nudge_you_snoozed_does_not_follow_you_out(world):
     await is_home(world, False)
     await world.tick(minutes=15)
     assert await rows(world, "SELECT status FROM questions WHERE name = 'Litter' ORDER BY created_at") == [("answered",), ("expired",)]
-    assert set(labels(await world.phone.current())) <= ANYWHERE   # nothing's been crossed off since the morning
+    assert await world.phone.current() is None
 
 
 async def test_a_nudge_you_snoozed_that_can_be_done_anywhere_comes_back(world):
@@ -237,46 +199,6 @@ async def test_a_nudge_you_snoozed_that_can_be_done_anywhere_comes_back(world):
     await is_home(world, False)
     await world.tick(minutes=15)
     assert labels(await world.phone.current()) == ["Call mom"]
-
-
-async def test_a_game_you_closed_and_left(world):
-    """"Done playing? Time for the laundry." makes no sense on the bus."""
-    await reply(world, await asked(world), "60")
-    await passes(world, 5)
-    await world.pc.close()
-    await is_home(world, False)
-    await passes(world, 11)
-    assert (await now(world)) == (None, None)
-
-
-# ---------- the evening ----------
-
-async def evening(world) -> list[tuple]:
-    for _ in range(3):
-        await world.tick(minutes=5)
-        await world.rules()
-    return await rows(world, "SELECT text FROM questions WHERE kind = 'brief'")
-
-
-async def test_the_evening_is_about_what_you_can_do_there(world):
-    await put(world, "nudges", 0)
-    world.clock.advance(hours=3)
-    await is_home(world, False)
-    assert await evening(world) == [("2 tasks are left today (40 minutes). 4 more are for when you're home.",)]
-    await is_home(world, True)
-    assert len(await evening(world)) == 1   # once a day
-
-
-async def test_the_evening_waits_for_you_when_everything_is_at_home(world):
-    await put(world, "nudges", 0)
-    for gid in ("3", "4", "5", "6"):
-        del world.asana.tasks[gid]
-    await world.sync()
-    world.clock.advance(hours=3)
-    await is_home(world, False)
-    assert await evening(world) == []
-    await is_home(world, True)
-    assert await evening(world) == [("2 tasks are left today (25 minutes).",)]
 
 
 # ---------- what still works while you're out ----------
@@ -288,12 +210,3 @@ async def test_the_list_and_starting_stay_as_they_are(world):
     assert {t["name"] for t in listed if t["at_home"]} == HOME and all(t["can_start"] for t in listed)
     blocked = await world.phone.answer(await nudge(world, "Call mom"), "not_this")
     assert "Litter" in labels(blocked)   # "Other": you say what has to come first
-
-
-async def test_a_set_time_is_still_reminded_of(world):
-    due = world.clock.now + timedelta(minutes=50)
-    world.asana.add("8", "Take out the trash", "Category: home", due_on=DAY, due_at=due.isoformat())
-    await world.sync()
-    await is_home(world, False)
-    await world.rules()
-    assert await rows(world, "SELECT kind FROM questions") == [("deadline",)]

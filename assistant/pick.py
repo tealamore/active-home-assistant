@@ -172,7 +172,7 @@ class Machines:
 async def _excluded_subjects(conn, now: datetime, day_start: datetime) -> tuple[set[str], set[str]]:
     """Done today, dismissed or still snoozed, or passed over a moment ago. And those with all that you passed over
     today, which come round again only once nothing else is left."""
-    again = now - timedelta(minutes=await settings.number(conn, "nudge_again_minutes"))
+    again = now - timedelta(minutes=await settings.number(conn, "passed_over_minutes"))
     cur = await conn.execute(
         "SELECT subject_key, bool_and(response = 'rerolled' AND responded_at <= %s) AS can_return FROM suggestions WHERE"
         " (response IN ('done', 'rerolled') AND responded_at >= %s)"
@@ -211,14 +211,14 @@ def subject(task: dict) -> str:
     return f"{task['source']}:{task['external_id']}:{task['due_on']}"
 
 
-async def candidates(conn, now: datetime, tz, location=None, at: datetime | None = None) -> tuple[list[Unit], bool]:
-    """What can be suggested now, or for a break at `at`: today's units, or (if none) units from the next 7 days.
+async def candidates(conn, now: datetime, tz, location=None) -> tuple[list[Unit], bool]:
+    """What can be suggested now: today's units, or (if none) units from the next 7 days.
     Returns (units, getting_ahead). `location` is for the sun (see possible.py)."""
     local = now.astimezone(tz)
     day = local.date()
     day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
     excluded, passed_over_too = await _excluded_subjects(conn, now, day_start)
-    possible = await Possible.load(conn, now, location, at)
+    possible = await Possible.load(conn, now, location)
 
     def best(units: list[Unit]) -> list[Unit]:
         """Without what you passed over today, unless that's all there is."""
@@ -254,17 +254,11 @@ def first_choice(pool: list[Unit]) -> list[Unit]:
     return [u for u in pool if u.self_running] or pool
 
 
-def chances(pool: list[Unit], explore: float = 0.0) -> list[tuple[Unit, float]]:
-    """How likely each unit is to be picked. `explore` is the chance of picking from the rest
-    instead of from what comes first."""
+def chances(pool: list[Unit]) -> list[tuple[Unit, float]]:
+    """How likely each unit is to be picked: only what comes first can be."""
     first = {id(u) for u in first_choice(pool)}
-    if len(first) == len(pool):
-        explore = 0.0
-    totals = {True: 0.0, False: 0.0}
-    for u in pool:
-        totals[id(u) in first] += u.weight
-    share = {True: 1 - explore, False: explore}
-    return [(u, share[id(u) in first] * u.weight / totals[id(u) in first]) for u in pool]
+    total = sum(u.weight for u in pool if id(u) in first)
+    return [(u, u.weight / total if id(u) in first else 0.0) for u in pool]
 
 
 def chance(pool: list[Unit], unit: Unit) -> float:

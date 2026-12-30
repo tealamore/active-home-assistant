@@ -3,7 +3,7 @@
 A push says only that there's something to see: {"type": "question", "id": "..."}. The app then
 asks the assistant for the rest, so Google never sees a task or a question.
 
-`Pusher.run` runs with the 30-second loop and right after a nudge. It announces the current
+`Pusher.run` runs with the 30-second loop and right after a watcher's report. It announces the current
 question unless the app has it already, from an answer's reply or by asking. A push that didn't get
 through is tried again as long as its question stands. When you finish or stop in Obsidian what the app
 shows you doing, the same push makes it look again, and it finds that gone. If Google refuses them, which only you can
@@ -114,8 +114,7 @@ class Firebase:
 
 
 # What an app shows that doesn't say which kinds it can.
-FIRST_KINDS = ("how_long", "pick_chore", "time_up", "nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress",
-               "morning")
+FIRST_KINDS = ("nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress")
 
 
 async def connect(conn, push_token: str, app_version: str | None, now: datetime,
@@ -174,7 +173,6 @@ class Pusher:
             if self.phone.refused is not None:
                 if now - self.phone.refused < REFUSED_FOR or not await self._check(now):
                     return
-            await self._push_session()
             sent = 0
             while sent < 20 and await self._push_one(now):   # more can wait half a minute
                 sent += 1
@@ -190,23 +188,6 @@ class Pusher:
         async with self.pool.connection() as conn:
             await self._took(conn)
         return True
-
-    async def _push_session(self) -> None:
-        """Tell the phone to set its alarm again, or that the game closed."""
-        async with self.pool.connection() as conn:
-            s = await self.questions.sessions.untold(conn)
-            push_token = await self._push_token(conn) if s is not None else None
-        if push_token is None:
-            return
-        closed = s["closed"] and s["ended_at"] is None
-        try:
-            await self.phone.firebase.send(
-                push_token, {"type": "session_closed" if closed else "session", "id": str(s["id"])}, urgent=True)
-        except PushError as e:
-            log.warning("push not sent: %s", e)
-            return   # tried again in half a minute. A question's push reports what's wrong.
-        async with self.pool.connection() as conn:
-            await self.questions.sessions.told(conn, s)
 
     async def _push_one(self, now: datetime) -> bool:
         """True if one was sent and there may be more."""

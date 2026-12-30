@@ -12,7 +12,6 @@ The world around it is changed with calls that exist only here and need no key:
 
     GET /_dev             what Asana has been told, what Google would have pushed, and the time
     PUT /_dev/asana       {"status": 503, "delay": 2.5, "tasks": [{"gid": "1", "name": "Dishes (15)", ...}]}
-    PUT /_dev/nudge       {"text": "Nothing crossed off since 1:30. Start laundry?"}   nudges you now
     PUT /_dev/clock       {"advance_seconds": 2700}   timers and reminders due by then go off at once
 
 In quiet hours (10:30 PM to 8:30 AM) nothing is pushed here either, so move the clock on at night.
@@ -27,7 +26,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from assistant import db, keys, main, pick, views
+from assistant import db, keys, main
 from assistant.config import Config
 from assistant.web import server
 from tests.stubs import StubAsana, StubFirebase
@@ -46,7 +45,6 @@ class Dev:
         self.parts.api.state.now = self.parts.service.messenger.now = self.now
         self.parts.api.router.routes += [server.route("GET", "/_dev", None, self.show),
                                          server.route("PUT", "/_dev/asana", None, self.set_asana),
-                                         server.route("PUT", "/_dev/nudge", None, self.nudge),
                                          server.route("PUT", "/_dev/clock", None, self.set_clock)]
         for gid, name, notes in SAMPLE:
             self.asana.add(gid, name, notes, due_on=self.now().astimezone(config.tz).date().isoformat())
@@ -70,15 +68,6 @@ class Dev:
         for task in data.get("tasks", []):
             self.asana.add(**{"gid": "1", "name": "", **self.asana.tasks.get(str(task.get("gid")), {}), **task})
         await self.parts.service.copy.sync_once(self.now())
-
-    async def nudge(self, request):
-        data, now = await server.read_json(request), self.now()
-        async with self.parts.service.pool.connection() as conn:
-            unit = pick.choose((await pick.candidates(conn, now, self.parts.service.tz))[0])
-            if unit is None:
-                raise server.ApiError(409, "nothing_due", "The fake Asana has nothing to suggest.")
-            await self.parts.service.questions.nudge(conn, unit, data.get("text") or views.phrase(unit), now,
-                                                     reasons=("Nothing crossed off for 2 hours",))
 
     async def set_clock(self, request):
         self.ahead += timedelta(seconds=(await server.read_json(request)).get("advance_seconds", 0))

@@ -138,9 +138,6 @@ class AsanaClient:
         body = await self._get(f"/tasks/{check_gid(gid)}", {"opt_fields": "notes"})
         return body.get("data", {}).get("notes") or ""
 
-    async def reopen_task(self, gid: str) -> None:
-        await self._put(gid, {"completed": False})
-
     async def set_notes(self, gid: str, notes: str) -> None:
         await self._put(gid, {"notes": notes})
 

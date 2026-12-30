@@ -11,12 +11,10 @@ from assistant.possible import BAD, DARK, DARK_SOON, Possible
 from tests.helpers import add_task
 from tests.live import live_world
 from tests.test_app_calls import listing
-from tests.test_home import evening, is_home
 from tests.test_integration import ENV, START
-from tests.test_new_day import put
 from tests.test_questions import DAY, Phone, labels, nudge, rows
 from tests.test_reminders import connect
-from tests.test_sessions import KINDS, Computer, asked, now, reply
+from tests.test_sessions import KINDS, Computer, told
 from tests.stubs import StubFirebase
 
 CHI, HERE = ZoneInfo("America/Chicago"), (41.88, -87.63)
@@ -140,7 +138,6 @@ async def world(conn, google):
     async with live_world(conn, tasks, start=START, env=env, firebase=google) as w:
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
-        await put(w, "explore_percent", 0)
         w.pc = Computer(w, w.http["watcher"])
         yield w
 
@@ -151,7 +148,7 @@ async def sky(world, **kw):
 
 
 async def test_a_snowy_afternoon(world):
-    """No nudge, "I'm free" or tiny task about it. It's on the list, and you can start it yourself."""
+    """No "I'm free" or tiny task about it. It's on the list, and you can start it yourself."""
     await sky(world, codes=dict.fromkeys(range(48), SNOW))
     names = set()
     for _ in range(2):
@@ -167,23 +164,13 @@ async def test_a_snowy_afternoon(world):
     assert r.json()["question"]["text"] == "Doing: Shovel"
 
 
-async def test_a_break_after_sunset(world):
-    """At 3 it's light, but not when the hours you chose are over."""
-    session, q = await reply(world, await asked(world), "120")
-    assert "Shovel" not in labels(q) and session["chore"]["name"] == "Dishes"
-
-
-async def test_rain_on_the_way_changes_the_next_ring(world):
-    await reply(world, await asked(world), "60")
-    q = (await now(world))[1]
-    session, _ = await reply(world, q, "task", task_gid="1")
-    assert session["chore"]["name"] == "Shovel"
-    await world.tick(minutes=1)
-    assert (await now(world))[0]["chore"]["name"] == "Shovel"
-    await sky(world, codes={2: HEAVY_RAIN})
-    await world.tick(minutes=1)
-    after = (await now(world))[0]
-    assert after["chore"]["name"] == "Dishes" and after["ring_at"] == session["ring_at"]
+async def test_a_game_after_sunset(world):
+    world.clock.advance(hours=1)   # 4 PM, so it's dark 30 minutes in
+    seen, q = [], await told(world)
+    while q["kind"] == "nudge":
+        seen += labels(q)
+        q = await world.phone.answer(q, "another")
+    assert sorted(seen) == ["Call mom", "Dishes"]
 
 
 async def test_one_you_snoozed_until_it_rains(world):
@@ -191,20 +178,3 @@ async def test_one_you_snoozed_until_it_rains(world):
     await sky(world, codes={1: HEAVY_RAIN})
     await world.tick(minutes=15)
     assert await rows(world, "SELECT status FROM questions WHERE name = 'Shovel' ORDER BY created_at") == [("answered",), ("expired",)]
-
-
-async def test_the_evening_says_why(world):
-    await put(world, "nudges", 0)
-    world.clock.advance(hours=3)
-    assert await evening(world) == [("2 tasks are left today (75 minutes). 1 more is outside, and it's dark.",)]
-
-
-async def test_the_evening_while_you_are_out_in_the_dark(world):
-    """Each is counted once: what's at home, outside or not, is for when you're home."""
-    await put(world, "nudges", 0)
-    world.asana.add("4", "Walk the lake (40)", "Category: outside\nAt home: no", due_on=DAY)
-    await world.sync()
-    await is_home(world, False)
-    world.clock.advance(hours=3)
-    assert await evening(world) == [("1 task is left today (30 minutes). 2 more are for when you're home."
-                                      " 1 more is outside, and it's dark.",)]

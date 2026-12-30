@@ -300,71 +300,15 @@ async def test_in_quiet_hours(world):
     assert len(await said(world)) == 2
 
 
-@pytest.mark.parametrize("answered", [False, True])
-async def test_the_alarm_comes_before_the_offer(world, answered):
-    """The phone says late that you came home, so the offer is due at the same moment."""
+async def test_coming_home_brings_only_what_waited_for_you(world):
     await connect(world, [*KINDS, *MACHINES])
-    await put(world, "explore_percent", 0)
     await laundry(world)
-    left = world.clock.now
-    await is_home(world, False)
-    world.clock.advance(minutes=120)
-    await is_home(world, True, since=left + timedelta(minutes=100))
-    came = []
-    for minute in range(1, 21):
-        await world.tick(minutes=1)
-        for text, in (await rows(world, "SELECT text FROM questions ORDER BY created_at"))[len(came):]:
-            came.append((minute, text))
-        if answered and came and minute == 3:
-            await answer(world, "hang")   # a step you finish, so it says what's next
-    assert came[0] == (1, "(late, server was down) Washer's done.")   # the clock jumped
-    assert came[1] == ((4, "Next: Litter for 5 minutes?") if answered else (6, "Welcome home. Litter for 5 minutes?"))
-
-
-async def asked_since(world, minutes: int) -> list[tuple[int, str]]:
-    """Whatever comes in the next minutes, and in which one."""
-    seen = {id for id, in await rows(world, "SELECT id FROM questions")}
-    came = []
-    for minute in range(1, minutes + 1):
-        await world.tick(minutes=1)
-        for id, text in await rows(world, "SELECT id, text FROM questions ORDER BY created_at"):
-            if id not in seen:
-                seen.add(id)
-                came.append((minute, text))
-    return came
-
-
-async def test_the_alarm_comes_before_one_you_did_not_answer(world):
-    """A nudge is asked again after 15 minutes. Not together with what waited for you."""
-    world.asana.add("2", "Call mom (10)", due_on=DAY)
-    await world.sync()
-    await connect(world, [*KINDS, *MACHINES])
-    await put(world, "explore_percent", 0)
-    await laundry(world)
-    await is_home(world, False)
+    await goes_out(world)
     await passes(world, 90, 5)
-    assert (await rows(world, "SELECT count(*) FROM questions WHERE kind = 'nudge'"))[0][0] > 1
     await is_home(world, True)
-    came = await asked_since(world, 20)
-    assert came[0] == (1, "Washer's done. It finished at 4:00 PM.")
-    assert len(came) > 1 and came[1][0] >= 6
-
-
-async def test_the_alarm_comes_before_what_is_next(world):
-    """You crossed something off in Asana just as you came in."""
-    world.asana.add("2", "Text Sam (2)", due_on=DAY)
-    await world.sync()
-    await connect(world, [*KINDS, *MACHINES])
-    await put(world, "explore_percent", 0)
-    await laundry(world)
-    await is_home(world, False)
-    assert (await world.phone.http.put("/v1/rest", json={"minutes": 70})).status_code == 200   # no other nudge meanwhile
-    await passes(world, 70)
-    world.asana.tasks["2"].update(completed=True, completed_at=world.clock.now.isoformat())
-    await world.sync()
-    await is_home(world, True)
-    came = await asked_since(world, 8)
-    assert came[0] == (1, "Washer's done. It finished at 4:00 PM.") and came[1] == (6, "Next: Litter for 5 minutes?")
+    await passes(world, 25)
+    assert await said(world) == ["Washer's done. It finished at 4:00 PM."]
+    assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'nudge'") == [(0,)]
 
 
 # ---------- around it ----------
@@ -379,15 +323,6 @@ async def test_updates_do_not_wait_for_it(world):
     assert await in_the_way() is not None
     await world.tick(minutes=30)
     assert await in_the_way() is None
-
-
-async def test_the_morning_brief_says_it_is_done(world):
-    await laundry(world)
-    engine = world.parts.service.workflows
-    async with world.pool.connection() as c:
-        wf = await engine.open_one(c, "laundry")
-    assert engine.describe(wf, world.clock.now) == "Laundry: Washing, next step at 16:00."
-    assert engine.describe(wf, world.clock.now + timedelta(hours=2)) == "Laundry: Washing, done at 16:00."
 
 
 async def test_a_restart_can_not_make_it_late_when_it_was_due_with_the_assistant_off(world):

@@ -11,8 +11,7 @@ from datetime import date, datetime, timedelta
 from .. import crossed, weather
 from .sun import daylight
 
-# What counts as having been nudged: nudges, and the reminders that aren't the brief or the evening's, which come
-# once a day whatever else does. Each rule is explained in docs/bandit.md, "The engine rules".
+# What counts as having been nudged: what came by itself. Each rule is explained in docs/bandit.md, "The engine rules".
 COUNTED_RULES = ("nudge", "r1", "r5")
 
 
@@ -32,7 +31,7 @@ async def base_context(conn, now: datetime, tz, location: tuple[float, float] | 
     row = await cur.fetchone()
     cur = await conn.execute(
         "SELECT (SELECT count(*) FROM suggestions WHERE response = 'dismissed' AND responded_at > %s)"
-        " + (SELECT count(*) FROM bandit_decisions WHERE model = 'timing' AND outcome = 'ignored'"
+        " + (SELECT count(*) FROM bandit_decisions WHERE model = 'choice' AND outcome = 'ignored'"
         "    AND resolved_at > %s) AS n", (now - timedelta(hours=24), now - timedelta(hours=24)))
     negative = (await cur.fetchone())["n"]
 

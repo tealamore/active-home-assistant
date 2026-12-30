@@ -1,6 +1,4 @@
-"""Live mode (nudge_engine = 'bandit'): the choice model picks and the timing model
-decides. That the hard limits still hold is in test_nudge.py. Also the knobs and
-the evaluation report."""
+"""Live mode (nudge_engine = 'bandit'): the choice model picks. Also how much it tries things, and the evaluation report."""
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,10 +7,10 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pytest
 
-from assistant import decide, pick, settings
+from assistant import settings
 from assistant.bandit import shadow
 from assistant.bandit.model import LinearTS
-from assistant.bandit.shadow import Bandit, knobs
+from assistant.bandit.shadow import Bandit, exploration_scale
 from assistant.questions import Questions
 from tests.helpers import add_task
 
@@ -32,24 +30,16 @@ class Reporter:
 
 
 async def decisions(conn):
-    cur = await conn.execute("SELECT model, mode, action, outcome, propensity, sampled_score, slot_start,"
+    cur = await conn.execute("SELECT model, mode, action, outcome, propensity, sampled_score,"
                              " suggestion_id FROM bandit_decisions ORDER BY id")
     return await cur.fetchall()
 
 
 async def free(conn, bandit, now) -> int:
     """I'm free. Returns the task it suggested."""
-    await Questions(CHI, None, None, bandit, None).free(conn, now)
+    await Questions(CHI, None, None, bandit).free(conn, now)
     cur = await conn.execute("SELECT task_id FROM suggestions ORDER BY id DESC LIMIT 1")
     return (await cur.fetchone())["task_id"]
-
-
-async def nudge(conn, bandit, now) -> decide.Decision:
-    """Whether to nudge now, and about what."""
-    units, ahead = await pick.candidates(conn, now, CHI)
-    decision = await decide.decide(conn, now, units, ahead, False, bandit=bandit)
-    await bandit.log_nudge(conn, decision, now, None)
-    return decision
 
 
 @pytest.fixture
@@ -108,35 +98,13 @@ async def test_a_choice_failure_falls_back_to_the_rules_pick(conn, live, monkeyp
     assert [(d["model"], d["mode"]) for d in await decisions(conn)] == [("choice", "shadow")]
 
 
-# ---------- timing ----------
+# ---------- how much it tries things ----------
 
-async def test_the_timing_model_decides(conn, live):
-    bandit, _, _ = live
-    assert not (await nudge(conn, bandit, at(11, 30))).nudge   # before the prior's 12:00-22:00 window
-    assert (await nudge(conn, bandit, at(15))).nudge
-    timing = [d for d in await decisions(conn) if d["model"] == "timing"]
-    assert [(d["mode"], d["action"], d["slot_start"]) for d in timing] == \
-        [("live", "wait", at(11, 30)), ("live", "send", at(15))]
-    assert all(0 < d["propensity"] <= 1 and d["sampled_score"] is not None for d in timing)
-
-
-async def test_interruption_cost_makes_it_pickier(conn, live):
-    bandit, _, _ = live
-    await settings.put(conn, "interruption_cost", 1.0)   # above the prior's +0.6 in the window
-    assert not (await nudge(conn, bandit, at(15))).nudge
-
-
-# ---------- knobs ----------
-
-@pytest.mark.parametrize("cost,scale,expected", [
-    (None, None, (0.0, 1.0)), (0.3, 2.0, (0.3, 2.0)), (5, 99, (1.0, 3.0)), (-5, 0, (-1.0, 0.1)),
-    ("1", "2", (0.0, 1.0)), (True, False, (0.0, 1.0)), (float("nan"), float("nan"), (0.0, 1.0)),
-])
-async def test_knobs_are_validated(conn, cost, scale, expected):
-    if cost is not None:
-        await settings.put(conn, "interruption_cost", cost if cost == cost else "NaN")
-        await settings.put(conn, "exploration_scale", scale if scale == scale else "NaN")
-    assert await knobs(conn) == expected
+@pytest.mark.parametrize("scale, expected", [(None, 1.0), (2.0, 2.0), (99, 3.0), (0, 0.1), ("2", 1.0), (False, 1.0), ("NaN", 1.0)])
+async def test_the_scale_is_validated(conn, scale, expected):
+    if scale is not None:
+        await settings.put(conn, "exploration_scale", scale)
+    assert await exploration_scale(conn) == expected
 
 
 async def test_an_unreadable_engine_setting_means_rules(conn, live, monkeypatch):
@@ -156,7 +124,9 @@ async def test_the_report_runs_on_a_real_history(conn, live):
     await free(conn, bandit, at(15))
     cur = await conn.execute("SELECT id FROM suggestions")
     await bandit.resolve_suggestion(conn, (await cur.fetchone())["id"], "done", at(15, 5))
-    await nudge(conn, bandit, at(9, day=13))
+    # From before the timing model was retired.
+    await conn.execute("INSERT INTO bandit_decisions (model, mode, made_at, slot_start, encoder_version, action, propensity)"
+                       " VALUES ('timing', 'shadow', %s, %s, 1, 'wait', 1)", (at(9, day=11), at(9, day=11)))
     sql = Path("scripts/bandit_report.sql").read_text()
     statements = [s.strip() for s in re.sub(r"^(\\echo|--).*$", "", sql, flags=re.M).split(";") if s.strip()]
     assert len(statements) == 7

@@ -1,4 +1,4 @@
-"""Laundry and deadline reminders in the app."""
+"""Laundry and its reminders in the app."""
 from __future__ import annotations
 
 import asyncio
@@ -7,18 +7,16 @@ from uuid import uuid4
 
 import pytest
 
-from assistant.chore import Chore
 from tests.live import live_world
 from tests.stubs import StubFirebase
-from tests.test_new_day import put
-from tests.test_questions import UTC, Phone, check_shape, ids, rows
+from tests.test_questions import UTC, Phone, check_shape, ids, nudge, rows
 
 NOON = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)   # Saturday 12:00 in Chicago
-KINDS = ["nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress", "morning", "workflow", "deadline"]
+KINDS = ["nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress", "workflow"]
 
 
 def add_tasks(asana):
-    asana.add("1", "Report (60)", due_on="2026-12-12", due_at="2026-12-12T20:30:00+00:00")   # 14:30
+    asana.add("1", "Report (60)", due_on="2026-12-12", due_at="2026-12-12T20:30:00+00:00")   # 14:30. Nothing reminds of it
     asana.add("2", "Someday")
 
 
@@ -34,7 +32,6 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.sent = Phone(w), google.pushes
         await connect(w)
-        await put(w, "nudges", 0)
         yield w
 
 
@@ -149,12 +146,10 @@ async def test_the_dryer_counts_from_when_you_tapped(world):
 
 
 async def day_old_load(world) -> dict:
-    del world.asana.tasks["1"]   # or its deadline comes first
-    await world.sync()
     await start(world)
     for minutes in (2, 30, 30, 30, 23 * 60):
         await world.tick(minutes=minutes)
-    for _ in range(2):   # the morning brief comes first
+    for _ in range(3):   # it says so once
         await world.rules()
         world.clock.advance(minutes=50)
     (q,) = [q for q in await listed(world) if q["kind"] == "workflow"]
@@ -198,7 +193,7 @@ async def test_unknown_workflows(world, body):
 
 # ---------- when they can't be pushed ----------
 
-@pytest.mark.parametrize("kinds", [None, [], ["nudge", "deadline"]])
+@pytest.mark.parametrize("kinds", [None, [], ["nudge", "timer"]])
 async def test_an_app_that_does_not_name_it_still_gets_it(world, kinds):
     """It has nowhere else to go."""
     await connect(world, kinds)
@@ -233,14 +228,19 @@ async def test_google_refuses_the_pushes_and_nothing_is_lost(world):
     assert await world.asked("workflow") == ["Reminder: Washer's done."]
 
 
+async def timer(world, minutes=2):
+    body = {"id": str(uuid4()), "minutes": minutes, "label": "Eggs"}
+    assert (await world.phone.http.post("/v1/timers", json=body)).status_code in (200, 201)
+
+
 async def test_with_no_phone_they_wait_in_the_app(world):
     """Before the app is connected, or if it never is: nothing is lost, and nothing breaks."""
     async with world.pool.connection() as c:
         await c.execute("DELETE FROM phone")
-    await world.rules()
+    await timer(world)
     await start(world)
     await world.tick(minutes=2)
-    assert world.sent == [] and await world.asked() == ["Due at Sat 14:30: Report", "Washer's done."]
+    assert world.sent == [] and set(await world.asked()) == {"Timer: Eggs", "Washer's done."}
     await connect(world)
     await world.tick(seconds=30)
     assert len(world.sent) == 2
@@ -248,118 +248,19 @@ async def test_with_no_phone_they_wait_in_the_app(world):
 
 async def test_several_reminders_at_once_are_all_pushed(world):
     await start(world)
-    await world.rules()   # the report is due in under 3 hours
+    await timer(world)
     await world.tick(minutes=2)
-    assert len(world.sent) == 2 and {q["kind"] for q in await listed(world)} == {"workflow", "deadline"}
-
-
-# ---------- deadlines ----------
-
-async def deadline(world) -> dict:
-    await world.rules()
-    (q,) = await listed(world)
-    return q
-
-
-async def test_a_deadline_in_the_app(world):
-    q = await deadline(world)
-    assert (q["kind"], q["text"], q["alert"]) == ("deadline", "Due at Sat 14:30: Report", "normal")
-    assert q["options"] == [{"id": "completed", "label": "Completed"}, {"id": "snooze", "label": "Snooze 1 hour"},
-                            {"id": "dismiss", "label": "Dismiss"}]
-    assert [t["gid"] for t in q["tasks"]] == ["1"] and q["tasks"][0]["url"] == "https://app.asana.com/0/0/1"
-
-
-async def test_the_one_hour_reminder_replaces_the_three_hour_one(world):
-    first = await deadline(world)
-    await world.tick(minutes=100)
-    second = await deadline(world)
-    assert second["id"] != first["id"] and (await world.phone.get(first["id"]))["status"] == "replaced"
-
-
-async def test_completing_it_with_undo(world):
-    q, id = await deadline(world), str(uuid4())
-    assert await world.phone.answer(q, "completed", answer_id=id) is None
-    assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
-    q = await world.phone.get(q["id"])
-    await world.phone.answer(q, "completed", status="accepted")   # late, and it still counts
-    await world.tick(seconds=31)
-    assert world.asana.writes == [("1", {"completed": True})]
-
-
-async def test_undoing_it_brings_the_next_reminder(world):
-    q, id = await deadline(world), str(uuid4())
-    await world.phone.answer(q, "completed", answer_id=id)
-    assert (await world.phone.http.delete(f"/v1/completions/{id}")).status_code == 200
-    await world.tick(minutes=91)   # an hour before
-    await world.rules()
-    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"]
-
-
-async def test_a_dismissed_one_stays_away_after_another_is_undone(world):
-    world.asana.add("3", "Bills (10)", due_on="2026-12-12", due_at="2026-12-12T20:30:00+00:00")
-    await world.sync()
-    for _ in range(2):   # one at a time
-        await world.rules()
-        await world.tick(minutes=1)
-    report, bills = sorted(await listed(world), key=lambda q: q["tasks"][0]["gid"])
-    id = str(uuid4())
-    await world.phone.answer(bills, "completed", answer_id=id)
-    await world.phone.answer(report, "dismiss")
-    await world.phone.http.delete(f"/v1/completions/{id}")
-    await world.tick(minutes=91)
-    await world.rules()
-    assert texts(await listed(world)) == ["Due at Sat 14:30: Bills"]
-
-
-async def test_snoozing_it_for_an_hour(world):
-    await world.phone.answer(await deadline(world), "snooze")
-    await world.tick(minutes=59)
-    assert await listed(world) == []
-    await world.tick(minutes=1)
-    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"]
-
-
-async def test_a_snooze_counts_from_when_you_tapped(world):
-    q, tapped = await deadline(world), world.clock.now
-    world.clock.advance(minutes=20)
-    await world.phone.answer(q, "snooze", at=tapped)
-    await world.tick(minutes=39)
-    assert await listed(world) == []
-    await world.tick(minutes=1)
-    assert texts(await listed(world)) == ["Due at Sat 14:30: Report"]
-
-
-async def test_dismissing_it(world):
-    await world.phone.answer(await deadline(world), "dismiss")
-    await world.tick(minutes=100)
-    await world.rules()
-    assert await listed(world) == []
-
-
-async def test_done_somewhere_else(world):
-    await deadline(world)
-    await world.http["plugin"].put("/asana/tasks/1", json={"data": {"completed": True}})
-    assert await listed(world) == []
-
-
-async def test_a_deadline_does_not_hold_back_or_replace_a_nudge(world):
-    await put(world, "nudges", 1)
-    await put(world, "explore_percent", 0)   # or it sometimes waits on purpose
-    await deadline(world)
-    world.asana.add("3", "Dishes (15)", due_on="2026-12-12")
-    await world.tick(seconds=30)
-    await world.tick(minutes=90)
-    assert {q["kind"] for q in await listed(world)} == {"deadline", "nudge"}
+    assert len(world.sent) == 2 and {q["kind"] for q in await listed(world)} == {"workflow", "timer"}
 
 
 # ---------- lists of questions ----------
 
 async def test_recent_questions(world):
-    q = await deadline(world)
+    q = await nudge(world, "Report")
     await world.phone.answer(q, "dismiss")
     await start(world)
     await world.tick(minutes=2)
-    assert [(q["kind"], q["status"]) for q in await listed(world, "recent")] == [("workflow", "open"), ("deadline", "answered")]
+    assert [(q["kind"], q["status"]) for q in await listed(world, "recent")] == [("workflow", "open"), ("nudge", "answered")]
 
 
 @pytest.mark.parametrize("query", ["", "?status=", "?status=all"])
@@ -402,7 +303,7 @@ async def test_a_new_address_right_after_the_old_one_stopped_working(world):
 async def test_more_than_twenty_at_once(world):
     async with world.pool.connection() as c:
         for i in range(21):
-            await world.parts.service.questions.ask(c, "deadline", Chore(str(i), f"Task {i}"), f"Task {i} is due.", world.clock.now)
+            await world.parts.service.questions.ask(c, "timer", None, f"Timer: {i}", world.clock.now)
     await world.parts.service.pusher.run(world.clock.now)
     assert len(world.sent) == 20   # and the rest half a minute later
     await world.parts.service.pusher.run(world.clock.now)

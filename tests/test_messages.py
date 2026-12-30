@@ -1,4 +1,4 @@
-"""Timers, the morning brief and plain messages in the app."""
+"""Timers and plain messages in the app."""
 from __future__ import annotations
 
 import asyncio
@@ -13,12 +13,11 @@ from assistant.errors import ErrorReporter
 from assistant.messages import Messenger
 from tests.live import live_world
 from tests.stubs import StubFirebase
-from tests.test_new_day import put
 from tests.test_questions import UTC, Phone, ids
 from tests.test_reminders import KINDS, connect, listed, texts
 
 MORNING = datetime(2026, 12, 12, 14, 30, tzinfo=timezone.utc)   # Saturday 8:30 in Chicago, when quiet hours end
-ALL = [*KINDS, "timer", "brief", "notice"]
+ALL = [*KINDS, "timer", "notice"]
 
 
 def add_tasks(asana):
@@ -40,7 +39,6 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=MORNING, firebase=google) as w:
         w.phone = Phone(w)
         await connect(w, ALL)
-        await put(w, "nudges", 0)
         yield w
 
 
@@ -124,28 +122,6 @@ async def test_timers_already_running_carry_over(conn):
     await conn.execute(next(f for f in files if f.name.startswith("020")).read_text())
     cur = await conn.execute("SELECT kind, payload ? 'id' AS has, payload->>'label' AS label FROM scheduled_events ORDER BY id")
     assert [tuple(r.values()) for r in await cur.fetchall()] == [("timer", True, "Tea"), ("timer", True, None), ("wf_step", False, None)]
-
-
-# ---------- the brief ----------
-
-async def test_the_morning_brief(world):
-    await world.phone.http.post("/v1/workflows", json={"kind": "laundry"})
-    await world.rules()
-    (q,) = await listed(world)
-    assert (q["kind"], ids(q)) == ("brief", ["ok"])
-    assert q["text"] == "Good morning. 1 task today. 1 is left from yesterday. Laundry: Washing, next step at 08:32."
-    assert [t["name"] for t in q["tasks"]] == ["Report"]
-    for _ in range(8):   # once, and no separate list of overdue tasks
-        world.clock.advance(minutes=50)
-        await world.rules()
-    assert [q["kind"] for q in await listed(world, "recent")].count("brief") == 1
-
-
-async def test_a_brief_with_nothing_due(world):
-    world.asana.tasks.clear()
-    await world.sync()
-    await world.rules()
-    assert texts(await listed(world)) == ["Good morning. Nothing is due today."]
 
 
 # ---------- plain messages ----------

@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta, timezone
 from . import crossed, pick, tasks
 from .asana.parse import display_name, open_subtasks
 from .pick import Unit
-from .possible import Possible, at_home
+from .possible import at_home
 
 NAMED_FOR = timedelta(days=7)   # a chore you named under Other stays near the top this long
 
@@ -65,20 +65,18 @@ async def others(conn, now: datetime, tz, listed: list[dict]) -> list[dict]:
     return [{**_task(u, worked), "pick": None} for u in due]
 
 
-async def choices(conn, now: datetime, tz, running: bool = False, possible: Possible | None = None) -> list[dict]:
+async def choices(conn, now: datetime, tz, running: bool = False) -> list[dict]:
     """What's due today and can be picked, one entry for each part you can pick: chores that run by
     themselves, then ones you put off today because of another, then ones you named as being in
     the way this week, then the shortest. `running` also gives the chores that are running already:
-    there's nothing to start, but you can still complete them. `possible` leaves out what can't be done where you are."""
-    units = await pick.due_today(conn, now, tz, running=running, possible=possible)
+    there's nothing to start, but you can still complete them."""
+    units = await pick.due_today(conn, now, tz, running=running)
     day_start = datetime.combine(now.astimezone(tz).date(), time(), tzinfo=tz)
     cur = await conn.execute(
         "SELECT q.gid, q.subtask FROM answers a JOIN questions q ON q.id = a.question_id"
         " WHERE a.accepted AND q.kind = 'blocked_by' AND a.option IN ('shower', 'other') AND a.received_at >= %s",
         (day_start,))
     put_off = {(r["gid"], r["subtask"]) for r in await cur.fetchall()}
-    cur = await conn.execute("SELECT gid, subtask FROM sessions WHERE ended_at >= %s AND gid IS NOT NULL", (day_start,))
-    put_off |= {(r["gid"], r["subtask"]) for r in await cur.fetchall()}   # the PC went off before the break
     cur = await conn.execute(
         "SELECT lower(name) AS name FROM answers WHERE accepted AND option = 'other' AND received_at >= %s",
         (now - NAMED_FOR,))

@@ -8,7 +8,6 @@ from starlette.requests import Request
 from starlette.routing import Route
 
 from .. import adding, completion, possible, push, scheduler, views
-from ..morning import AsanaDown
 from ..questions import Answer, BadAnswer, NoQuestion, NotStarted, Questions
 from ..workflows import WORKFLOWS
 from . import fields
@@ -34,7 +33,7 @@ class App:
         now = request.app.state.now()
         async with request.app.state.pool.connection() as conn:
             await self.questions.settle(conn, now)
-            return {"session": await self.questions.sessions.current(conn),
+            return {"session": await self.questions.sessions.current(conn, now),
                     "question": await self.questions.current(conn, now)}
 
     async def question(self, request: Request):
@@ -54,16 +53,11 @@ class App:
                         answered_at=fields.moment(data.get("answered_at"), "answered_at"),
                         gid=fields.gid(data.get("task_gid"), "task_gid"),
                         subtask=fields.exact(data.get("subtask"), "subtask"),
-                        text=fields.typed(data.get("text"), "text"),
-                        gids=tuple(fields.several(data.get("task_gids"), "task_gids", fields.gid)),
-                        change_ids=tuple(fields.several(data.get("change_ids"), "change_ids", fields.uuid)))
+                        text=fields.typed(data.get("text"), "text"))
         async with request.app.state.pool.connection() as conn:
             await self.questions.settle(conn, now)
             try:
-                told = await self.questions.answer_morning(conn, id, answer, now)
-                return await self.questions.answer(conn, id, answer, now, told)
-            except AsanaDown:
-                raise ApiError(503, "asana_down", "Asana isn't answering. Send this again later.") from None
+                return await self.questions.answer(conn, id, answer, now)
             except NoQuestion:
                 raise NOT_FOUND from None
             except BadAnswer as e:
@@ -120,7 +114,6 @@ class App:
                 conn, id=fields.uuid(data.get("id"), "id"), via="app", gid=gid, subtask=subtask, block_minutes=block,
                 completed_at=fields.moment(data.get("completed_at"), "completed_at"), now=now))
             await self.questions.settle(conn, now)   # it may be what you were asked about
-            await self.questions.whats_next(conn, now)
         return {"status": saved.status, "undo_until": views.utc(saved.undo_until)}
 
     async def undo(self, request: Request):

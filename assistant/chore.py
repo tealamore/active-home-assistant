@@ -9,6 +9,7 @@ if TYPE_CHECKING:   # pick needs the workflows, which need this
 
 # One of these shows at a time: a new one takes the place of the last.
 NUDGES = ["nudge", "blocked_by", "after_blocker", "tiny_task", "in_progress"]
+BY_ITSELF = "nudge"   # the rule of a suggestion that you didn't ask for (the suggestions table)
 
 
 @dataclass(frozen=True)
