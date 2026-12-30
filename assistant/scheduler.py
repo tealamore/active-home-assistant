@@ -41,9 +41,6 @@ WAIT_FOR_YOU = ("timer", "wf_step", "wf_prompt", "wf_renudge")
 FROM_HOME = "from_home"   # in the payload: you were home when it was started
 HELD = "held"             # in the payload: it was due while you were out
 SET_AT = "set_at"         # in a timer's payload
-# Your phone notices a few minutes late that you left. A timer you set this long before that may be for where you are,
-# like a parking meter, so it doesn't wait.
-AS_YOU_LEFT = timedelta(minutes=30)
 
 # handler(conn, event_row, late, now) -> None; raise Retry to try again later.
 Handler = Callable[[object, dict, bool, datetime], Awaitable[None]]
@@ -80,10 +77,11 @@ async def pending(conn, kind: str | None = None, limit: int = 50) -> list[dict]:
 
 
 async def left_home(conn, at: datetime) -> None:
-    """Your phone says that you went out, and when it noticed."""
+    """Your phone says that you went out, and when it noticed. That can reach us later, without a signal.
+    A timer you set after that wasn't set at home, so it doesn't wait."""
     await conn.execute(
         "UPDATE scheduled_events SET payload = payload - %s WHERE status = 'pending' AND kind = 'timer'"
-        " AND (payload->>%s)::timestamptz > %s", (FROM_HOME, SET_AT, at - AS_YOU_LEFT))
+        " AND (payload->>%s)::timestamptz > %s", (FROM_HOME, SET_AT, at))
 
 
 async def _hold(conn, now: datetime) -> None:

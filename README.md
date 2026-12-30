@@ -258,8 +258,8 @@ suggested as if you were home.
 
 **Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
 you're out. It does within half a minute of the phone saying that you're home: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. A timer you
-set while you're out, or in the 30 minutes before the phone noticed that you left, goes off as usual,
-because it may be for a parking meter. So does everything when nobody knows where you are. If the
+set while you're out goes off where you are. The phone can take a few minutes to notice that you left, and until
+then a timer counts as set at home. When nobody knows where you are, everything goes off as usual. If the
 phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
 
 Everything you cross off is recorded in the `crossed_off` table: completed

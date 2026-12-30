@@ -59,7 +59,6 @@ async def passes(world, minutes: int, every: int = 10) -> None:
 
 
 async def goes_out(world) -> None:
-    """Well after the last timer you set."""
     await world.tick(minutes=30)
     await is_home(world, False)
 
@@ -116,10 +115,10 @@ async def test_it_goes_off_as_usual_unless_you_are_known_to_be_out(world, at_hom
     assert await said(world) == ["Timer: Water"]
 
 
-@pytest.mark.parametrize("before, waits", [(3, False), (29, False), (30, True), (45, True)])
-async def test_a_timer_set_just_before_the_phone_noticed_that_you_left(world, before, waits):
-    """It may be for a parking meter. The laundry is at home whenever you start it."""
-    await timer(world, 60, "Meter")
+@pytest.mark.parametrize("before", [0, 1, 29, 45])
+async def test_a_timer_set_just_before_you_leave_waits_too(world, before):
+    """Whatever you set at home is for when you're home, also in the last minute."""
+    await timer(world, 60)
     await laundry(world)
     await passes(world, before, 1)
     await is_home(world, False)
@@ -127,7 +126,10 @@ async def test_a_timer_set_just_before_the_phone_noticed_that_you_left(world, be
     await is_home(world, None)   # it loses track for a moment, and that isn't leaving again
     await is_home(world, False)
     await passes(world, 60, 1)
-    assert await said(world) == ([] if waits else ["Timer: Meter"])
+    assert await said(world) == [] and world.pushes == []
+    await is_home(world, True)
+    await world.tick(seconds=30)
+    assert await said(world) == ["Timer: Water. It went off at 4:00 PM.", "Washer's done. It finished at 4:00 PM."]
 
 
 async def test_a_timer_set_after_you_left_without_a_signal(world):
@@ -303,11 +305,13 @@ async def test_in_quiet_hours(world):
 async def test_coming_home_brings_only_what_waited_for_you(world):
     await connect(world, [*KINDS, *MACHINES])
     await laundry(world)
+    await timer(world, 90)
     await goes_out(world)
     await passes(world, 90, 5)
+    assert await said(world) == [] and world.pushes == []
     await is_home(world, True)
     await passes(world, 25)
-    assert await said(world) == ["Washer's done. It finished at 4:00 PM."]
+    assert await said(world) == ["Timer: Water. It went off at 4:30 PM.", "Washer's done. It finished at 4:00 PM."]
     assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'nudge'") == [(0,)]
 
 
