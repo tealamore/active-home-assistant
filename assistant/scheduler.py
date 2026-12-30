@@ -36,11 +36,11 @@ HOURLY = timedelta(hours=1)
 # 5 minutes or more past due means the server was down: the loop ticks every 30s.
 LATE_AFTER = timedelta(minutes=5)
 LATE_PREFIX = "(late, server was down) "
+A_PASS = timedelta(minutes=1)   # less than that isn't worth a word
 # These wait while you're out, if what they're about was started at home: a timer, or a machine and its reminders.
 WAIT_FOR_YOU = ("timer", "wf_step", "wf_prompt", "wf_renudge")
 FROM_HOME = "from_home"   # in the payload: you were home when it was started
 HELD = "held"             # in the payload: it was due while you were out
-RODE = "rode"             # in the payload: it was due while you were in a car
 SET_AT = "set_at"         # in a timer's payload
 # In a car these wait, wherever they were started. The rest asks nothing of you.
 WAIT_FOR_THE_RIDE = (*WAIT_FOR_YOU, "nudge_again")
@@ -99,29 +99,20 @@ async def _hold(conn, now: datetime) -> None:
         log.info("event %s waits until you're home", row["id"])
 
 
-async def _hold_for_the_ride(conn, now: datetime) -> None:
-    cur = await conn.execute(
-        "UPDATE scheduled_events SET payload = payload || %s WHERE status = 'pending' AND due_at <= %s AND kind = ANY(%s)"
-        " AND NOT payload ? %s RETURNING id", (Jsonb({RODE: True}), now, list(WAIT_FOR_THE_RIDE), RODE))
-    for row in await cur.fetchall():
-        log.info("event %s waits until you've stopped", row["id"])
-
-
 def waited(event: dict) -> bool:
     """Whether it was due while you were out or in a car."""
-    return HELD in event["payload"] or RODE in event["payload"]
+    return HELD in event["payload"] or event.get("rode", False)
 
 
 async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
-               on_failed: FailedHook | None = None, reporter=None, home: bool | None = None, riding: bool = False) -> int:
-    """Run due events. Returns how many fired. `home` is whether you're home, or None when nobody knows, and `riding`
-    whether you're in a car."""
+               on_failed: FailedHook | None = None, reporter=None, home: bool | None = None, riding: bool = False,
+               rode: bool = False) -> int:
+    """Run due events. Returns how many fired. `home` is whether you're home, or None when nobody knows, `riding`
+    whether you're in a car, and `rode` whether this is the first pass after that."""
     fired = 0
     async with conn.transaction():
         if home is False:
             await _hold(conn, now)
-        if riding:
-            await _hold_for_the_ride(conn, now)
         q_start, q_end = await settings.quiet_hours(conn)
         quiet = is_quiet(now, q_start, q_end, tz)
         # When the phone loses track of you, what waited isn't lost, but it's no reason to wake you.
@@ -144,6 +135,7 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
                 log.error("no handler for event kind %r (id %s)", ev["kind"], ev["id"])
                 await _update(conn, ev["id"], status="failed")
                 continue
+            ev["rode"] = rode and ev["kind"] in WAIT_FOR_THE_RIDE and now - ev["due_at"] >= A_PASS
             late = now - ev["due_at"] >= LATE_AFTER and not waited(ev)
             try:
                 async with conn.transaction():  # savepoint: a failing handler can't poison the rest

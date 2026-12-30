@@ -298,8 +298,9 @@ Once you've stopped:
 
 1. Timers and laundry that finished meanwhile come within half a minute, and say when that was. One
    of them makes a sound, and the rest only show. What you started at home still waits until you're there.
-2. A deadline that passed while you were in the car is said once: "Was due at Sat 17:00: Call the bank".
-   Other reminders come one at a time, 5 minutes apart, as usual.
+2. A deadline whose last reminder came up in the car is said once, also when it has passed: "Was due
+   at Sat 17:00: Call the bank". If quiet hours have begun, you hear it once they end. Other reminders
+   come one at a time, 5 minutes apart, as usual.
 3. Nudges wait 10 more minutes (`after_ride_minutes`), so a short stop brings none.
 
 If the phone never says that you've stopped, it's over after 4 hours (`ride_longest_minutes`).

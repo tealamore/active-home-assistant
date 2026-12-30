@@ -13,14 +13,12 @@ from datetime import datetime, timedelta
 from . import settings
 
 LOOK_AGAIN = timedelta(minutes=1)
-MISSED = timedelta(minutes=30)   # how long after a ride you still hear of what was due in it
 
 
 async def told(conn, riding: bool, since: datetime, now: datetime) -> None:
     await conn.execute(
         "INSERT INTO ride AS r (riding, since, holding) VALUES (%s, %s, %s) ON CONFLICT (only_one) DO UPDATE SET"
-        " riding = EXCLUDED.riding, since = EXCLUDED.since, holding = r.holding OR EXCLUDED.holding,"
-        " began = CASE WHEN EXCLUDED.riding THEN NULL WHEN r.riding THEN r.since ELSE r.began END",
+        " riding = EXCLUDED.riding, since = EXCLUDED.since, holding = r.holding OR EXCLUDED.holding",
         (riding, min(since, now), riding))
 
 
@@ -44,6 +42,7 @@ async def quiet_until(conn, now: datetime) -> datetime | None:
 
 
 async def holding(conn) -> bool:
+    """From when a ride begins until the first pass after it."""
     cur = await conn.execute("SELECT 1 FROM ride WHERE holding")
     return await cur.fetchone() is not None
 
@@ -53,10 +52,3 @@ async def let_go(conn, now: datetime) -> bool:
     cur = await conn.execute("UPDATE ride SET holding = false WHERE holding AND NOT (riding AND since > %s) RETURNING 1",
                              (now - await _longest(conn),))
     return await cur.fetchone() is not None
-
-
-async def just_over(conn, now: datetime) -> tuple[datetime, datetime] | None:
-    """When the last ride began and ended, if that's a moment ago."""
-    cur = await conn.execute("SELECT began, since FROM ride WHERE NOT riding AND began IS NOT NULL AND since > %s", (now - MISSED,))
-    row = await cur.fetchone()
-    return row and (row["began"], row["since"])

@@ -7,7 +7,7 @@ Every 5 minutes the rules propose reminders, the guardrails filter them, and at 
   R5 stale       a workflow open more than 24h gets one reminder
 Guardrails, in order: rest mode (critical only), quiet hours (nothing), 45 min spacing
 (critical, evening and brief exempt), dedup/snooze/dismiss.
-In a car there are none. A deadline that passed meanwhile is said once afterwards (ride.py).
+In a car there are none. A deadline whose last reminder came up there is said once afterwards, also when it has passed.
 While you're doing a chore, or said you're showering first, hungry, tired or out, only the brief and
 the last hour before a deadline get through. The rest comes after it. Right after a nudge, only the brief
 and what's critical do.
@@ -19,7 +19,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from . import nudge, pick, ride, scheduler, settings, tasks
+from . import nudge, pick, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
@@ -30,6 +30,7 @@ from .workflows import STALE
 SPACING = timedelta(minutes=45)
 STALE_AFTER = timedelta(hours=24)
 EVENING = time(18)
+LAST_REMINDER = "r1:1h"
 
 
 @dataclass
@@ -58,7 +59,9 @@ def _key(task: dict) -> str:
 
 async def r1_deadlines(conn, now, tz) -> list[Candidate]:
     day = now.astimezone(tz).date()
-    out, trip = [], await ride.just_over(conn, now)
+    out = []
+    cur = await conn.execute("SELECT subject_key FROM held_deadlines")
+    held = {row["subject_key"] for row in await cur.fetchall()}
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND due_at IS NOT NULL AND due_on BETWEEN %s AND %s",
         (day - timedelta(days=1), day + timedelta(days=2)))
@@ -66,8 +69,8 @@ async def r1_deadlines(conn, now, tz) -> list[Candidate]:
         left = t["due_at"] - now
         when = t["due_at"].astimezone(tz)
         if left <= timedelta():
-            if trip and trip[0] <= t["due_at"] <= trip[1]:   # as its last reminder, so not if you've had that one
-                out.append(Candidate("r1:1h", _key(t), f"Was due at {when:%a %H:%M}: {t['name']}", True, t))
+            if _key(t) in held:   # as its last reminder, so not if you've had that one
+                out.append(Candidate(LAST_REMINDER, _key(t), f"Was due at {when:%a %H:%M}: {t['name']}", True, t))
             continue
         for window, limit, critical in (("1h", 1, True), ("3h", 3, True), ("24h", 24, False)):
             if left <= timedelta(hours=limit):
@@ -75,6 +78,26 @@ async def r1_deadlines(conn, now, tz) -> list[Candidate]:
                                      critical, t))
                 break
     return out
+
+
+def _last_reminders(cands: list[Candidate]) -> list[str]:
+    return [c.subject_key for c in cands if c.rule == LAST_REMINDER]
+
+
+async def hold_deadlines(conn, now, tz) -> None:
+    """You're in a car. What you'd be reminded of now for the last time isn't forgotten, however the ride ends."""
+    start, end = await settings.quiet_hours(conn)
+    if not is_quiet(now, start, end, tz):
+        await conn.execute("INSERT INTO held_deadlines SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING",
+                           (_last_reminders(await r1_deadlines(conn, now, tz)),))
+
+
+async def _let_go_of_deadlines(conn, cands: list[Candidate]) -> None:
+    """You've had the reminder, or done it, or moved it, or it's from two days ago."""
+    await conn.execute(
+        "DELETE FROM held_deadlines h WHERE subject_key <> ALL(%s::text[]) OR EXISTS"
+        " (SELECT 1 FROM suggestions s WHERE s.subject_key = h.subject_key AND s.rule = %s)",
+        (_last_reminders(cands), LAST_REMINDER))
 
 
 async def r2_evening(conn, now, tz, location=None) -> list[Candidate]:
@@ -212,6 +235,7 @@ async def ask(conn, asker, c: Candidate, now) -> None:
 async def run_once(conn, asker, now, tz, workflow_lines: list[str] | None = None, location=None) -> Candidate | None:
     cands = (await r1_deadlines(conn, now, tz) + await r2_evening(conn, now, tz, location)
              + await r3_brief(conn, now, tz, workflow_lines or []) + await r5_stale(conn, now, tz))
+    await _let_go_of_deadlines(conn, cands)
     chosen = best(await filter_candidates(conn, cands, now, tz))
     if chosen is not None:
         async with conn.transaction():

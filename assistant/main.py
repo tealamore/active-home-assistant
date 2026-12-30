@@ -114,6 +114,7 @@ class Service:
         await self._start_day(now)
         async with self.pool.connection() as conn:
             if await ride.riding(conn, now):
+                await rules.hold_deadlines(conn, now, self.tz)
                 return None
             lines = [self.workflows.describe(w, now) for w in await self.workflows.open_all(conn)]
             return await rules.run_once(conn, self.questions, now, self.tz, lines, self.location)
@@ -149,7 +150,8 @@ class Service:
         await self._start_day(now)
         async with self.pool.connection() as conn:
             home, riding = await possible.is_home(conn, now), await ride.riding(conn, now)
-            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter, home=home, riding=riding)
+            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter, home=home,
+                                         riding=riding, rode=not riding and await ride.holding(conn))
         async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
             await self.questions.settle(conn, now)
             over_time = not riding and await self.questions.over_time(conn, now)
