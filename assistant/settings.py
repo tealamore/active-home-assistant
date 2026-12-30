@@ -31,6 +31,9 @@ NUMBERS = {
     "settle_in_minutes": 10,             # from the door until it offers something
     "home_offer_minutes": 60,            # and after this it's too late to
     "home_task_minutes": 15,             # the longest it offers
+    # In the car (ride.py), in minutes.
+    "ride_longest_minutes": 240,         # without word that it's over, it is after this
+    "after_ride_minutes": 10,            # from when you stop until a nudge
     # The start of the day (new_day.py). It writes to Asana by itself, so it's off until you turn it on.
     "new_day": 0,
     "done_share_percent": 66,            # of a task's estimate counts as done: two thirds, so 80 of 120 minutes

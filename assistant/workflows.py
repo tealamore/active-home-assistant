@@ -375,8 +375,8 @@ class Engine:
         wf = await self._current(conn, ev)
         if wf:
             spec = WORKFLOWS[wf["kind"]]["states"][wf["state"]]
-            # A machine you came home to: it says since when it's done.
-            finished = ev["due_at"] if scheduler.HELD in ev["payload"] and spec.get("explicit") else None
+            # A machine you came home to, or that finished during a drive: it says since when it's done.
+            finished = ev["due_at"] if scheduler.waited(ev) and spec.get("explicit") else None
             await self.enter(conn, wf, spec["then"], now, late=late, finished=finished)
 
     async def on_prompt(self, conn, ev, late, now: datetime) -> None:

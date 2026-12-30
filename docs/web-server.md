@@ -131,6 +131,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `DELETE /v1/completions/{id}` | Undoes it: 200, or 409 `too_late` once the 30 seconds are over |
 | `PUT /v1/device` | Where to wake the phone: `push_token`, `app_version` and `kinds`, the question kinds this version can show. The last phone to call it gets the pushes. |
 | `PUT /v1/home` | `{"at_home", "since"}`: whether you're home, `null` if the phone can't tell, and since when. Send it when it changes, and again every few hours, since it stops counting after 12. Never a place: anything else in it is ignored. |
+| `PUT /v1/ride` | `{"riding", "since"}`: whether you're in a moving car, bus or train, and since when it is or isn't so. Nothing is pushed while you are, and what's due waits. Send it when it changes. Without word that a ride is over, it counts as over after 4 hours. |
 | `GET /v1/questions?status=open` | `{"questions"}`: the open ones, newest first. With `status=recent`, the last 50. |
 | `POST /v1/workflows` | `{"kind": "laundry"}` starts a load: `{"started", "workflow"}`. An earlier one that's in the dryer or waits to be put away stays open beside it. `false` with the one that's in the washer: if that's from more than 5 minutes ago, its `question_id` asks what became of it. |
 | `POST /v1/workflows/{id}/ask` | You want to say how far that load is, without waiting for its reminder: `{"question"}`, with what comes next as its options. Left alone for 10 minutes or dismissed, it changes nothing. A 404 means that it's put away. |

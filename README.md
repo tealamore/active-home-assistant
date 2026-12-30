@@ -287,6 +287,23 @@ set while you're out, or in the 30 minutes before the phone noticed that you lef
 because it may be for a parking meter. So does everything when nobody knows where you are. If the
 phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
 
+### In the car
+
+If you turn this on in the app, your phone says when you're in a moving car, and the assistant keeps
+quiet until you've stopped: no nudges, reminders, morning questions, timers or laundry. It only hears
+"riding" or not, and since when. A phone can't tell driving from riding along, so a bus or a train
+counts too. The app has a button for when you want to hear from it anyway.
+
+Once you've stopped:
+
+1. Timers and laundry that finished meanwhile come within half a minute, and say when that was. One
+   of them makes a sound, and the rest only show. What you started at home still waits until you're there.
+2. A deadline that passed while you were in the car is said once: "Was due at Sat 17:00: Call the bank".
+   Other reminders come one at a time, 5 minutes apart, as usual.
+3. Nudges wait 10 more minutes (`after_ride_minutes`), so a short stop brings none.
+
+If the phone never says that you've stopped, it's over after 4 hours (`ride_longest_minutes`).
+
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
 (`study (30x2)` becoming `study (30)`), and laundry steps. What you cross off

@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
-from . import crossed, pick, possible, settings, views
+from . import crossed, pick, possible, ride, settings, views
 from .chore import NUDGES
 from .decide import decide
 from .pick import Unit
@@ -70,6 +70,8 @@ async def limits(conn, now: datetime, tz) -> str | None:
     start, end = await settings.quiet_hours(conn)
     if is_quiet(now, start, end, tz) or await settings.resting(conn, now):
         return "quiet hours or a rest"
+    if await ride.riding(conn, now):
+        return "you're in a car"
     until = await settings.waits_until(conn, now)   # a chore you're doing, or hungry, tired, out or Not today
     if until is not None:
         return f"your last answer, until {clock_time(until)}"
@@ -96,6 +98,8 @@ async def held_back(conn, now: datetime, tz, gap: str = "nudge_gap_minutes") -> 
     long it is since the last one."""
     if why := await limits(conn, now, tz):
         return why
+    if await ride.quiet_until(conn, now) is not None:
+        return "you've just got out of a car"
     # One that will come back by itself.
     cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND kind = 'nudge' AND show_at > created_at LIMIT 1")
     if await cur.fetchone() is not None:

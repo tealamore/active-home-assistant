@@ -7,6 +7,7 @@ Every 5 minutes the rules propose reminders, the guardrails filter them, and at 
   R5 stale       a workflow open more than 24h gets one reminder
 Guardrails, in order: rest mode (critical only), quiet hours (nothing), 45 min spacing
 (critical, evening and brief exempt), dedup/snooze/dismiss.
+In a car there are none. A deadline that passed meanwhile is said once afterwards (ride.py).
 While you're doing a chore, or said you're showering first, hungry, tired or out, only the brief and
 the last hour before a deadline get through. The rest comes after it. Right after a nudge, only the brief
 and what's critical do.
@@ -18,7 +19,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from . import nudge, pick, scheduler, settings, tasks
+from . import nudge, pick, ride, scheduler, settings, tasks
 from .asana.parse import display_name, open_subtasks
 from .chore import Chore
 from .morning import time_left
@@ -57,17 +58,19 @@ def _key(task: dict) -> str:
 
 async def r1_deadlines(conn, now, tz) -> list[Candidate]:
     day = now.astimezone(tz).date()
-    out = []
+    out, trip = [], await ride.just_over(conn, now)
     cur = await conn.execute(
         "SELECT * FROM task_list WHERE completed_at IS NULL AND due_at IS NOT NULL AND due_on BETWEEN %s AND %s",
         (day - timedelta(days=1), day + timedelta(days=2)))
     for t in await cur.fetchall():
         left = t["due_at"] - now
+        when = t["due_at"].astimezone(tz)
         if left <= timedelta():
+            if trip and trip[0] <= t["due_at"] <= trip[1]:   # as its last reminder, so not if you've had that one
+                out.append(Candidate("r1:1h", _key(t), f"Was due at {when:%a %H:%M}: {t['name']}", True, t))
             continue
         for window, limit, critical in (("1h", 1, True), ("3h", 3, True), ("24h", 24, False)):
             if left <= timedelta(hours=limit):
-                when = t["due_at"].astimezone(tz)
                 out.append(Candidate(f"r1:{window}", _key(t), f"Due at {when:%a %H:%M}: {t['name']}",
                                      critical, t))
                 break

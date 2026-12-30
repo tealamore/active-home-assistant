@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import completion, db, possible, push, rules, scheduler, updates, weather
+from . import completion, db, possible, push, ride, rules, scheduler, updates, weather
 from .adding import Adder
 from .errors import ErrorReporter
 from .workflows import Engine
@@ -113,6 +113,8 @@ class Service:
         now = now or datetime.now(timezone.utc)
         await self._start_day(now)
         async with self.pool.connection() as conn:
+            if await ride.riding(conn, now):
+                return None
             lines = [self.workflows.describe(w, now) for w in await self.workflows.open_all(conn)]
             return await rules.run_once(conn, self.questions, now, self.tz, lines, self.location)
 
@@ -146,17 +148,22 @@ class Service:
         now = now or datetime.now(timezone.utc)
         await self._start_day(now)
         async with self.pool.connection() as conn:
-            home = await possible.is_home(conn, now)
-            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter, home=home)
+            home, riding = await possible.is_home(conn, now), await ride.riding(conn, now)
+            fired = await scheduler.tick(conn, self.handlers, now, self.tz, self.on_failed, self.reporter, home=home, riding=riding)
         async with self.pool.connection() as conn:   # its own, so a failure here can't undo what just fired
             await self.questions.settle(conn, now)
-            over_time = await self.questions.over_time(conn, now)
+            over_time = not riding and await self.questions.over_time(conn, now)
         if over_time:
             await self.copy.sync_once(now)   # you may have just crossed it off in Asana itself
             async with self.pool.connection() as conn:
                 await self.questions.still_on_it(conn, now)
-        await self.morning.run(now)
+        if not riding:
+            await self.morning.run(now)
         await self.nudger.run(now)
+        if not riding:
+            async with self.pool.connection() as conn:
+                if await ride.let_go(conn, now):
+                    await self.questions.after_ride(conn, now)
         await self.pusher.run(now)
         await self.adder.run(now)   # last, because Asana can take a while
         return fired

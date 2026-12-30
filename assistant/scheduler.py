@@ -40,7 +40,10 @@ LATE_PREFIX = "(late, server was down) "
 WAIT_FOR_YOU = ("timer", "wf_step", "wf_prompt", "wf_renudge")
 FROM_HOME = "from_home"   # in the payload: you were home when it was started
 HELD = "held"             # in the payload: it was due while you were out
+RODE = "rode"             # in the payload: it was due while you were in a car
 SET_AT = "set_at"         # in a timer's payload
+# In a car these wait, wherever they were started. The rest asks nothing of you.
+WAIT_FOR_THE_RIDE = (*WAIT_FOR_YOU, "nudge_again")
 # Your phone notices a few minutes late that you left. A timer you set this long before that may be for where you are,
 # like a parking meter, so it doesn't wait.
 AS_YOU_LEFT = timedelta(minutes=30)
@@ -96,21 +99,37 @@ async def _hold(conn, now: datetime) -> None:
         log.info("event %s waits until you're home", row["id"])
 
 
+async def _hold_for_the_ride(conn, now: datetime) -> None:
+    cur = await conn.execute(
+        "UPDATE scheduled_events SET payload = payload || %s WHERE status = 'pending' AND due_at <= %s AND kind = ANY(%s)"
+        " AND NOT payload ? %s RETURNING id", (Jsonb({RODE: True}), now, list(WAIT_FOR_THE_RIDE), RODE))
+    for row in await cur.fetchall():
+        log.info("event %s waits until you've stopped", row["id"])
+
+
+def waited(event: dict) -> bool:
+    """Whether it was due while you were out or in a car."""
+    return HELD in event["payload"] or RODE in event["payload"]
+
+
 async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
-               on_failed: FailedHook | None = None, reporter=None, home: bool | None = None) -> int:
-    """Run due events. Returns how many fired. `home` is whether you're home, or None when nobody knows."""
+               on_failed: FailedHook | None = None, reporter=None, home: bool | None = None, riding: bool = False) -> int:
+    """Run due events. Returns how many fired. `home` is whether you're home, or None when nobody knows, and `riding`
+    whether you're in a car."""
     fired = 0
     async with conn.transaction():
         if home is False:
             await _hold(conn, now)
+        if riding:
+            await _hold_for_the_ride(conn, now)
         q_start, q_end = await settings.quiet_hours(conn)
         quiet = is_quiet(now, q_start, q_end, tz)
         # When the phone loses track of you, what waited isn't lost, but it's no reason to wake you.
         waits = home is False or (home is None and quiet)
         cur = await conn.execute(
             "SELECT * FROM scheduled_events WHERE status = 'pending' AND due_at <= %s AND NOT (%s AND payload ? %s)"
-            " ORDER BY due_at, id LIMIT 20 FOR UPDATE SKIP LOCKED",
-            (now, waits, HELD),
+            " AND NOT (%s AND kind = ANY(%s)) ORDER BY due_at, id LIMIT 20 FOR UPDATE SKIP LOCKED",
+            (now, waits, HELD, riding, list(WAIT_FOR_THE_RIDE)),
         )
         events = await cur.fetchall()
         if not events:
@@ -125,7 +144,7 @@ async def tick(conn, handlers: dict[str, Handler], now: datetime, tz: ZoneInfo,
                 log.error("no handler for event kind %r (id %s)", ev["kind"], ev["id"])
                 await _update(conn, ev["id"], status="failed")
                 continue
-            late = now - ev["due_at"] >= LATE_AFTER and HELD not in ev["payload"]
+            late = now - ev["due_at"] >= LATE_AFTER and not waited(ev)
             try:
                 async with conn.transaction():  # savepoint: a failing handler can't poison the rest
                     await handler(conn, ev, late, now)

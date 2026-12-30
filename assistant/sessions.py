@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 
 from psycopg import sql
 
-from . import pick, settings, views, watcher
+from . import pick, ride, settings, views, watcher
 from .chore import Chore
 from .timeutil import is_quiet, last_quiet_end, quiet_end
 
@@ -226,7 +226,8 @@ class Sessions:
         early = (s["watched"] < await self._minutes(conn, "video_minutes") if video
                  else now - s["started_at"] < await self._seconds(conn, "game_seconds"))
         if (s["asked"] or s["paused"] or s["muted"] or early
-                or await self._quiet_until(conn, now) is not None or not await self.questions.phone.shows(conn, "how_long")):
+                or await self._quiet_until(conn, now) is not None or await ride.riding(conn, now)
+                or not await self.questions.phone.shows(conn, "how_long")):
             return None
         hold = await settings.held_until(conn)
         cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND NOT reminder AND session_id IS NULL"
@@ -388,8 +389,8 @@ class Sessions:
             await self.resume(conn, s, now)
 
     async def _nobody_there(self, conn, s: dict, now: datetime) -> bool:
-        """Several rings in a row without an answer, or one in quiet hours or a rest."""
-        if await self._quiet_until(conn, now) is not None:
+        """Several rings in a row without an answer, or one in quiet hours, a rest or a car."""
+        if await self._quiet_until(conn, now) is not None or await ride.riding(conn, now):
             return True
         cur = await conn.execute(
             "SELECT count(*) AS n FROM questions WHERE session_id = %(id)s AND kind = 'time_up' AND status = 'expired'"

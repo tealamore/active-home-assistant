@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from . import completion, crossed, morning, pick, rules, scheduler, settings, tasks, views, watcher, workflows
+from . import completion, crossed, morning, pick, ride, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
 from .possible import Possible
 from .sessions import Sessions
@@ -168,7 +168,7 @@ class Asker:
     async def timer(self, conn, event: dict, late: bool, now: datetime) -> None:
         """Scheduler handler: a timer went off."""
         text = f"Timer: {event['payload'].get('label', 'Timer')}"
-        if scheduler.HELD in event["payload"]:   # you were out
+        if scheduler.waited(event):
             text += f". It went off {views.at_time(event['due_at'], now, self.tz)}."
         await self.ask(conn, "timer", None, (scheduler.LATE_PREFIX if late else "") + text, now)
 
@@ -364,9 +364,18 @@ class Questions(Asker):
 
     async def untold(self, conn, now: datetime) -> dict | None:
         """The next question to push: one that's due and that the app doesn't know about yet. A nudge that
-        couldn't be pushed in time isn't tried again in quiet hours, or once you're resting."""
+        couldn't be pushed in time isn't tried again in quiet hours, or once you're resting. None in a car."""
+        if await ride.holding(conn):
+            return None
         nudges = await self._not_before(conn, now, "nudge") is None
         return await self._due(conn, now, untold=True, nudges=nudges)
+
+    async def after_ride(self, conn, now: datetime) -> None:
+        """What waited comes all at once, so one of them makes a sound, and nothing rings. Nudges come later."""
+        waiting = "status = 'open' AND told_at IS NULL AND kind <> 'nudge' AND show_at <= %(now)s AND alert"
+        await conn.execute(
+            f"UPDATE questions SET alert = 'silent' WHERE {waiting} <> 'silent' AND id IS DISTINCT FROM"
+            f" (SELECT id FROM questions WHERE {waiting} = 'normal' ORDER BY show_at DESC, created_at DESC, id LIMIT 1)", {"now": now})
 
     async def told(self, conn, id: UUID, now: datetime) -> None:
         await conn.execute("UPDATE questions SET told_at = %s WHERE id = %s AND told_at IS NULL", (now, id))
@@ -845,10 +854,12 @@ class Questions(Asker):
 
     async def _not_before(self, conn, now: datetime, kind: str) -> datetime | None:
         """When quiet hours or rest end, if it's either now. For a nudge, also when you're done with what
-        you're doing, or no longer hungry, tired or out, or it's no longer Not today."""
+        you're doing, or no longer hungry, tired, out or in a car, or it's no longer Not today."""
         start, end = await settings.quiet_hours(conn)
         if is_quiet(now, start, end, self.tz):
             return quiet_end(now, start, end, self.tz)
         if await settings.resting(conn, now):
             return await settings.rest_until(conn)
-        return await settings.waits_until(conn, now) if kind == "nudge" else None
+        if kind != "nudge":
+            return None
+        return max(filter(None, (await settings.waits_until(conn, now), await ride.quiet_until(conn, now))), default=None)

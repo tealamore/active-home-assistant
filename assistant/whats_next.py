@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from . import crossed, messages, nudge, pick, settings, views
+from . import crossed, messages, nudge, pick, ride, settings, views
 from .asana.parse import display_name, subtask_display_name
 from .chore import Chore
 from .pick import Unit
@@ -70,6 +70,8 @@ class WhatsNext:
 
     async def due(self, conn, now: datetime) -> bool:
         """Whether there's something for `run` to do, once Asana has been copied."""
+        if await ride.quiet_until(conn, now) is not None:
+            return False
         return bool(await self._finished(conn, now) or await self._time_for_one(conn, now)
                     or await self._unanswered(conn, now)) and await self._allowed(conn, now)
 
