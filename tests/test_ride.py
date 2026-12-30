@@ -1,7 +1,7 @@
 """In a car nothing asks for you. What was due comes once you've stopped, and not as a pile of sounds."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -51,6 +51,11 @@ async def world(conn, google):
 async def rides(world, riding=True, since=None, status=204, part="app"):
     r = await world.http[part].put("/v1/ride", json={"riding": riding, "since": (since or world.clock.now).strftime(UTC)})
     assert r.status_code == status, r.text
+
+
+def start_of_day(world, hours: int):
+    """That many hours into the day of these tests, where you live."""
+    return datetime(2026, 12, 12, tzinfo=world.parts.service.tz) + timedelta(hours=hours)
 
 
 async def came(world, minutes: int) -> list[tuple[int, str, str]]:
@@ -246,16 +251,100 @@ async def test_a_deadline_you_had_heard_of_is_not_said_again(world):
     assert "due at" not in str(await came(world, 20))
 
 
-@pytest.mark.parametrize("before, after, said", [(20, 10, True), (-5, 10, False), (20, 31, False)])
-async def test_a_deadline_from_before_the_ride_or_long_ago_is_not_said(world, before, after, said):
-    """`before` is how long before the deadline the ride began, and `after` how long after its end the rules look."""
-    world.clock.advance(minutes=120 - before)
-    await rides(world)
-    world.clock.advance(minutes=40)
+async def deadlines(world, minutes: int) -> list[str]:
+    return [text for _, _, text in await came(world, minutes) if "ue at" in text]
+
+
+async def stops_for_a_moment(world):
+    """Between two looks of the rules, so none of them sees that you stopped."""
+    for _ in range(3):
+        await came(world, 21)
+        await rides(world, False)
+        await world.tick(minutes=3)
+        await rides(world)
+        await world.tick(minutes=1)
     await rides(world, False)
-    world.clock.advance(minutes=after)
-    await world.rules()
-    assert ("Was due" in str(await rows(world, "SELECT text FROM questions"))) == said
+
+
+async def hears_it_late(world):
+    began = world.clock.now
+    await came(world, 120)
+    await rides(world, False, since=began + timedelta(minutes=75))
+
+
+async def never_hears_it(world):
+    await came(world, 239)
+    await world.tick(minutes=1)
+
+
+async def is_off_afterwards(world):
+    await came(world, 75)
+    await rides(world, False)
+    world.clock.advance(minutes=40)
+    await world.restart()
+
+
+@pytest.mark.parametrize("ends", [stops_for_a_moment, hears_it_late, never_hears_it, is_off_afterwards])
+async def test_a_deadline_that_passed_is_said_however_the_ride_ends(world, ends):
+    """The ride covers the whole hour before 5 PM, so its last reminder waited as well."""
+    world.clock.advance(minutes=50)
+    await rides(world)
+    await ends(world)
+    assert world.clock.now > start_of_day(world, 17)
+    assert await deadlines(world, 60) == ["Was due at Sat 17:00: Call the bank"]
+    assert await rows(world, "SELECT * FROM held_deadlines") == []
+
+
+async def test_a_deadline_that_is_still_ahead_is_said_as_usual(world):
+    world.clock.advance(minutes=50)
+    await rides(world)
+    await came(world, 30)
+    await rides(world, False)
+    assert await deadlines(world, 90) == ["Due at Sat 17:00: Call the bank"]
+
+
+async def test_one_that_quiet_hours_overtake_is_said_in_the_morning(world):
+    await put(world, "quiet_hours", {"start": "17:03", "end": "08:30"})
+    world.clock.advance(minutes=50)
+    await rides(world)
+    await came(world, 75)
+    await rides(world, False)
+    assert await deadlines(world, 60) == []
+    world.clock.now = start_of_day(world, 32) + timedelta(minutes=25)
+    assert "Was due at Sat 17:00: Call the bank" in await deadlines(world, 15)
+
+
+async def test_one_in_quiet_hours_is_not_said_as_without_a_ride(world):
+    await put(world, "quiet_hours", {"start": "15:30", "end": "20:00"})
+    world.clock.advance(minutes=50)
+    await rides(world)
+    await came(world, 75)
+    await rides(world, False)
+    assert await deadlines(world, 180) == []
+
+
+async def test_one_from_before_the_ride_is_not_said(world):
+    world.clock.advance(minutes=125)
+    await rides(world)
+    await came(world, 30)
+    await rides(world, False)
+    assert await deadlines(world, 30) == []
+
+
+async def test_one_you_did_or_moved_on_the_way_is_not_said(world):
+    world.asana.add("5", "Book a table (5)", due_on=DAY, due_at="2026-12-12T23:00:00+00:00")
+    await world.sync()
+    world.clock.advance(minutes=50)
+    await rides(world)
+    await came(world, 60)
+    await complete(world, task_gid="4")
+    world.asana.tasks["5"]["due_at"] = "2026-12-13T02:00:00+00:00"   # 8 PM
+    await world.tick(minutes=1)
+    await world.sync()
+    await came(world, 15)
+    await rides(world, False)
+    assert set(await deadlines(world, 200)) == {"Due at Sat 20:00: Book a table"}
+    assert await rows(world, "SELECT * FROM held_deadlines") == []
 
 
 async def test_a_short_stop_brings_no_nudge(world):
@@ -331,3 +420,23 @@ async def test_it_keeps_no_record_of_your_trips(world):
         await rides(world, riding)
         world.clock.advance(minutes=20)
     assert await rows(world, "SELECT count(*) FROM ride") == [(1,)]
+
+
+async def test_what_waited_does_not_say_so_afterwards(world):
+    await timer(world, 20)
+    await rides(world)
+    await came(world, 30)
+    await rides(world, False)
+    await came(world, 1)
+    ((payload, status),) = await rows(world, "SELECT payload, status FROM scheduled_events WHERE kind = 'timer'")
+    assert status == "done" and set(payload) == {"id", "label", "set_at"}
+
+
+async def test_a_timer_that_the_server_missed_later_on_still_says_so(world):
+    await rides(world)
+    await came(world, 5)
+    await rides(world, False)
+    await came(world, 5)
+    await timer(world, 20)
+    world.clock.advance(minutes=30)
+    assert [text for _, _, text in await came(world, 1)] == ["(late, server was down) Timer: Water"]
