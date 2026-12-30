@@ -180,6 +180,13 @@ async def test_the_chore_gets_done_somewhere_else_meanwhile(world):
     assert (await now(world))[1] is None and (await world.phone.get(q["id"]))["status"] == "expired"
 
 
+async def test_a_late_answer_that_it_never_offered(world):
+    q, tapped = await told(world), world.clock.now
+    await passes(world, 61)
+    assert (await world.phone.post(q, "snooze", at=tapped)).json()["status"] == "ignored"
+    assert (await now(world))[1] is None
+
+
 @pytest.mark.parametrize("minutes,status", [(59, "accepted"), (90, "ignored")])
 async def test_doing_it_with_no_signal(world, minutes, status):
     """The tap counts for as long as you could still be doing it."""

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from assistant import scheduler, settings
 
 UTC = timezone.utc
@@ -64,6 +66,23 @@ async def test_send_failure_backs_off_then_fails(conn):
     row = await status(conn, eid)
     assert (row["status"], row["attempts"]) == ("failed", 5)
     assert failed == [eid]
+
+
+async def broken(conn, ev):
+    raise RuntimeError("bug")
+
+
+@pytest.mark.parametrize("on_failed", [None, broken])
+async def test_giving_up_does_not_need_anyone_to_hear_of_it(conn, on_failed):
+    """One that never works doesn't hold up the next, even if the message about it fails too."""
+    eid, rec, now = await scheduler.schedule(conn, "timer", NOON), Recorder(), NOON
+    for _ in range(5):
+        await scheduler.tick(conn, {"timer": Recorder(fail_times=1)}, now, CHI, on_failed)
+        now = (await status(conn, eid))["due_at"]
+    assert (await status(conn, eid))["status"] == "failed"
+    await scheduler.schedule(conn, "timer", now, {"label": "next"})
+    assert await scheduler.tick(conn, {"timer": rec}, now, CHI, on_failed) == 1
+    assert rec.calls == [({"label": "next"}, False)]
 
 
 async def test_asana_writes_use_longer_backoff(conn):

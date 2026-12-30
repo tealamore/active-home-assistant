@@ -470,6 +470,14 @@ async def test_crossed_off_in_obsidian_meanwhile(world):
     assert (await world.phone.get(first["id"]))["status"] == "expired"
 
 
+async def test_reading_a_snoozed_one_early_does_not_bring_it_back(world):
+    await world.phone.answer(await nudge(world), "snooze")
+    ((id,),) = await rows(world, "SELECT id::text FROM questions WHERE status = 'open'")
+    assert (await world.phone.get(id))["status"] == "open" and await world.phone.current() is None
+    await world.tick(minutes=15)
+    assert (await world.phone.current())["id"] == id
+
+
 async def test_a_snoozed_chore_you_did_meanwhile_does_not_come_back(world):
     await world.phone.answer(await nudge(world), "snooze")
     world.asana.tasks["1"].update(completed=True)

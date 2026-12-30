@@ -207,6 +207,14 @@ def test_broken_state_raises_model_state_error():
         model.sample(rng())
 
 
+def test_a_result_that_is_not_a_number_is_refused():
+    model = flat_model(2)
+    model.b = np.array([float("nan"), 0.0])
+    model._cache = None
+    with pytest.raises(ModelStateError):
+        model.sample(rng())
+
+
 # ---------- storage ----------
 
 def test_storage_round_trip():

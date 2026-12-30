@@ -71,6 +71,14 @@ async def test_an_app_that_still_has_one_of_them(world):
     assert world.asana.tasks["2"]["completed"] is True
 
 
+async def test_whats_blocking_you_from_a_break_before_the_update(world):
+    """Those had no suggestion behind them that could take note of the answer."""
+    id = await left_open(world, "blocked_by")
+    await update(world)
+    assert (await world.phone.post(id, "not_today")).json()["status"] == "accepted"
+    assert await rows(world, "SELECT count(*) FROM suggestions") == [(0,)]
+
+
 async def test_a_game_from_before_the_update(world):
     """It had asked "How long?" already, so that sitting gets nothing more."""
     await world.phone.http.put("/v1/device", json={"push_token": "x", "kinds": ["nudge"]})
