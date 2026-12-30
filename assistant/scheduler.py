@@ -40,7 +40,6 @@ LATE_PREFIX = "(late, server was down) "
 WAIT_FOR_YOU = ("timer", "wf_step", "wf_prompt", "wf_renudge")
 FROM_HOME = "from_home"   # in the payload: you were home when it was started
 HELD = "held"             # in the payload: it was due while you were out
-SET_AT = "set_at"         # in a timer's payload
 
 # handler(conn, event_row, late, now) -> None; raise Retry to try again later.
 Handler = Callable[[object, dict, bool, datetime], Awaitable[None]]
@@ -74,14 +73,6 @@ async def pending(conn, kind: str | None = None, limit: int = 50) -> list[dict]:
         (kind, kind, limit),
     )
     return await cur.fetchall()
-
-
-async def left_home(conn, at: datetime) -> None:
-    """Your phone says that you went out, and when it noticed. That can reach us later, without a signal.
-    A timer you set after that wasn't set at home, so it doesn't wait."""
-    await conn.execute(
-        "UPDATE scheduled_events SET payload = payload - %s WHERE status = 'pending' AND kind = 'timer'"
-        " AND (payload->>%s)::timestamptz > %s", (FROM_HOME, SET_AT, at))
 
 
 async def _hold(conn, now: datetime) -> None:

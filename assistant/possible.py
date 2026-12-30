@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import scheduler, weather
+from . import weather
 from .bandit.sun import Daylight, daylight
 
 if TYPE_CHECKING:   # pick needs this
@@ -33,8 +33,6 @@ async def told(conn, at_home: bool | None, since: datetime, now: datetime) -> No
     await conn.execute(
         "INSERT INTO whereabouts (at_home, since, heard_at) VALUES (%s, %s, %s) ON CONFLICT (only_one) DO UPDATE"
         " SET at_home = EXCLUDED.at_home, since = EXCLUDED.since, heard_at = EXCLUDED.heard_at", (at_home, min(since, now), now))
-    if at_home is False:
-        await scheduler.left_home(conn, min(since, now))
 
 
 async def is_home(conn, now: datetime) -> bool | None:

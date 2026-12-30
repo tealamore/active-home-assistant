@@ -101,10 +101,10 @@ async def test_a_timer_and_a_washer_wait_until_you_are_home(world, caplog):
 
 async def test_one_started_while_you_are_out_goes_off_there(world):
     await is_home(world, False)
-    await timer(world, 20, "Parking")
+    await timer(world, 20, "Pasta")
     await laundry(world)   # at a laundromat
     await passes(world, 60)
-    assert await said(world) == ["Timer: Parking", "Washer's done."]
+    assert await said(world) == ["Timer: Pasta", "Washer's done."]
 
 
 @pytest.mark.parametrize("at_home", [None, True])
@@ -130,17 +130,6 @@ async def test_a_timer_set_just_before_you_leave_waits_too(world, before):
     await is_home(world, True)
     await world.tick(seconds=30)
     assert await said(world) == ["Timer: Water. It went off at 4:00 PM.", "Washer's done. It finished at 4:00 PM."]
-
-
-async def test_a_timer_set_after_you_left_without_a_signal(world):
-    """The phone could only say it later."""
-    left = world.clock.now
-    await world.tick(minutes=5)
-    await timer(world, 60, "Meter")
-    await world.tick(minutes=15)
-    await is_home(world, False, since=left)
-    await passes(world, 60, 1)
-    assert await said(world) == ["Timer: Meter"]
 
 
 async def test_when_nobody_knew_where_you_were(world):
@@ -194,9 +183,9 @@ async def test_many_at_once(world):
     for i in range(25):
         await timer(world, 40, f"Pot {i:02}")
     await goes_out(world)
-    await timer(world, 30, "Parking")
+    await timer(world, 30, "Pasta")
     await passes(world, 30)
-    assert await said(world) == ["Timer: Parking"]
+    assert await said(world) == ["Timer: Pasta"]
     await is_home(world, True)
     await world.tick(seconds=30)
     await world.tick(seconds=30)
