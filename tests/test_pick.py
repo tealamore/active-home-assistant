@@ -102,8 +102,8 @@ async def test_nothing_at_all(conn):
 
 # ---------- chores that run by themselves ----------
 
-def odds(units, explore=0.0):
-    return {u.label: round(c, 4) for u, c in pick.chances(units, explore)}
+def odds(units):
+    return {u.label: round(c, 4) for u, c in pick.chances(units)}
 
 
 async def test_self_running_chores_come_before_the_gym(conn):
@@ -114,8 +114,6 @@ async def test_self_running_chores_come_before_the_gym(conn):
     assert odds(units) == {"Gym (5)": 0, "Laundry (60)": 0.3333, "Do the DISHES (30)": 0.6667}
     rng = random.Random(1)
     assert "Gym (5)" not in {pick.choose(units, rng).label for _ in range(500)}
-    # Trying something else on purpose gives the rest a share, by weight among themselves.
-    assert odds(units, 0.1) == {"Gym (5)": 0.1, "Laundry (60)": 0.3, "Do the DISHES (30)": 0.6}
 
 
 @pytest.mark.parametrize("name", ["Wash (30)", "Wash the bed sheets (10)", "wash CLOTHES (10)", "Do laundry (5)", "Do the wash (10)",
@@ -212,7 +210,7 @@ async def test_nothing_that_runs_by_itself_means_every_task_by_weight(conn):
     await add_task(conn, "Five (5)")
     await add_task(conn, "Sixty (60)")
     units, _ = await pick.candidates(conn, NOW, CHI)
-    assert odds(units, 0.5) == {"Five (5)": 0.9231, "Sixty (60)": 0.0769}   # nothing else to explore
+    assert odds(units) == {"Five (5)": 0.9231, "Sixty (60)": 0.0769}
 
 
 async def test_units_say_exactly_what_to_complete(conn):

@@ -134,16 +134,6 @@ class Engine:
             return wait
         return int(self.overrides.get(wait) or await settings.get(conn, wait, 60))
 
-    def describe(self, wf: dict, now: datetime) -> str:
-        state = WORKFLOWS[wf["kind"]]["states"].get(wf["state"], {})
-        name = wf["kind"].capitalize()
-        if "wait" in state:
-            due = wf["data"].get("due_at") and datetime.fromisoformat(wf["data"]["due_at"])
-            # Past that, it's waiting until you're home.
-            when = f", {'next step' if due > now else 'done'} at {due.astimezone(self.tz):%H:%M}" if due else ""
-            return f"{name}: {state['status']}{when}."
-        return f"{name}: {state.get('say', wf['state'])} (waiting for you)"
-
     # ----- changing -----
 
     async def begin(self, conn, kind: str, now: datetime) -> bool:

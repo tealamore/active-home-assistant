@@ -1,7 +1,7 @@
 """Key/value preferences stored in the `settings` table as JSON."""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -14,38 +14,19 @@ NUMBERS = {
     "rain_percent": 50,                  # a chance of rain from here on keeps chores outside from being suggested
     "undo_seconds": 30,                  # to take back a completion before Asana hears of it
     "running_minutes": 120,              # how long a machine you started is left alone, before asking about it
-    "explore_percent": 10,               # how often the rules do something else on purpose
-    "nudges": 1,                         # 0 turns them off
-    # Nothing crossed off (nudge.py), in minutes.
-    "first_look_minutes": 45,            # the first decision; the rules wait
-    "nudge_minutes": 90,                 # the rules nudge from here on
-    "look_again_minutes": 60,            # and then decide again this often
-    "nudge_gap_minutes": 45,             # at least this long between two
-    "nudge_lasts_minutes": 60,           # unanswered, it goes away
-    # What's next (whats_next.py), in minutes.
-    "nudge_again_minutes": 15,           # unanswered, it asks again. Also how long after Stop for now it offers something
-    "next_within_minutes": 30,           # finished longer ago than this, say in Asana with the PC off, and nothing's offered for it
-    "apart_minutes": 5,                  # between a reminder and a nudge, unless you just finished something
-    # Coming home (nudge.py), in minutes.
-    "out_minutes_that_count": 60,        # out for less, like a walk to the mailbox, and nothing's offered
-    "settle_in_minutes": 10,             # from the door until it offers something
-    "home_offer_minutes": 60,            # and after this it's too late to
-    "home_task_minutes": 15,             # the longest it offers
+    "nudge_lasts_minutes": 60,           # a suggestion without an answer goes away
+    "passed_over_minutes": 15,           # after Something else, before that one can come round again
     # The start of the day (new_day.py). It writes to Asana by itself, so it's off until you turn it on.
     "new_day": 0,
     "done_share_percent": 66,            # of a task's estimate counts as done: two thirds, so 80 of 120 minutes
-    "bump_without_asking": 10,           # more tasks than this at once, and it asks first
-    # Adding up the day (morning.py).
-    "add_up_hour": 11,
-    "add_up_until_hour": 15,             # not after this, if the PC was off
-    "day_limit_minutes": 600,
+    "bump_without_asking": 10,           # more tasks than this at once, and they all stay on their date
     # What the app's questions do, in minutes unless they say otherwise.
     "snooze_minutes": 15,
     "second_snooze_minutes": 5,
     "blocked_by_seconds": 60,            # "What's blocking you?" ignored this long counts as Not today
     "hungry_minutes": 30,
     "tired_minutes": 180,
-    "not_today_minutes": 90,             # until it checks in again
+    "not_today_minutes": 90,             # nothing asks for your attention, or the one you dismissed isn't suggested
     "out_minutes": 120,
     "tiny_minutes": 5,                   # the longest tiny task
     "in_progress_minutes": 60,           # a shower, say: the note goes away after this
@@ -54,24 +35,10 @@ NUMBERS = {
     "no_estimate_minutes": 30,           # after starting, without an estimate
     "longest_unasked_minutes": 240,      # after starting, whatever the estimate says
     "ask_again_minutes": 15,             # no answer: it asks once more, and gives up as long after that
-    # Videos (sessions.py), in minutes. The rest is as for games.
-    "video_minutes": 15,                 # of watching before asking
-    "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
-    "video_away_minutes": 5,             # using something else this long: you've stopped watching
-    "working_minutes": 60,               # "I'm working": no questions about videos
-    "working_nudge_minutes": 30,         # and no nudges for this long
-    "overnight_videos": 0,               # 1: one left on overnight counts in the morning, before you touch the PC
-    # Games (sessions.py), in minutes unless they say otherwise.
-    "game_seconds": 20,                  # in a game before asking
-    "how_long_lasts_minutes": 5,         # "How long?" ignored this long counts as No plan
-    "pick_chore_lasts_minutes": 5,       # the first on the list is used if you don't pick
-    "check_in_minutes": 90,              # without a plan, or after Not today
-    "heads_up_minutes": 10,
-    "ring_minutes": 5,                   # ringing unanswered this long counts as a snooze
-    "ignored_rings": 3,                  # so many in a row without an answer, and it stops for that game
-    "ring_again_minutes": 15,            # once the snoozes are used up
-    "closed_seconds": 20,                # another program in front this long: the game is closed
+    # Games and videos (sessions.py), in minutes unless they say otherwise.
+    "play_minutes": 30,                  # in front of you this long, and it tells you, once
     "session_gap_minutes": 10,           # a break shorter than this is still the same session
+    "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
 }
 
 
@@ -110,7 +77,7 @@ async def rest_until(conn):
 
 
 async def hold(conn, until: datetime, reason: str) -> None:
-    """No nudges until then: you're hungry, tired, out, or said Not today. A shorter one never
+    """Nothing asks for your attention until then: you're hungry, tired, out, or said Not today. A shorter one never
     cuts a longer one short."""
     current = await held_until(conn)
     if current is None or until > current:
@@ -135,12 +102,6 @@ async def waits_until(conn, now: datetime) -> datetime | None:
         " AND kind IN ('in_progress', 'blocked_by', 'after_blocker', 'tiny_task')", (now,))
     until = max(filter(None, ((await cur.fetchone())["until"], await held_until(conn))), default=None)
     return until if until is not None and until > now else None
-
-
-async def said_working(conn, now: datetime, key: str) -> bool:
-    """Whether you said "I'm working" about a video less than this many minutes ago. Games don't care."""
-    at = await get(conn, "working_since")
-    return at is not None and now - datetime.fromisoformat(at) < timedelta(minutes=await number(conn, key))
 
 
 async def resting(conn, now) -> bool:

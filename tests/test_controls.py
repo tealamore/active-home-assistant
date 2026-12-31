@@ -81,6 +81,11 @@ async def test_rest_and_back(world):
     assert (await call(world, "GET", "/v1/status"))["rest_until"] is None
 
 
+async def test_tonight_is_tomorrow_once_todays_quiet_hours_are_over(world):
+    await call(world, "PUT", "/v1/settings", {"quiet_hours": {"start": "14:00", "end": "14:30"}})   # it's 3 PM
+    assert await call(world, "PUT", "/v1/rest", {"tonight": True}) == {"rest_until": "2026-12-13T20:30:00Z"}
+
+
 @pytest.mark.parametrize("body", [{}, {"minutes": -1}, {"minutes": "60"}, {"minutes": 10081}, {"tonight": False}, {"tonight": 1.0},
                                   {"tonight": "yes"}, {"minutes": 5, "tonight": True}])
 async def test_bad_rests(world, body):
@@ -93,7 +98,7 @@ async def test_bad_rests(world, body):
 async def test_status(world):
     assert await call(world, "GET", "/v1/status") == {
         "rest_until": None, "quiet_hours": {"start": "22:30", "end": "08:30"}, "quiet_now": False, "nudges_today": 0,
-        "nudge_cap": 1000, "nudge_engine": "shadow", "pushes": "off",
+        "nudge_engine": "shadow", "pushes": "off",
         "asana": {"on": True, "last_sync": world.clock.now.strftime(UTC), "failures": 0}, "weather_updated_at": None, "at_home": None,
         "updates": "on", "versions": [{"part": "assistant", "device": None, "version": 0, "seen_at": None}]}
 

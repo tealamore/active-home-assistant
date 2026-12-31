@@ -9,8 +9,8 @@ make it.
 ## What it protects
 
 Your Asana account (the assistant can add, complete and move your tasks), your tasks and habits in the
-database, and your attention: a stranger who can send answers could make the
-phone ring.
+database, and your attention: a stranger who can send answers or reports could make the
+phone buzz.
 
 ## Threats, and what stops each one
 
@@ -53,23 +53,20 @@ Only the newest report is kept, and only the name of a game or of a site in
 name sent with those is dropped. `idle_seconds` is how long ago you last typed or
 clicked, never what.
 
-A game in front for 20 seconds starts a session, on whichever computer
-([`assistant/sessions.py`](../assistant/sessions.py)). The app then asks how long you'll
-play, and rings when the time is up. A break of up to 10 minutes is still the same
-session. A watcher that sends nothing for 90 seconds counts as gone.
+A game in front starts a session, on whichever computer
+([`assistant/sessions.py`](../assistant/sessions.py)). After 30 minutes of it you get one notification, a `nudge`
+or, with nothing left to do today, a `notice`. Nothing is asked before that, and nothing comes after it in the same
+session. A break of up to 10 minutes is still the same one, and doesn't count toward the 30. A watcher that sends
+nothing for 90 seconds counts as gone.
 
-A video is a session too, and it's asked about after 15 minutes of watching.
-You're watching if it has sound and
+A video is a session too. You're watching if it has sound and
 
 - it's the tab you're in, and you're not typing on another computer, or
 - you haven't typed or clicked anywhere for 5 minutes, whichever screen it's on.
 
-With a video on while you type somewhere else, you're working: that never starts a
-question, and nudges still come. Watching ends after 5 minutes of that, or 10
-minutes without the video. A game wins over a video. In place of No plan, the
-question offers `working` ("I'm working"), which keeps videos quiet for an hour.
-Games still ask, and nudges come again after 30 minutes. A video that you fell
-asleep with leaves the morning alone until you type or click. The times are in
+With a video on while you type somewhere else, you're working, and that doesn't count. A game wins over a video, and
+the time in both counts together, so going from one to the other brings nothing extra. A video that
+you fell asleep with leaves the morning alone until you type or click. The times are in
 [`assistant/settings.py`](../assistant/settings.py).
 
 The lists of games, programs and sites are the same for every computer. See and
@@ -91,7 +88,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `GET /v1/updates/{part}/{version}/file` | that part's | The build itself |
 | `GET /updates/addon.json` | none | Mozilla's update list for the Firefox add-on |
 | `GET /updates/addon/{version}.xpi` | none | The signed add-on |
-| `GET /v1/restart-ok` | the updater's | `{"ok": true}`, or `{"ok": false, "after": time}` while something is due in the next 15 minutes, a game's ring included. `after` is null while updates are paused. |
+| `GET /v1/restart-ok` | the updater's | `{"ok": true}`, or `{"ok": false, "after": time}` while something is due in the next 15 minutes. `after` is null while updates are paused. |
 | `POST /v1/updates/result` | the updater's | `{"part", "version", "status"}`. `rolled_back` and `failed` send you a message, once. So does `updated` with `"late": true`, for one that was cut off and finished later. |
 
 - `GET /v1/health` has the assistant's own `version`, or 0 if you built it by hand.
@@ -120,10 +117,9 @@ the assistant hands them out, so no other device has to reach GitHub.
 
 | Call | What happens |
 | --- | --- |
-| `GET /v1/current` | `{"session": session or null, "question": question or null}`: the game you're in, and the loudest question that's due, then the newest |
+| `GET /v1/current` | `{"session": session or null, "question": question or null}`: the game or video you're in, or left less than 10 minutes ago, as `{"id", "kind", "started_at", "state": "playing"}`, and the loudest question that's due, then the newest |
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
-
 | `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Never one that's past due. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, or pinned. Their `pick` is null, and `blocked` says which are blocked. `adding` is what you added that Asana doesn't have yet, and `refused` what it wouldn't have in the last 30 days, each with its `id`, `name` and `minutes`. `can_start` is false for a blocked task and for a chore whose machine isn't free. `at_home` says whether it's only suggested while you're home. |
 | `POST /v1/starts` | `{"id", "task_gid", "subtask", "block_minutes", "started_at"}` starts a task without being asked: `{"question"}`, the same `in_progress` one that follows `doing`, with your id. It takes the place of whatever you were doing. The same id never starts a second one. A 409 `not_started` means that it's not on the list any more, or that it started too long ago to still be going. |
 | `POST /v1/tasks` | `{"id", "name", "minutes"}` adds a task to Asana, assigned to you and due on the day it gets there. `minutes` can be null. The same id never adds a second one. `{"status": "added"}`, or `saved` while Asana can't be reached: it's then tried until Asana has it, or it's in `refused`. A 409 `not_added` means that Asana refused it or is turned off, so keep it yourself. |
@@ -139,14 +135,14 @@ the assistant hands them out, so no other device has to reach GitHub.
 | `DELETE /v1/timers/{id}` | Cancels it: 204, or 409 `too_late` once it went off |
 | `POST /v1/free` | `{"question"}`: something to do now, with the extra option `another`, or null |
 | `PUT /v1/rest` | `{"minutes"}` or `{"tonight": true}` starts a rest, 0 ends it: `{"rest_until"}` |
-| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, nudges (`nudge_cap` only means something to an older app: there's no limit), Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), `at_home` (`null` when nobody knows), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
+| `GET /v1/status`, `PUT /v1/settings` | Rest, quiet hours, `nudges_today` (the notifications in games and videos), Asana, weather, `pushes` (`on`, `off` without Firebase settings, or `refused` from when Google turns one down until it takes one), `at_home` (`null` when nobody knows), and the `versions` that each program on each device has. The settings are `quiet_hours`, `nudge_engine` and `updates` (`on` or `paused`). |
 | `POST /v1/sync` | Copies Asana now: `{"status": "ok" or "failed", "last_sync"}` |
 
 - The same `answer_id` always gets the same reply, so send an answer again until
   a reply comes. An answer to an old question gets `ignored`. `completed` still counts
   then, and so does a step of the laundry until it moves on. So does an answer that you
   gave before the question ran out, up to an hour later, if you've said nothing else
-  since. For a game's question, you also have to be still playing.
+  since.
 - `answered_at` is when you tapped. Snoozes and waits count from it, so answers
   sent late still come out right. A time in the future counts as now, and one from
   before the question was asked as the moment it was asked.
@@ -155,26 +151,20 @@ the assistant hands them out, so no other device has to reach GitHub.
 - Every question has an option labelled Dismiss: `dismiss`, or `ok` and `no` where that's all they do. It closes
   the question and says nothing about the chore, so nothing is completed, moved or turned down, and nothing is
   asked in its place. A chore isn't suggested again for 90 minutes. A step of the laundry stays where it is and
-  is asked once more 2 hours later. In a game the next break is in 90 minutes, with the same chore, and after
-  "Which chore" the first one on the list stays.
-- `completed` is answered with what's next, a `nudge` with `doing`, `another`, `not_this` and `snooze`, in
-  that order because a notification shows the first three. If something is to come first, or nothing may
-  ask now, it isn't. After `POST /v1/completions`, it's in the next `GET /v1/current`.
-- A `nudge` without an answer is asked again as a new question after 15 minutes, and the old one is
-  `replaced`. An answer to the old one counts for the new one.
+  is asked once more 2 hours later.
 - `another` with nothing left to offer is answered with a silent `notice`.
 - An `in_progress` question that takes long is followed by another one, "Still on Litter?", with the
-  extra option `going`. An answer to the first one then counts for that one.
+  extra option `going`. An answer to the first one then counts for that one. If you started it at home, both that and
+  the reminder that something should be done by now wait while you're out, and `expires_at` is null meanwhile.
 - A 400 means the answer can't be given to that question. Drop it.
 - A pushed question is one the app hasn't seen: a reply that carries a question,
   or reading it, takes the place of the push. Each push holds only
   `{"type": "question", "id"}`.
-- A `morning` question stays open after `move`, `bump` or `undo`: the reply holds
-  its new version under a new id. A 503 `asana_down` means part of it may be done
-  already. Send the same answer again, and it carries on.
-- `kinds` decides whether the assistant nudges you or asks about a game. Reminders
-  come either way, since they have nowhere else to go, so show the text of a kind you
-  don't know.
+- A `nudge` in a game or video has only `doing`, `another` and `dismiss`, and its `session_id` is that session's.
+- Without `nudge` in `kinds`, none comes in a game or video. Reminders come either way, since they have nowhere
+  else to go, so show the text of a kind you don't know.
+- Up to version 33 of the database there were more kinds: `how_long`, `pick_chore`, `time_up`, `morning`, `deadline`
+  and `brief`. They aren't asked any more, but `status=recent` can still hold some, as `expired`.
 - `subtask` is matched exactly as written. After finishing one of
   `study (30x2)`, the next is `study (30)`, so read `/v1/tasks` again.
 

@@ -2,7 +2,8 @@
 
 A self-hosted, proactive personal assistant that talks to you in its own Android
 app. It reads tasks from Asana, runs durable timers and household workflows, and
-nudges you when something is worth doing. The app is the only way it can reach you,
+suggests something to do when you ask, or when you've been playing a game or watching
+videos for a while. The app is the only way it can reach you,
 so [connect it](#connect-the-app-the-watcher-and-obsidian) right after the first start.
 
 ## Run it
@@ -85,13 +86,13 @@ shows as in progress in the app, and the other way round, one task at a time
 ([docs/web-server.md](docs/web-server.md#the-obsidian-plugins-calls)). It takes up to
 half a minute to reach your phone. The list doesn't load while the assistant is off. To go back, restore the two old settings.
 
-**Your phone:** to be woken for a nudge, it needs a free Firebase project. In
+**Your phone:** to be woken for a notification, it needs a free Firebase project. In
 the Firebase console, open **Project settings**, then **Service accounts**, and
 generate a new private key. Copy `project_id`, `client_email` and `private_key`
 from the file it gives you into `.env`, each without the comma after it, and delete the
 file. The app needs a file from the same project, and [its own
-guide](https://github.com/tealamore/nudge-android#pushes) says how. Without this, nothing
-nudges you, and you only see your reminders when you open the app. If one of the three
+guide](https://github.com/tealamore/nudge-android#pushes) says how. Without this,
+you only see your reminders when you open the app. If one of the three
 is wrong, it's the same, and the app says so when you open it. `docker compose logs
 assistant` says so too.
 
@@ -119,13 +120,9 @@ docker compose exec assistant python -m assistant.new_day       # what it would 
 docker compose exec assistant python -m assistant.new_day on    # or off
 ```
 
-At 11 AM, if today's tasks add up to more than 10 hours, the app asks once which
-to move to tomorrow. That works with or without the above. It also lists what was
-finished and moved, each with an Undo.
-
 It only touches tasks assigned to you. `Bump: no` in a description keeps a task on
-its date. If more than 10 would move at once, it asks you at 11 AM, or as soon as it can
-later that day, until quiet hours begin. Without an answer they stay on their date.
+its date. If more than 10 would move at once, they all stay on their date. It doesn't tell
+you what it did. `docker compose logs --since 24h assistant` does, by each task's number in Asana.
 The minutes come from what you crossed off, never from ticked boxes.
 
 Before you turn it on, check how Asana treats one repeating task: move its date,
@@ -137,20 +134,23 @@ Everything is in the app: today's tasks, laundry, timers, **I'm free**, rest, qu
 hours and the status. [docs/web-server.md](docs/web-server.md#the-apps-calls) lists what
 it can ask for.
 
-These come by themselves. They wait in the app until you've answered them, except that a
-deadline's reminder goes away after a day, the brief after 16 hours and the evening's at midnight:
+Only these come by themselves:
 
-- **The morning brief**, when quiet hours end: today's tasks, and how many are left from yesterday.
-- **What's left**, once at 6 PM: "4 tasks are left today (95 minutes). 1 has no estimate."
-  Blocked tasks don't count. Static Day tasks do, and don't need an estimate.
-- **Deadlines**, only for a task with a set time: a day, 3 hours and an hour before.
-- **Laundry and timers**, when they're done, or once you're home if you went out.
+- **A game or a video**, once, when you've been at it for 30 minutes: "You've been playing for 30 minutes. Litter for
+  5 minutes?" More below.
+- **Laundry and timers**, when they're done, or once you're home if you went out. The laundry reminds you a few times
+  if you don't answer, and once more after a day.
 - **Problems**, like Asana not answering for half an hour.
+- **"Still on it?"**, about a chore that you said you're doing. More below. If you said that it runs by itself, like the
+  dishwasher, it's "Dishes should be done by now." after two hours.
+
+Laundry, timers and problems wait in the app until you've answered them. Nothing else asks for your attention: not a
+deadline, what's left for today, or what you could do next. Those are on your list whenever you open the app.
 
 **Dismiss** is on every question. It closes it without an answer, so nothing counts as done, moved or
 turned down, and nothing else is asked in its place. The task stays on your list and isn't suggested for
-90 minutes (`not_today_minutes`), and no other nudge comes for 45 (`nudge_gap_minutes`). Laundry isn't forgotten: it stays where it was, and reminds you once more
-2 hours later. In a game, the next break is 90 minutes away.
+90 minutes (`not_today_minutes`). Laundry isn't forgotten: it stays where it was, and reminds you once more
+2 hours later.
 
 **A new load** can go in as soon as the washer is free, also while the last one is in the dryer or waits to be put
 away. Each has its own reminders, which then say when you started that load. You don't have to wait for a reminder to
@@ -162,51 +162,38 @@ it can't tell which load you mean, it asks: you tapped **Moved to dryer** for th
 the next one is washing. The name has to be about just that, so "Buy laundry detergent" or "Clean laundry room" does nothing.
 
 Say that you want to shower first, or that you're hungry, tired or out, and nothing else asks for
-your attention until that's over: no nudge, no evening reminder and no game's ring. The same goes
-while you're doing a chore: after **Doing it**, or when you start one yourself with **Start** beside it
-in the app. Only a machine that's done, your own timers, the morning brief and the last hour
-before a set time get through.
+your attention until that's over, not even in a game. The same goes while you're doing a chore: after
+**Doing it**, or when you start one yourself with **Start** beside it in the app. Only a machine that's
+done and your own timers get through.
 
 **If a task takes longer than it should**, it asks "Still on Litter?", with **Done**, **Still going**
 and **Stop for now**. That's half the estimate late and at least 5 minutes, so after 10 minutes for a
 5-minute task and after 90 for an hour. Without an estimate it's after 30 minutes, and it's never
 later than 4 hours. Still going starts the same wait again. If you don't answer, it asks once more
-15 minutes later, and 15 minutes after that it lets go of it and nudges can come again. In quiet
-hours or a rest it asks once, without a sound.
+15 minutes later, and 15 minutes after that it lets go of it. In quiet
+hours or a rest it asks once, without a sound. If you started it at home and went out, it asks once you're back.
 
 **To see why it asked, or why it didn't**, run `docker compose logs --since 3h assistant`. It has
 a line for each question, what you answered and until when that holds the others off, and never
 a task's name.
 
-**As soon as you finish something, it tells you what's next**: "Next: Litter for 5 minutes?", with
-**Start**, **Something else**, **Not this** and **Snooze**.
+**I'm free** suggests something to do now, with **Doing it**, **Snooze**, **Not this** and **Something else**.
+Something else gives another one each time. With today's all passed over, it offers what's due in the next 7 days, and
+then says that's everything. After 15 minutes (`passed_over_minutes`) it goes through them again, today's first.
+Finishing something brings nothing new: ask when you want the next one.
 
-- **Finished in the app:** the next one is there at once. In Obsidian it takes half a minute, and in
-  Asana itself up to 10 minutes, because that's how often it's copied.
-- **You don't answer:** it asks about the same one again every 15 minutes (`nudge_again_minutes`), in place
-  of the last, so there's never more than one. If it wouldn't suggest that one any more, because you've
-  moved it to another day, blocked it or gone out, say, it picks another.
-- **Something else:** another one each time. With today's all passed over, it offers what's due in the
-  next 7 days, and then says that's everything. After 15 minutes it goes through them again, today's first.
-- **Stop for now:** it offers something 15 minutes later.
-- **Snooze:** that one comes back at its own time, also if you finish something else meanwhile.
-- **Undo:** what it offered goes away again.
+**In a game or a video**, the PC watcher sees what's in front of you. After 30 minutes of it (`play_minutes`) you get one
+ordinary notification with something from today's list to pause for, with **Doing it**, **Something else** and
+**Dismiss**. It doesn't ask how long you'll play, nothing rings, and nothing comes after it, whatever you do with it.
+Going from a video to a game and back is all one sitting, and so is a break of up to 10 minutes. After a longer one, the
+next 30 minutes start.
 
-Nothing comes in quiet hours, a rest, a game or a chore you're doing, or for a while after you say you're
-hungry, tired, out or not today. It also keeps 5 minutes away from other reminders, unless you've just
-finished something.
+- With nothing left on today's list that you can do now, it says so, and that you can take a break whenever you like.
+- In quiet hours, a rest, or while you're doing a chore, hungry, tired or out, it's skipped, and doesn't come later.
+- A video in the background while you work doesn't count ([docs/web-server.md](docs/web-server.md#the-watchers-calls)).
 
-That's once you're going. At the start of the day, or after a break, the app nudges you when
-nothing's been crossed off for 90 minutes. There's no daily limit. Every number is
-in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the
-`settings` table with the same key changes it. For example, `nudges` set
-to 0 turns all of these nudges off. [docs/bandit.md](docs/bandit.md) says how it can learn
-which nudges work.
-
-When the PC watcher sees a game, or you've watched a video for 15 minutes, the app
-asks how long instead. When that time is up it rings, and asks you to pause for one
-chore and come back. A video in the background while you work doesn't count
-([docs/web-server.md](docs/web-server.md#the-watchers-calls)).
+Every number is in `NUMBERS` in [`assistant/settings.py`](assistant/settings.py), and a row in the `settings` table with
+the same key changes it. [docs/bandit.md](docs/bandit.md) says how it can learn which suggestions work.
 
 The assistant reads Asana task names and descriptions the same way as the Obsidian
 plugin (`(20)`, `(t 120)`, `(30x2)` on a subtask, `Category:`, `Subtasks:`, `(blocked)`,
@@ -222,14 +209,14 @@ very top of a description.
 It writes to Asana only when you ask: completing or adding a task in the app, and passing on
 what you do in Obsidian (above). If Asana is down, what you completed or added is kept and
 tried until it gets there. The start of each day writes there
-too, once you turn it on, and so does moving tasks to tomorrow when you ask for it.
+too, once you turn it on.
 
 A task you add in the app is assigned to you, and due on the day it gets to Asana. The minutes
 go in its name, like `Vacuum (15)`. Without them it's on your list but never suggested. With
 `ASANA_PROJECT_GIDS` set it goes into the first of those projects, so anyone who can see that
 project can see it too.
 
-It copies Asana every 10 minutes, right before a nudge, and when you ask for it in the
+It copies Asana every 10 minutes, right before it asks "Still on it?", and when you ask for it in the
 app. Setting `ASANA_ENABLED=false` turns the whole Asana integration off: no client is
 created and nothing calls Asana.
 
@@ -258,12 +245,8 @@ what's done at home, and is never written to Asana.
 
 If you tell the app where home is, it works out whether you're there, and tells the
 assistant only "home" or "out". Where home is and where you are stay on your phone. The database
-keeps only the last word, since when, and when you last came home. A task that was offered because you
-came home is kept with that reason, like every suggestion, and the log on this PC can say that you were
-out or came home. While you're out, at-home tasks aren't suggested: not in nudges, **I'm free** or a
-game's chores. They stay on your list, and set times are still reminded of. The
-evening reminder is then about what you can do there, like "1 task is left today (10 minutes).
-3 more are for when you're home."
+keeps only the last word and since when, and the log on this PC can say that you were out or came home.
+While you're out, at-home tasks aren't suggested, by **I'm free** or in a game. They stay on your list.
 
 Which tasks are at-home ones:
 
@@ -275,31 +258,24 @@ Which tasks are at-home ones:
 The phone says it again every few hours. If it hasn't for 12 hours, or can't tell, everything is
 suggested as if you were home.
 
-**When you come home** after an hour or more, it waits 10 minutes and then offers the shortest at-home
-task that's due today, if it takes 15 minutes or less: "Welcome home. Litter for 5 minutes?" Quiet
-hours, a rest and everything else that holds nudges back hold this one back too, and the next nudge
-comes as long after it as after any other. One you haven't answered for 15 minutes makes way for it.
-
 **Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
-you're out. It does within half a minute of the phone saying that you're home, before anything else
-is offered: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. A timer you
-set while you're out, or in the 30 minutes before the phone noticed that you left, goes off as usual,
-because it may be for a parking meter. So does everything when nobody knows where you are. If the
-phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
+you're out. It does within half a minute of the phone saying that you're home: "Washer's done. It finished at 3:10 PM."
+The laundry's reminders wait too, and so do "Still on Litter?" and "Dishes should be done by now." What you start while
+you're out goes off where you are. The phone can take a few minutes to notice that you left, and until then a timer
+counts as set at home. When nobody knows where you are, everything goes off as usual. If the phone says nothing for
+12 hours, what waited goes off then, or at the end of quiet hours.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask
 (`study (30x2)` becoming `study (30)`), and laundry steps. What you cross off
 in Asana or Obsidian is noticed by comparing each sync with the one before it.
-What's next comes after each one, and the start of the day counts the
-minutes from it.
+The start of the day counts the minutes from it.
 
 ### Outside chores
 
 A task in the category `outside` isn't suggested when it's dark, or would be before it's done, or
 when there's rain, snow or a storm by then. A chance of rain counts from 50% (`rain_percent`). This
-goes for everything above too: nudges, **I'm free**, a game's chores and the evening reminder,
-which then says "1 more is outside, and it's dark." The task stays on your list, so you can still
+goes for **I'm free** and for games and videos. The task stays on your list, so you can still
 start it yourself.
 
 It needs `LATITUDE` and `LONGITUDE` in `.env` (two decimals is enough). With them it works out

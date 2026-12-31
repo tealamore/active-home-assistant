@@ -79,12 +79,14 @@ async def test_every_survives_errors():
     assert len(calls) == 3
 
 
-async def test_the_brief_mentions_open_workflows(conn):
+async def test_the_reminder_about_an_old_load(conn):
     asker = Asker(None)
     s = make_service(conn, questions=asker, workflows=Engine(asker, CHI, {"wash_minutes": 5}))
     await s.workflows.begin(conn, "laundry", NOW)
-    await s.rules_once(datetime(2026, 12, 13, 8, 30, tzinfo=CHI))
-    assert await asked(conn, "brief") == ["Good morning. Nothing is due today. Laundry: Washing, done at 12:05."]
+    await s.rules_once(NOW + timedelta(hours=23))
+    assert await asked(conn) == []
+    await s.rules_once(NOW + timedelta(hours=25))
+    assert await asked(conn) == ["Your laundry has been open for over a day. Still going?"]
 
 
 async def test_every_reports_each_crash_immediately():

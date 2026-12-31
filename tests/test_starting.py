@@ -13,7 +13,7 @@ from tests.test_app_calls import complete, listing
 from tests.test_new_day import put
 from tests.test_questions import DAY, UTC, Phone, add_tasks, check_shape, ids, labels, nudge, rows
 from tests.test_reminders import connect
-from tests.test_sessions import KINDS, Computer, now, passes, reply, ringing
+from tests.test_sessions import KINDS, Computer, how_often, now, passes, told
 
 
 @pytest.fixture(scope="module")
@@ -29,8 +29,6 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, firebase=google) as w:
         w.phone, w.pushes = Phone(w), google.pushes
         await connect(w, KINDS)
-        await put(w, "explore_percent", 0)
-        await put(w, "next_within_minutes", 0)   # finishing something brings nothing here (see test_whats_next.py)
         w.pc = Computer(w, w.http["watcher"])
         yield w
 
@@ -65,22 +63,6 @@ async def test_started_and_done(world):
     assert "Gym" not in labels(await listing(world)) and await world.phone.current() is None
     await world.tick(seconds=31)
     assert world.asana.completed == ["2"]
-
-
-async def test_nothing_else_asks_while_you_are_at_it(world):
-    """The nudge would come at 90 minutes without anything crossed off, and the evening reminder at 6 PM."""
-    await world.tick(hours=1, minutes=20)
-    q = await start(world)
-    before = await rows(world, "SELECT count(*) FROM questions")
-    for _ in range(89):
-        await world.tick(minutes=1)
-        await world.rules()
-    assert await rows(world, "SELECT count(*) FROM questions") == before
-    await world.phone.answer(q, "stop")
-    for _ in range(20):
-        await world.tick(minutes=1)
-        await world.rules()
-    assert await rows(world, "SELECT count(*) FROM questions") > before
 
 
 async def test_a_push_is_not_needed_for_what_you_did_yourself(world):
@@ -156,16 +138,6 @@ async def test_stop_for_now(world):
     await world.tick(minutes=10)
     assert await world.phone.answer(await world.phone.current(), "stop") is None
     assert await goes_on(world, 60) == [] and "Water plants" in labels(await listing(world))
-
-
-async def test_nothing_else_asks_until_it_lets_go(world):
-    await complete(world, task_gid="2")   # the clock for nudges starts here
-    await world.tick(minutes=70)
-    await start(world, "4")
-    assert len(await goes_on(world, 39)) == 2
-    assert await rows(world, "SELECT id FROM questions WHERE kind = 'nudge'") == []
-    await goes_on(world, 2)
-    assert len(await rows(world, "SELECT id FROM questions WHERE kind = 'nudge'")) == 1
 
 
 @pytest.mark.parametrize("where", ["app", "asana"])
@@ -273,7 +245,7 @@ async def test_ten_checks_at_once_ask_once(world):
     assert await rows(world, "SELECT count(*) FROM questions WHERE checks > 0") == [(1,)]
 
 
-async def test_never_finished_nudges_come_back(world):
+async def test_never_finished_it_lets_go_of_it(world):
     await start(world, "4")
     await goes_on(world, 39)
     assert await running(world) == [("Water plants",)]
@@ -401,55 +373,29 @@ async def test_a_clock_that_is_ahead(world):
 
 # ---------- in a game ----------
 
-async def test_in_a_game_it_is_the_break(world):
-    await ringing(world, "120")   # it rings now
-    q = await start(world, "4")
-    session, asked = await now(world)
-    assert (session["state"], session["ring_at"], asked["id"], q["text"]) == ("paused", None, q["id"], "Paused for Water plants")
-    await passes(world, 9)
-    assert (await now(world))[1]["id"] == q["id"]   # no ring while you're at it
-    await passes(world, 2)
-    asked = (await now(world))[1]
-    assert (asked["text"], asked["session_id"]) == ("Still on Water plants?", session["id"])
-    session, q = await reply(world, asked, "going")
-    assert (session["state"], q["text"]) == ("paused", "Paused for Water plants")
-    session, asked = await reply(world, q, "completed")
-    assert (session["state"], asked["kind"]) == ("playing", "how_long")
-
-
-async def test_another_one_during_the_break(world):
-    """Two tasks can't both be the break, and finishing the second one ends it."""
-    _, first = await reply(world, await ringing(world), "doing")
-    second = await start(world, "4")
-    assert (await world.phone.get(first["id"]))["status"] == "replaced" and len(await running(world)) == 1
-    session, asked = await reply(world, second, "completed")
-    assert (session["state"], asked["kind"]) == ("playing", "how_long")
-
-
-@pytest.mark.parametrize("then", ["doing", "shower"])
-async def test_im_free_during_the_break(world, then):
-    """It takes the place of the first one too, so only one of them asks whether you're still on it."""
-    _, first = await reply(world, await ringing(world), "doing")
-    free = (await world.phone.http.post("/v1/free", json={})).json()["question"]
-    if then == "shower":
-        free = await world.phone.answer(free, "not_this")
-    second = await world.phone.answer(free, then)
-    assert (await world.phone.get(first["id"]))["status"] == "replaced" and len(await running(world)) == 1
-    session, _ = await now(world)
-    assert (session["state"], second["session_id"]) == ("paused", session["id"])
-    if then == "shower":
-        assert (await reply(world, second, "done"))[1]["kind"] == "after_blocker"
-    else:
-        session, asked = await reply(world, second, "completed")
-        assert (session["state"], asked["kind"]) == ("playing", "how_long")
-
-
-async def test_a_game_opened_afterwards_waits(world):
-    q = await start(world)
+@pytest.mark.parametrize("told_first", [False, True])
+async def test_a_task_started_in_a_game(world, told_first):
+    """It takes the place of the notification, or none comes while you're at it. "Still on it?" comes as always."""
     await world.pc.open()
-    await passes(world, 30)
-    assert (await now(world))[1]["id"] == q["id"]
-    await world.phone.answer(q, "completed")
-    await passes(world, 1)
-    r = (await world.phone.http.get("/v1/current")).json()
-    assert r["question"]["kind"] == "how_long"
+    await passes(world, 30 if told_first else 29)
+    before = await how_often(world)
+    q = await start(world, "4")
+    await passes(world, 9)
+    session, showing = await now(world)
+    assert (session["state"], showing["id"], q["text"]) == ("playing", q["id"], "Doing: Water plants")
+    await passes(world, 2)
+    showing = (await now(world))[1]
+    assert (showing["text"], showing["session_id"]) == ("Still on Water plants?", None)
+    await world.phone.answer(showing, "completed")
+    await passes(world, 60)
+    assert (await now(world))[1] is None and await how_often(world) == before == int(told_first)
+
+
+async def test_im_free_in_a_game(world):
+    """What you ask for yourself has all of its choices, and one of the two is open at a time."""
+    first = await world.phone.answer(await told(world), "doing")
+    free = (await world.phone.http.post("/v1/free", json={})).json()["question"]
+    assert ids(free) == ["doing", "snooze", "not_this", "another"]
+    second = await world.phone.answer(free, "doing")
+    assert (await world.phone.get(first["id"]))["status"] == "replaced" and len(await running(world)) == 1
+    assert (await now(world))[1]["id"] == second["id"]

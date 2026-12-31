@@ -288,3 +288,8 @@ async def test_each_model_has_its_own_cache(conn):
     await timing.resolve(conn, i, "ignored", NOW)
     assert timing.model.n_updates == 1 and choice.model.n_updates == 0
     assert (await loaded(conn, "choice")).model.n_updates == 0
+
+
+def test_there_are_only_two_models():
+    with pytest.raises(ValueError):
+        Learner("mood", ENC, prior)

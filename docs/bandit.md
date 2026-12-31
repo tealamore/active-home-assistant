@@ -1,8 +1,14 @@
-# Learned nudges: the Thompson sampling design
+# Learned suggestions: the Thompson sampling design
 
-Status: built (#31). It runs in shadow mode by default: the rules decide and
-the models learn. The app's settings put the models in charge (**learned**) or turn
-them off (**rules**). This document is the reference for how it works.
+Status: built (#31). It runs in shadow mode by default: the rules pick and
+the model learns. The app's settings put the model in charge (**learned**) or turn
+it off (**rules**). This document is the reference for how it works.
+
+**The timing model is retired.** Nothing nudges by itself any more: a suggestion comes when you ask for one, and once,
+30 minutes into a game or video ([`assistant/sessions.py`](../assistant/sessions.py)). So there's no moment left to
+learn, and only the choice model is asked. What's said about timing below is the design that ran until then. Its
+decisions stay in the log as they were, and one that was still open stays without an outcome.
+
 For chores outside, a plain rule comes first
 ([`assistant/possible.py`](../assistant/possible.py)): never in the dark, or with rain, snow or a
 storm before they'd be done.
@@ -11,9 +17,7 @@ storm before they'd be done.
 
 The first suggestion rule was a set of guesses written down as constants: only
 between 13:00 and 21:00, only after 2 hours of silence, at most 2 a day, and pick a
-task at random weighted by 60 / minutes. Today's
-([`assistant/nudge.py`](../assistant/nudge.py)) are guesses too: when nothing's been
-crossed off for 90 minutes, and then every hour. Each guess is reasonable, but none of them is
+task at random weighted by 60 / minutes. Each guess is reasonable, but none of them is
 learned from what actually happens when a nudge arrives.
 
 This design replaces those guesses with two small Bayesian models that learn
@@ -25,10 +29,9 @@ starting beliefs, and they drift as evidence comes in.
 
 **Learned:**
 
-- **Timing:** at a given moment, is it worth sending a suggestion at all?
-  This replaces the 90 minutes.
-- **Choice:** which task to suggest, for nudges, I'm free and
-  Something else. This replaces the 60 / minutes weighted pick.
+- **Choice:** which task to suggest, for I'm free, Something else and the
+  notification in a game or video. This replaces the 60 / minutes weighted pick.
+- **Timing** (retired): at a given moment, is it worth sending a suggestion at all?
 
 **Stays a hard rule** (a promise to the user, not a guess, so the models can
 never explore past it):
@@ -36,44 +39,36 @@ never explore past it):
 | Constraint | Why it stays hard |
 | --- | --- |
 | Quiet hours | Nothing proactive is sent, ever. The models are not even asked. |
-| Rest mode | Only critical deadlines get through. |
-| Spacing floor, 45 minutes between nudges (`nudge_gap_minutes`) | Stops exploration from sending two in a row, and bounds the worst case of a model that has learned something wrong. Spacing above the floor is learned. |
+| Rest mode | The same. |
+| When a suggestion comes | You ask for it, or it's the one notification of a game or video. |
 | What you answered | Not today means "not again today"; Snooze means "not for a while"; Something else means "not until I've seen the rest". |
 | Pickability (`blocked`, `Early: no`, `Gap:`, pinned, due window) | These are the user's own markers on the task. |
 | What can't be done now: at home while you're out, outside in the dark or in bad weather | You asked for it, and there's nothing to learn from mowing in the snow. This was a lean at first (the priors below still have it), which let a model that explores suggest it now and then. |
 
-**Not in scope, unchanged:** deadlines, the morning brief and stale workflows
-([`assistant/rules.py`](../assistant/rules.py)). They are commitments with fixed times, not
-suggestions. Learning the timing of the 24-hour heads-up is a possible later
-step once the suggestion models have proved themselves.
+**Not in scope:** a load of laundry that's been open for over a day
+([`assistant/rules.py`](../assistant/rules.py)), timers, and every other reminder.
 
 ### The engine rules
 
-The names are what the `rule` column of `suggestions` holds, `r1` with how long before: `r1:24h`,
-`r1:3h` or `r1:1h`. They're checked every 5 minutes, and one goes out at a time.
+The names are what the `rule` column of `suggestions` holds.
 
-| Rule | What you get | When | 45 minutes apart |
-| --- | --- | --- | --- |
-| `r1` | A deadline, for a task with a set time | A day, 3 hours and an hour before | Only the one a day before. The other two are critical |
-| `r2` | How many of today's tasks are left, and their minutes | Once a day, from 6 PM | Exempt |
-| `r3` | The morning brief: today's tasks, and what's running, like laundry | Once a day, when quiet hours end | Exempt |
-| `r4` | Retired in #66. It suggested a random task in the afternoon | Never | |
-| `r5` | "Still going?" for something like laundry | Once, after it's been open for a day | Yes |
+| Rule | What you get | When |
+| --- | --- | --- |
+| `nudge` | A suggestion in a game or video | Once, 30 minutes in |
+| `free` | A suggestion you asked for, or what Something else brought | When you ask |
+| `r5` | "Still going?" for laundry | Once, after it's been open for a day |
 
-Old rows can mean something else: before #66, `r2` was a list of late tasks at 10 AM, and before #69,
-`r1:9`, `r1:18` and `r1:eve` were for tasks with only a date.
-
-What took the place of `r4` is the nudge in `nudge.py`. It isn't one of these rules: its rows say
-`nudge`, and it has limits of its own (above).
+Old rows can hold more: `nudge` was also for when nothing had been crossed off for 90 minutes, for what came after
+finishing something and for coming home, `app` for a game's ring, `r1` for deadlines (with how long before: `r1:24h`,
+`r1:3h` or `r1:1h`), `r2` for how many tasks were left at 6 PM, `r3` for the morning brief, and `r4` for a random task
+in the afternoon. Before #66, `r2` was a list of late tasks at 10 AM, and before #69, `r1:9`, `r1:18` and `r1:eve`
+were for tasks with only a date.
 
 "Nudges sent today" and "minutes since the last one" count `nudge`, `r1` (the one a day before) and
 `r5`. Until #78 they left out `nudge` itself and counted the brief and the evening reminder, so
 the decisions logged before that have those two wrong. They stay as they are, and fade like the rest.
 
 ## The two decisions
-
-45 minutes after you last crossed something off, at 90 minutes, and then every
-hour, `nudge.py` asks [`assistant/decide.py`](../assistant/decide.py) two questions.
 
 ### 1. Choice: which task
 
@@ -86,51 +81,16 @@ same sample, and take the highest. That is Thompson sampling: a unit we are
 unsure about sometimes scores high and gets tried, and a unit we know is
 rejected rarely does.
 
-Used by nudges, I'm free and Something else.
+Used by I'm free, Something else and the notification in a game or video.
 
-### 2. Timing: send it now or wait
+### 2. Timing: send it now or wait (retired)
 
 Input: the context plus the unit that the choice model just picked.
 
-The timing model predicts the value of sending this nudge now, on a scale where
-not sending is worth 0. Draw a sample of its weights and send when
-`sample . x > interruption_cost` (a setting, default 0). So the question is
-"would sending this beat silence?", and the threshold is a knob for "fewer,
-better nudges" that needs no retraining.
-
-The task is picked first so that the timing decision can see it: "an outdoor
-task, and it is dark" is a reason to wait, not only a reason to pick something
-else.
-
-I'm free and Something else skip the timing decision: the user asked.
-
-### What's next isn't a timing decision
-
-Finishing something brings the next task at once, and one without an answer is asked again every 15
-minutes ([`assistant/whats_next.py`](../assistant/whats_next.py)). The user asked for exactly that, so
-there's nothing to learn about the moment, and the 45 minutes between nudges don't apply:
-
-- **After finishing something** the choice model picks the task and learns from the answer, as for I'm
-  free. Nothing is logged for timing, and nothing is tried on purpose.
-- **Asking again** isn't a decision at all, since it's the same task. The answer, or completing it within
-  3 hours of the first time, counts for the first time.
-
-Logging each time as a decision instead would teach the timing model, from some 40 unanswered ones on a
-day away from the phone, never to nudge. What's left for timing is the first nudge of the day and
-after a break. That's far fewer decisions than before, so it learns more slowly.
-
-"Nudges sent today" and "minutes since the last one" count each first time, not the times it's asked
-again. In learned mode the starting belief that nudges should be 2 hours apart then still counts for the
-first one after a short break, so that one can come later than the rules would send it.
-
-### Decision slots
-
-Asking every 30 seconds would add up to far more exploration than intended, so each
-of those moments is decided once (`nudge_decided` in the settings table), and the
-log takes at most one timing decision per **30-minute slot** (slot start = UTC time
-floored to 30 minutes). A restart can't decide twice, because the insert conflicts.
-
-Deadlines keep their own timing.
+The timing model predicted the value of sending this nudge now, on a scale where
+not sending is worth 0: draw a sample of its weights and send when
+`sample . x > interruption_cost`. The task was picked first so that the timing
+decision could see it. The log took at most one timing decision per 30-minute slot.
 
 ## Model choice
 
@@ -393,7 +353,6 @@ How each failure is handled:
   update the decision `WHERE resolved_at IS NULL`, and apply the update only if
   that changed a row. An answer and the window event racing each other,
   or the scheduler delivering an event twice, resolve once.
-- **No double deciding.** The unique slot index (above).
 - **A crash between send and log** can't happen: the decision row, the
   `suggestions` row, the question in the app and the reward event are written in
   one transaction.
@@ -409,7 +368,7 @@ How each failure is handled:
 
 ## Decision log
 
-Every decision is logged, including timing "wait" decisions (about 30 a day),
+Every decision is logged. The old timing ones include "wait" (about 30 a day),
 which have no reward but show when the model held back. Together with
 `suggestions` this answers, in SQL:
 
@@ -437,20 +396,10 @@ adding them later starts with real history.
 **What a nudge adds.** The `nudge_log` view puts each decision to nudge or wait next to
 how much got crossed off in the 45 minutes after it.
 
-## The shared decide step
-
-[`assistant/decide.py`](../assistant/decide.py) answers one question for the app's
-nudges: given these tasks and this moment, nudge or wait, which task, and how likely
-was that choice? The rules or the models answer it, and the caller can't tell which.
-The rules do something else on purpose about 1 time in 10 (`explore_percent`), so the
-log has something to compare them with.
-
 ## Exploration safety
 
-The hard constraints above bound what exploration can do: at worst it sends
-a reasonable nudge every 45 minutes at moments the user wouldn't have chosen,
-never during quiet hours or rest, and never a dismissed task. There's no limit
-for the whole day (there was one of 6). Beyond that:
+The hard constraints above bound what exploration can do: at worst it suggests
+a task that you'd rather not do, and never one that you dismissed. Beyond that:
 
 - **Scores are clipped** to [-2, 2] before comparing, so one odd feature value
   can't dominate.
@@ -458,16 +407,12 @@ for the whole day (there was one of 6). Beyond that:
   compute or categories mapped through the frozen vocabulary, so text from
   Asana can't create features or reach the model as anything but a vocabulary
   lookup.
-- **Exploration scale `v`** and **`interruption_cost`** are settings, so too
-  many or too few nudges can be fixed without code.
 - **Kill switch:** the app's settings set `nudge_engine` to `rules`, `shadow`
   (the default) or `bandit`, which the app calls learned. `rules` logs nothing. The rules code stays in place until the bandit has
   run for a while.
-- **Knobs** in the settings table: `interruption_cost` (default 0, clamped to
-  [-1, 1]; higher means fewer, surer nudges) and `exploration_scale`
-  (default 1, clamped to [0.1, 3]).
+- **A knob** in the settings table: `exploration_scale` (default 1, clamped to [0.1, 3]).
 - **Any exception** in the bandit path is reported and falls back to the rule
-  engine for that run. A model bug can cost a suggestion, never a deadline.
+  engine for that run.
 
 ## Evaluation
 
@@ -507,13 +452,10 @@ for the whole day (there was one of 6). Beyond that:
    weighted pick's probability as the propensity) and learn from its outcome.
    The rules' choices aren't the models', so shadow learning is approximate,
    but it builds the log and checks the plumbing with no visible change.
-2. **Live** (**learned** in the app's settings). The choice model picks for nudges,
-   I'm free and Something else, from the same pool the rules use. The timing model
-   decides whether to nudge, inside the hard limits. Every 'wait' and 'send' is
-   logged. Choice and timing go live together, with one switch,
-   rather than in two stages.
-3. **Clean up.** Once it has run well for a few weeks, remove the rules' 90 minutes
-   and the weighted pick, and keep `rules` mode only as the fallback path.
+2. **Live** (**learned** in the app's settings). The choice model picks, from the
+   same pool the rules use.
+3. **Clean up.** Once it has run well for a few weeks, remove the weighted pick, and
+   keep `rules` mode only as the fallback path.
 
 Each step is a settings change, and each can be reverted the same way.
 
@@ -530,7 +472,7 @@ Built in PRs 32 to 36 for #31:
 | Decision log, rewards, persistence | `assistant/bandit/store.py`, `006_bandit.sql` |
 | Priors | `assistant/bandit/priors.py` |
 | Raw context | `assistant/bandit/context.py` |
-| Shadow and live engine | `assistant/bandit/shadow.py`, called from `assistant/decide.py`, `assistant/rules.py` and `assistant/questions.py` |
+| Shadow and live engine | `assistant/bandit/shadow.py`, called from `assistant/rules.py` and `assistant/questions.py` |
 | Switch | `PUT /v1/settings` (`assistant/web/controls.py`) |
 | Report | `scripts/bandit_report.sql` |
 
@@ -538,7 +480,4 @@ Built in PRs 32 to 36 for #31:
 
 - Is the 3-hour reward window right? A longer window catches more delayed
   completions but credits nudges for things that would have happened anyway.
-- Should Snooze count as slightly positive for timing instead (you engaged),
-  rather than slightly negative?
-- Should the timing model eventually also learn the 24-hour deadline
-  heads-up (R1 normal), or should deadlines stay fixed forever?
+- Is it worth keeping what's left of the timing model (its rewards and prior, and `should_send`), or should that go too?

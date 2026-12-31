@@ -1,8 +1,7 @@
-"""Shadow mode against real Postgres and the real rules: what gets logged for a nudge
-and for I'm free, how each response becomes a reward, the end-of-window check, the
-nudge_engine switch, and that a bandit failure never costs a nudge.
+"""Shadow mode against real Postgres and the real rules: what gets logged for a suggestion,
+how each response becomes a reward, the end-of-window check, the nudge_engine switch,
+and that a bandit failure never costs a suggestion.
 Also the priors (do they reproduce the rules?) and the raw context."""
-import random
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -10,12 +9,13 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pytest
 
-from assistant import decide, pick, rules, scheduler, settings, weather
+from assistant import scheduler, settings, weather
 from assistant.bandit import priors, shadow
 from assistant.bandit.context import base_context, unit_context
 from assistant.bandit.features import Encoder
 from assistant.bandit.model import LinearTS
-from assistant.bandit.shadow import Bandit, slot_start
+from assistant.bandit.shadow import Bandit
+from assistant.chore import BY_ITSELF
 from assistant.pick import Unit
 from assistant.questions import Answer, Questions
 from tests.helpers import add_task, sub
@@ -58,37 +58,28 @@ async def setup(conn):
 
 
 async def suggest(conn, bandit, now=None) -> int:
-    """Nudge now, as nudge.py does. Returns the suggestion's id."""
-    now = now or at(15)
-    units, ahead = await pick.candidates(conn, now, CHI)
-    decision = await decide.decide(conn, now, units, ahead, True, bandit=bandit, rng=random.Random(1))
-    assert decision.nudge
-    cur = await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at, task_id) VALUES ('nudge', %s, %s, %s)"
-                             " RETURNING id", (decision.unit.subject_key, now, decision.unit.task["id"]))
-    sid = (await cur.fetchone())["id"]
-    await bandit.log_nudge(conn, decision, now, sid)
-    return sid
+    """Suggest something, as 30 minutes into a game. Returns the suggestion's id."""
+    assert await app(bandit).suggest(conn, now or at(15), "break", rule=BY_ITSELF) is not None
+    cur = await conn.execute("SELECT max(id) AS id FROM suggestions")
+    return (await cur.fetchone())["id"]
 
 
 def app(bandit) -> Questions:
-    return Questions(CHI, None, None, bandit, None)
+    return Questions(CHI, None, None, bandit)
 
 
 # ---------- what gets logged ----------
 
-async def test_a_nudge_logs_timing_and_choice_with_context(conn, setup):
+async def test_a_suggestion_is_logged_with_its_context(conn, setup):
     tid, bandit, reporter = setup
     sid = await suggest(conn, bandit)
-    rows = await decisions(conn)
-    assert [(d["model"], d["mode"], d["suggestion_id"], d["task_id"]) for d in rows] == \
-        [("timing", "shadow", sid, tid), ("choice", "shadow", sid, tid)]
-    timing, choice = rows
+    (choice,) = await decisions(conn)
+    assert (choice["model"], choice["mode"], choice["suggestion_id"], choice["task_id"]) == ("choice", "shadow", sid, tid)
     assert choice["propensity"] == 1.0 and choice["mean_score"] is not None
-    assert timing["action"] == "send" and timing["slot_start"] == at(15)
     raw = await context_of(conn, choice["id"])
     assert raw["category"] == "outside" and raw["minutes"] == 20 and raw["local_hour"] == 15.0
     assert raw["daylight_known"] == 1.0 and raw["dark"] == 0.0 and raw["forecast_fresh"] == 0.0
-    # The nudge being logged doesn't count as its own fatigue.
+    # The one being logged doesn't count as its own fatigue.
     assert "precip_prob_3h" not in raw and "minutes_since_nudge" not in raw and raw["nudges_today"] == 0
     cur = await conn.execute("SELECT due_at, payload FROM scheduled_events WHERE kind = %s", (shadow.EVENT,))
     event = await cur.fetchone()
@@ -97,21 +88,12 @@ async def test_a_nudge_logs_timing_and_choice_with_context(conn, setup):
     assert reporter.reports == []
 
 
-async def test_free_logs_a_choice_but_no_timing(conn, setup):
+async def test_the_chance_of_the_weighted_pick(conn, setup):
     _, bandit, _ = setup
     await add_task(conn, "Sweep (10)", due="2026-12-14", category="home")
     assert await app(bandit).free(conn, at(9)) is not None
-    rows = await decisions(conn)
-    assert [d["model"] for d in rows] == ["choice"]
-    assert 0 < rows[0]["propensity"] < 1   # the weighted pick's own probability
-
-
-async def test_reminders_are_not_logged(conn, setup):
-    _, bandit, _ = setup
-    await add_task(conn, "Essay (60)", due_at=at(16))
-    chosen = await rules.run_once(conn, app(bandit), at(15), CHI)
-    assert chosen.family == "r1"
-    assert await decisions(conn) == []
+    (choice,) = await decisions(conn)
+    assert 0 < choice["propensity"] < 1
 
 
 async def test_engine_rules_logs_nothing_and_bad_values_fall_back(conn, setup):
@@ -139,22 +121,30 @@ async def test_a_bandit_failure_never_costs_the_nudge(conn, setup, monkeypatch):
 
 # ---------- responses ----------
 
-@pytest.mark.parametrize("outcome,timing_reward,choice_reward", [
-    ("done", 1.0, 1.0), ("dismissed", -1.0, -1.0), ("snoozed", -0.25, 0.25),
-])
-async def test_an_answer_resolves_both_decisions(conn, setup, outcome, timing_reward, choice_reward):
+@pytest.mark.parametrize("outcome, reward", [("done", 1.0), ("dismissed", -1.0), ("snoozed", 0.25)])
+async def test_an_answer_resolves_it(conn, setup, outcome, reward):
     _, bandit, _ = setup
     sid = await suggest(conn, bandit)
     await bandit.resolve_suggestion(conn, sid, outcome, at(15, 5))
-    timing, choice = await decisions(conn)
-    assert (choice["outcome"], choice["reward"]) == (outcome, choice_reward)
-    assert (timing["outcome"], timing["reward"]) == (outcome, timing_reward)
-    assert bandit.learners["choice"].model.n_updates == 1 and bandit.learners["timing"].model.n_updates == 1
+    (choice,) = await decisions(conn)
+    assert (choice["outcome"], choice["reward"]) == (outcome, reward)
+    assert bandit.learners["choice"].model.n_updates == 1
 
     # The window event later finds nothing open; a second answer changes nothing.
     await shadow.Bandit(CHI).reward_handler()(conn, {"payload": {"suggestion_id": sid}}, False, at(18, 20))
     await bandit.resolve_suggestion(conn, sid, "done", at(15, 6))
-    assert [d["outcome"] for d in await decisions(conn)] == [outcome, outcome]
+    assert [d["outcome"] for d in await decisions(conn)] == [outcome]
+
+
+async def test_a_timing_decision_from_before_the_update_stays_as_it_is(conn, setup):
+    """Its window ends after it. That model isn't there any more."""
+    _, bandit, reporter = setup
+    sid = await suggest(conn, bandit)
+    await conn.execute("INSERT INTO bandit_decisions (model, mode, made_at, slot_start, encoder_version, action, propensity, suggestion_id)"
+                       " VALUES ('timing', 'shadow', %s, %s, 1, 'send', 1, %s)", (at(15), at(15), sid))
+    assert await bandit.resolve_suggestion(conn, sid, "done", at(15, 5)) == 1
+    assert {d["model"]: d["outcome"] for d in await decisions(conn)} == {"choice": "done", "timing": None}
+    assert reporter.reports == []
 
 
 async def test_something_else_logs_the_new_pick(conn, setup):
@@ -180,14 +170,14 @@ async def test_completed_within_the_window(conn, setup):
     tid, bandit, _ = setup
     sid = await suggest(conn, bandit)
     await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (at(17, 30), tid))
-    assert await window_end(conn, bandit, sid) == {"choice": ("completed", 1.0), "timing": ("completed", 1.0)}
+    assert await window_end(conn, bandit, sid) == {"choice": ("completed", 1.0)}
 
 
 async def test_completed_after_the_window_counts_as_ignored(conn, setup):
     tid, bandit, _ = setup
     sid = await suggest(conn, bandit)
     await conn.execute("UPDATE tasks SET completed_at = %s WHERE id = %s", (at(18, 5), tid))
-    assert await window_end(conn, bandit, sid) == {"choice": ("ignored", None), "timing": ("ignored", -0.25)}
+    assert await window_end(conn, bandit, sid) == {"choice": ("ignored", None)}
     assert bandit.learners["choice"].model.n_updates == 0   # no choice signal from being ignored
 
 
@@ -195,7 +185,7 @@ async def test_a_deleted_task_is_void(conn, setup):
     tid, bandit, _ = setup
     sid = await suggest(conn, bandit)
     await conn.execute("DELETE FROM tasks WHERE id = %s", (tid,))
-    assert await window_end(conn, bandit, sid) == {"choice": ("void", None), "timing": ("void", None)}
+    assert await window_end(conn, bandit, sid) == {"choice": ("void", None)}
 
 
 @pytest.mark.parametrize("payload", [{}, {"suggestion_id": "1"}, {"suggestion_id": True}, {"suggestion_id": 999}])
@@ -207,20 +197,11 @@ async def test_window_event_with_bad_payload_does_nothing(conn, setup, payload):
 
 async def test_window_event_runs_through_the_scheduler_after_a_restart(conn, setup):
     _, bandit, _ = setup
-    sid = await suggest(conn, bandit)
+    await suggest(conn, bandit)
     restarted = Bandit(CHI, CHICAGO)   # fresh process: models load from the database
     fired = await scheduler.tick(conn, {shadow.EVENT: restarted.reward_handler()}, at(23), CHI)
     assert fired == 1
     assert {d["outcome"] for d in await decisions(conn)} == {"ignored"}
-    assert restarted.learners["timing"].model.n_updates == 1
-    _ = sid
-
-
-# ---------- slots ----------
-
-@pytest.mark.parametrize("minute,expected", [(0, 0), (29, 0), (30, 30), (59, 30)])
-def test_slot_start(minute, expected):
-    assert slot_start(at(15, minute)) == at(15, expected)
 
 
 # ---------- the raw context ----------
@@ -245,7 +226,7 @@ async def test_base_context_fatigue_counts_today_only(conn):
 @pytest.mark.parametrize("rule, counts", [("nudge", True), ("r1:24h", True), ("r5", True), ("r2", False), ("r3", False),
                                           ("free", False), ("app", False)])
 async def test_what_counts_as_a_nudge(conn, rule, counts):
-    """Not the brief and the evening's, which come every day, nor what you asked for yourself."""
+    """Not what you asked for yourself, nor the brief and the evening's, which came every day before they went."""
     await conn.execute("INSERT INTO suggestions (rule, subject_key, sent_at) VALUES (%s, 'a', %s)", (rule, at(8)))
     raw = await base_context(conn, at(9), CHI, None)
     assert (raw["nudges_today"], raw.get("minutes_since_nudge")) == ((1, 60.0) if counts else (0, None))

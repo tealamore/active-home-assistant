@@ -7,14 +7,14 @@ from uuid import uuid4
 
 import pytest
 
-from assistant import scheduler, updates, views
+from assistant import scheduler, settings, updates, views
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_home import is_home
 from tests.test_new_day import put
-from tests.test_questions import DAY, Phone, rows
+from tests.test_questions import DAY, UTC, Phone, rows
 from tests.test_reminders import connect
-from tests.test_sessions import KINDS
+from tests.test_sessions import KINDS, Computer
 
 MACHINES = ["timer", "workflow"]
 
@@ -59,7 +59,6 @@ async def passes(world, minutes: int, every: int = 10) -> None:
 
 
 async def goes_out(world) -> None:
-    """Well after the last timer you set."""
     await world.tick(minutes=30)
     await is_home(world, False)
 
@@ -102,10 +101,10 @@ async def test_a_timer_and_a_washer_wait_until_you_are_home(world, caplog):
 
 async def test_one_started_while_you_are_out_goes_off_there(world):
     await is_home(world, False)
-    await timer(world, 20, "Parking")
+    await timer(world, 20, "Pasta")
     await laundry(world)   # at a laundromat
     await passes(world, 60)
-    assert await said(world) == ["Timer: Parking", "Washer's done."]
+    assert await said(world) == ["Timer: Pasta", "Washer's done."]
 
 
 @pytest.mark.parametrize("at_home", [None, True])
@@ -116,10 +115,10 @@ async def test_it_goes_off_as_usual_unless_you_are_known_to_be_out(world, at_hom
     assert await said(world) == ["Timer: Water"]
 
 
-@pytest.mark.parametrize("before, waits", [(3, False), (29, False), (30, True), (45, True)])
-async def test_a_timer_set_just_before_the_phone_noticed_that_you_left(world, before, waits):
-    """It may be for a parking meter. The laundry is at home whenever you start it."""
-    await timer(world, 60, "Meter")
+@pytest.mark.parametrize("before", [0, 1, 29, 45])
+async def test_a_timer_set_just_before_you_leave_waits_too(world, before):
+    """Whatever you set at home is for when you're home, also in the last minute."""
+    await timer(world, 60)
     await laundry(world)
     await passes(world, before, 1)
     await is_home(world, False)
@@ -127,18 +126,10 @@ async def test_a_timer_set_just_before_the_phone_noticed_that_you_left(world, be
     await is_home(world, None)   # it loses track for a moment, and that isn't leaving again
     await is_home(world, False)
     await passes(world, 60, 1)
-    assert await said(world) == ([] if waits else ["Timer: Meter"])
-
-
-async def test_a_timer_set_after_you_left_without_a_signal(world):
-    """The phone could only say it later."""
-    left = world.clock.now
-    await world.tick(minutes=5)
-    await timer(world, 60, "Meter")
-    await world.tick(minutes=15)
-    await is_home(world, False, since=left)
-    await passes(world, 60, 1)
-    assert await said(world) == ["Timer: Meter"]
+    assert await said(world) == [] and world.pushes == []
+    await is_home(world, True)
+    await world.tick(seconds=30)
+    assert await said(world) == ["Timer: Water. It went off at 4:00 PM.", "Washer's done. It finished at 4:00 PM."]
 
 
 async def test_when_nobody_knew_where_you_were(world):
@@ -192,9 +183,9 @@ async def test_many_at_once(world):
     for i in range(25):
         await timer(world, 40, f"Pot {i:02}")
     await goes_out(world)
-    await timer(world, 30, "Parking")
+    await timer(world, 30, "Pasta")
     await passes(world, 30)
-    assert await said(world) == ["Timer: Parking"]
+    assert await said(world) == ["Timer: Pasta"]
     await is_home(world, True)
     await world.tick(seconds=30)
     await world.tick(seconds=30)
@@ -300,71 +291,190 @@ async def test_in_quiet_hours(world):
     assert len(await said(world)) == 2
 
 
-@pytest.mark.parametrize("answered", [False, True])
-async def test_the_alarm_comes_before_the_offer(world, answered):
-    """The phone says late that you came home, so the offer is due at the same moment."""
+async def test_coming_home_brings_only_what_waited_for_you(world):
     await connect(world, [*KINDS, *MACHINES])
-    await put(world, "explore_percent", 0)
     await laundry(world)
-    left = world.clock.now
-    await is_home(world, False)
-    world.clock.advance(minutes=120)
-    await is_home(world, True, since=left + timedelta(minutes=100))
-    came = []
-    for minute in range(1, 21):
-        await world.tick(minutes=1)
-        for text, in (await rows(world, "SELECT text FROM questions ORDER BY created_at"))[len(came):]:
-            came.append((minute, text))
-        if answered and came and minute == 3:
-            await answer(world, "hang")   # a step you finish, so it says what's next
-    assert came[0] == (1, "(late, server was down) Washer's done.")   # the clock jumped
-    assert came[1] == ((4, "Next: Litter for 5 minutes?") if answered else (6, "Welcome home. Litter for 5 minutes?"))
-
-
-async def asked_since(world, minutes: int) -> list[tuple[int, str]]:
-    """Whatever comes in the next minutes, and in which one."""
-    seen = {id for id, in await rows(world, "SELECT id FROM questions")}
-    came = []
-    for minute in range(1, minutes + 1):
-        await world.tick(minutes=1)
-        for id, text in await rows(world, "SELECT id, text FROM questions ORDER BY created_at"):
-            if id not in seen:
-                seen.add(id)
-                came.append((minute, text))
-    return came
-
-
-async def test_the_alarm_comes_before_one_you_did_not_answer(world):
-    """A nudge is asked again after 15 minutes. Not together with what waited for you."""
-    world.asana.add("2", "Call mom (10)", due_on=DAY)
-    await world.sync()
-    await connect(world, [*KINDS, *MACHINES])
-    await put(world, "explore_percent", 0)
-    await laundry(world)
-    await is_home(world, False)
+    await timer(world, 90)
+    await goes_out(world)
     await passes(world, 90, 5)
-    assert (await rows(world, "SELECT count(*) FROM questions WHERE kind = 'nudge'"))[0][0] > 1
+    assert await said(world) == [] and world.pushes == []
     await is_home(world, True)
-    came = await asked_since(world, 20)
-    assert came[0] == (1, "Washer's done. It finished at 4:00 PM.")
-    assert len(came) > 1 and came[1][0] >= 6
+    await passes(world, 25)
+    assert await said(world) == ["Timer: Water. It went off at 4:30 PM.", "Washer's done. It finished at 4:00 PM."]
+    assert await rows(world, "SELECT count(*) FROM questions WHERE kind = 'nudge'") == [(0,)]
 
 
-async def test_the_alarm_comes_before_what_is_next(world):
-    """You crossed something off in Asana just as you came in."""
-    world.asana.add("2", "Text Sam (2)", due_on=DAY)
+# ---------- a chore you started at home ----------
+
+async def start(world, gid="1") -> dict:
+    r = await world.phone.http.post("/v1/starts", json={
+        "id": str(uuid4()), "task_gid": gid, "subtask": None, "block_minutes": None, "started_at": world.clock.now.strftime(UTC)})
+    assert r.status_code == 200, r.text
+    return r.json()["question"]
+
+
+async def machine_runs(world) -> None:
+    """You start the dishwasher and say so. Two hours, unless you hear otherwise."""
+    world.asana.add("9", "Dishes (10)", due_on=DAY)
     await world.sync()
+    assert await world.phone.answer(await start(world, "9"), "running") is None
+
+
+async def chore_said(world) -> list[tuple]:
+    """What's been asked about it, as the phone is told."""
+    pushed = [p["data"]["id"] for p in world.pushes if p["data"]["type"] == "question"]
+    return [tuple(r) for r in await rows(world, "SELECT text, alert FROM questions WHERE id::text = ANY(%s) ORDER BY created_at", pushed)]
+
+
+STILL = ("Still on Litter?", "normal")
+DISHES = ("Dishes should be done by now.", "normal")
+
+
+@pytest.fixture
+async def chores(world):
     await connect(world, [*KINDS, *MACHINES])
-    await put(world, "explore_percent", 0)
-    await laundry(world)
-    await is_home(world, False)
-    assert (await world.phone.http.put("/v1/rest", json={"minutes": 70})).status_code == 200   # no other nudge meanwhile
-    await passes(world, 70)
-    world.asana.tasks["2"].update(completed=True, completed_at=world.clock.now.isoformat())
-    await world.sync()
-    await is_home(world, True)
-    came = await asked_since(world, 8)
-    assert came[0] == (1, "Washer's done. It finished at 4:00 PM.") and came[1] == (6, "Next: Litter for 5 minutes?")
+    return world
+
+
+async def test_still_on_it_waits_until_you_are_home(chores):
+    q = await start(chores)
+    await is_home(chores, False)
+    await passes(chores, 300)
+    assert await chore_said(chores) == []
+    assert (await chores.phone.current())["id"] == q["id"]   # it still says what you're doing
+    await is_home(chores, True)
+    await chores.tick(seconds=30)
+    assert await chore_said(chores) == [STILL]
+    for _ in range(40):
+        await chores.tick(minutes=1)
+    assert await chore_said(chores) == [STILL, STILL]   # once more, and then it lets go of it
+    assert await chores.phone.current() is None
+
+
+async def test_the_second_time_waits_too(chores):
+    await start(chores)
+    await chores.tick(minutes=10)
+    assert await chore_said(chores) == [STILL]
+    await is_home(chores, False)
+    await passes(chores, 120)
+    assert await chore_said(chores) == [STILL]
+    await is_home(chores, True)
+    await chores.tick(seconds=30)
+    assert await chore_said(chores) == [STILL, STILL]
+
+
+async def test_still_going_while_you_are_out_is_still_about_home(chores):
+    await start(chores)
+    await chores.tick(minutes=10)
+    await is_home(chores, False)
+    await chores.phone.answer(await chores.phone.current(), "going")
+    await passes(chores, 60)
+    assert await chore_said(chores) == [STILL]
+    await is_home(chores, True)
+    await chores.tick(seconds=30)
+    assert await chore_said(chores) == [STILL, STILL]
+
+
+async def test_done_by_now_waits_until_you_are_home(chores):
+    await machine_runs(chores)
+    await goes_out(chores)
+    await passes(chores, 180)
+    listed = (await chores.phone.http.get("/v1/questions?status=open")).json()["questions"]
+    assert (await chore_said(chores), await chores.phone.current(), listed) == ([], None, [])
+    await Computer(chores, chores.http["watcher"]).report()   # this pushes too
+    assert await chore_said(chores) == []
+    await is_home(chores, True)
+    await chores.tick(seconds=30)
+    assert await chore_said(chores) == [DISHES]
+    await passes(chores, 60)
+    assert await chore_said(chores) == [DISHES]
+
+
+async def test_one_you_were_told_about_stays_in_the_app(chores):
+    await machine_runs(chores)
+    await chores.tick(minutes=121)
+    assert await chore_said(chores) == [DISHES]
+    await is_home(chores, False)
+    await passes(chores, 60)
+    assert (await chores.phone.current())["text"] == DISHES[0] and await chore_said(chores) == [DISHES]
+
+
+@pytest.mark.parametrize("known", [False, None])
+async def test_what_you_start_somewhere_else_asks_there(chores, known):
+    await is_home(chores, known)
+    await start(chores)
+    await is_home(chores, False)
+    await chores.tick(minutes=10)
+    assert await chore_said(chores) == [STILL]
+
+
+async def test_a_machine_you_start_while_nobody_knows_where_you_are(chores):
+    await is_home(chores, None)
+    await machine_runs(chores)
+    await is_home(chores, False)
+    await chores.tick(minutes=121)
+    assert await chore_said(chores) == [DISHES]
+
+
+async def test_done_somewhere_else_meanwhile(chores):
+    """You complete both in Asana while you're out."""
+    await machine_runs(chores)
+    await start(chores)
+    await is_home(chores, False)
+    await passes(chores, 180)
+    for gid in ("1", "9"):
+        chores.asana.tasks[gid]["completed"] = True
+    await chores.sync()
+    await is_home(chores, True)
+    await passes(chores, 60)
+    assert await chore_said(chores) == [] and await chores.phone.current() is None
+
+
+async def test_home_in_quiet_hours(chores):
+    """"Still on it?" only shows then, and the reminder waits for the morning, both as always."""
+    await put(chores, "quiet_hours", {"start": "18:00", "end": "20:00"})
+    await machine_runs(chores)
+    await start(chores)
+    await is_home(chores, False)
+    await passes(chores, 200)   # 20 past 6
+    await is_home(chores, True)
+    await passes(chores, 90)
+    assert await chore_said(chores) == [("Still on Litter?", "silent")]
+    await passes(chores, 20)
+    assert set(await chore_said(chores)) == {DISHES, ("Still on Litter?", "silent")}
+
+
+async def test_when_the_phone_goes_quiet_it_comes_anyway(chores):
+    await put(chores, "quiet_hours", {"start": "05:00", "end": "05:10"})
+    await machine_runs(chores)
+    await start(chores)
+    await is_home(chores, False)
+    await passes(chores, 700)
+    assert await chore_said(chores) == []
+    await passes(chores, 30)
+    assert set(await chore_said(chores)) == {DISHES, STILL}
+
+
+async def test_with_the_assistant_off_meanwhile(chores):
+    """It would have run out long ago. It comes with the first look after you're home."""
+    await start(chores)
+    await is_home(chores, False)
+    chores.clock.advance(minutes=300)
+    await chores.restart()
+    await chores.tick(minutes=1)
+    assert await chore_said(chores) == []
+    await is_home(chores, True)
+    await chores.tick(seconds=30)
+    assert await chore_said(chores) == [STILL]
+
+
+async def test_a_chore_that_waits_does_not_hold_back_the_rest(chores):
+    """You forgot to say it's done. Being out for days isn't being busy with it for days."""
+    await start(chores)
+    await is_home(chores, False)
+    await passes(chores, 60)
+    async with chores.pool.connection() as c:
+        assert await settings.waits_until(c, chores.clock.now) is None
 
 
 # ---------- around it ----------
@@ -379,15 +489,6 @@ async def test_updates_do_not_wait_for_it(world):
     assert await in_the_way() is not None
     await world.tick(minutes=30)
     assert await in_the_way() is None
-
-
-async def test_the_morning_brief_says_it_is_done(world):
-    await laundry(world)
-    engine = world.parts.service.workflows
-    async with world.pool.connection() as c:
-        wf = await engine.open_one(c, "laundry")
-    assert engine.describe(wf, world.clock.now) == "Laundry: Washing, next step at 16:00."
-    assert engine.describe(wf, world.clock.now + timedelta(hours=2)) == "Laundry: Washing, done at 16:00."
 
 
 async def test_a_restart_can_not_make_it_late_when_it_was_due_with_the_assistant_off(world):

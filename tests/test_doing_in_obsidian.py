@@ -15,7 +15,7 @@ from tests.test_new_day import put
 from tests.test_plugin_calls import PluginClient, record
 from tests.test_questions import DAY, UTC, Phone, add_tasks, ids, nudge, rows
 from tests.test_reminders import connect
-from tests.test_sessions import KINDS, Computer, now, ringing
+from tests.test_sessions import KINDS, Computer, now, told
 from tests.test_starting import running, start as start_in_app
 
 STUDY = "Subtasks:\n- [ ] study (30x2)\n- [ ] read (30)"
@@ -290,34 +290,25 @@ async def test_what_was_waiting_on_it_reaches_the_phone(world):
     assert (await world.phone.current())["text"] == "Gym now, or in 1 or 2 hours?"
 
 
-@pytest.mark.parametrize("how", ["doing", "tasks", "notes"])
-async def test_finishing_here_brings_the_next_one(world, how):
-    """What's next reaches the phone, whichever call it was finished with."""
+async def test_finishing_here_brings_nothing_new(world):
+    task = await start(world, "2")
+    await pushed(world)
+    await finish(world, task)
+    assert await pushed(world) == [task["id"]]   # so that the phone takes it down
+    await world.tick(hours=1)
+    assert await pushed(world) == [] and await world.phone.current() is None
+
+
+async def test_in_a_game(world):
+    """It takes the place of the notification, as when you start it in the app."""
     async with world.pool.connection() as c:
         await settings.let_go(c, "out")
-    task = await start(world, "3" if how == "notes" else "2", subtask="study (30x2)" if how == "notes" else None)
-    await pushed(world)
-    if how == "doing":
-        await finish(world, task)
-    elif how == "tasks":
-        await world.plugin.put("2", {"completed": True})
-    else:
-        await world.plugin.put("3", {"notes": STUDY.replace("(30x2)", "(30)")})
-    (id,) = await pushed(world)
-    q = await world.phone.current()
-    assert (q["id"], q["kind"]) == (id, "nudge") and q["text"].startswith("Next: ")
-
-
-async def test_in_a_game_it_is_the_break(world):
-    async with world.pool.connection() as c:
-        await settings.let_go(c, "out")   # then nothing asks about a game either
-    await ringing(world, "120")
+    q = await told(world)
     task = await start(world, "4")
-    session, asked = await now(world)
-    assert (session["state"], asked["id"], asked["text"]) == ("paused", task["id"], "Paused for Water plants")
+    session, showing = await now(world)
+    assert (session["state"], showing["id"], showing["text"]) == ("playing", task["id"], "Doing: Water plants")
     await finish(world, task)
-    session, asked = await now(world)
-    assert (session["state"], asked["kind"]) == ("playing", "how_long")
+    assert (await now(world))[1] is None and (await world.phone.get(q["id"]))["status"] == "replaced"
 
 
 # ---------- what can be started ----------

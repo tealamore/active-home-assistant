@@ -13,7 +13,6 @@ from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_app_calls import complete, listing
 from tests.test_dismiss import dismiss, to_step
-from tests.test_new_day import put
 from tests.test_plugin_calls import PluginClient
 from tests.test_questions import Phone, add_tasks, check_shape, ids, rows
 from tests.test_reminders import NOON, activity, connect, start, texts
@@ -37,7 +36,6 @@ async def world(conn, google):
     async with live_world(conn, add_tasks, start=NOON, firebase=google) as w:
         w.phone, w.sent = Phone(w), google.pushes
         await connect(w, KINDS)
-        await put(w, "nudges", 0)
         yield w
 
 
@@ -175,7 +173,6 @@ async def test_a_load_from_before_the_update(conn):
     assert await db.migrate(conn) == ["032_free_washer.sql"]
     async with live_world(conn, add_tasks, start=NOON, firebase=StubFirebase()) as w:
         w.phone = Phone(w)
-        await put(w, "nudges", 0)
         await with_task(w)
         assert (await start(w))["started"] and len(await activity(w)) == 2
         await w.tick(minutes=1)

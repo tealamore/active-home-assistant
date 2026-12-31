@@ -9,12 +9,12 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from assistant import pick, push, settings
+from assistant import push, settings
 from assistant.config import Config, ConfigError
 from tests.live import live_world
 from tests.stubs import StubFirebase
 from tests.test_integration import ENV
-from tests.test_questions import DAY, UTC, Phone, add_tasks, blocked, labels, nudge, rows
+from tests.test_questions import DAY, UTC, Phone, add_tasks, blocked, labels, nudge, rows, suggest
 
 
 @pytest.fixture(scope="module")
@@ -28,8 +28,6 @@ async def world(conn, firebase_key):
     google.__dict__.update(firebase_key.__dict__, pushes=[], status=200, sign_in_status=200, sign_ins=0, good="")
     async with live_world(conn, add_tasks, firebase=google) as w:
         w.phone, w.google = Phone(w), google
-        async with w.pool.connection() as c:
-            await settings.put(c, "nudges", 0)   # only the questions a test asks (see test_nudge.py)
         yield w
 
 
@@ -237,16 +235,9 @@ async def test_only_the_apps_key(world):
 
 # ---------- pushes ----------
 
-async def ask(world, name="Laundry"):
-    """A nudge the phone hasn't read. Returns its id."""
-    async with world.pool.connection() as c:
-        unit = next(u for u in await pick.due_today(c, world.clock.now, world.parts.service.tz) if u.name == name)
-        return str(await world.parts.service.questions.nudge(c, unit, "Start laundry?", world.clock.now))
-
-
 async def test_a_push_holds_only_a_type_and_an_id(world):
     await connect(world)
-    id = await ask(world)
+    id = await suggest(world)
     await world.tick(seconds=30)
     assert world.google.pushes == [{"token": "phone-1", "data": {"type": "question", "id": id},
                                     "android": {"priority": "HIGH", "ttl": "3600s"}}]
@@ -257,7 +248,7 @@ async def test_a_push_holds_only_a_type_and_an_id(world):
 async def test_no_push_for_what_the_app_already_has(world):
     """It has read it, or got it as the reply to an answer."""
     await connect(world)
-    await ask(world)
+    await suggest(world)
     question = await world.phone.current()
     await world.tick(seconds=30)
     await world.phone.answer(question, "not_this")
@@ -276,7 +267,7 @@ async def test_a_snoozed_nudge_is_pushed_when_it_comes_back(world):
 
 
 async def test_a_phone_that_connects_later_hears_about_it(world):
-    await ask(world)
+    await suggest(world)
     await world.tick(seconds=30)
     assert world.google.pushes == []
     await connect(world)
@@ -288,7 +279,7 @@ async def test_a_phone_that_connects_later_hears_about_it(world):
 @pytest.mark.parametrize("status", [429, 500, 503])
 async def test_google_down_for_a_while(world, status):
     await connect(world)
-    await ask(world)
+    await suggest(world)
     world.google.status = status
     for _ in range(3):
         await world.tick(seconds=30)
@@ -300,7 +291,7 @@ async def test_google_down_for_a_while(world, status):
 @pytest.mark.parametrize("why", ["quiet", "rest"])
 async def test_a_nudge_google_missed_is_not_pushed_once_you_want_quiet(world, why):
     await connect(world)
-    await ask(world)
+    await suggest(world)
     world.google.status = 503
     await world.tick(seconds=30)
     world.google.status = 200
@@ -315,7 +306,7 @@ async def test_a_nudge_google_missed_is_not_pushed_once_you_want_quiet(world, wh
 
 async def test_answered_while_google_was_down(world):
     await connect(world)
-    id = await ask(world)
+    id = await suggest(world)
     world.google.sign_in_status = 503
     await world.tick(seconds=30)
     await world.phone.post(id, "doing")
@@ -328,7 +319,7 @@ async def test_answered_while_google_was_down(world):
 async def test_an_address_that_no_longer_works(world, caplog, status):
     """The app was removed, say. Opening it again connects it, and it hears what it missed."""
     await connect(world)
-    await ask(world)
+    await suggest(world)
     world.google.status = status
     for _ in range(3):
         await world.tick(seconds=30)
@@ -345,7 +336,7 @@ async def test_wrong_firebase_settings(world, caplog, wrong):
     async def pushes():
         return (await world.phone.http.get("/v1/status")).json()["pushes"]
     await connect(world)
-    await ask(world)
+    await suggest(world)
     assert await pushes() == "on"
     setattr(world.google, wrong, 403)
     for minutes in (0.5, 0.5, 60, 60):
@@ -353,7 +344,7 @@ async def test_wrong_firebase_settings(world, caplog, wrong):
     assert await world.asked("notice") == [push.REFUSED] and await pushes() == "refused" and world.google.pushes == []
     assert "phone-1" not in caplog.text and "secret detail" not in caplog.text
     setattr(world.google, wrong, 200)
-    await ask(world)
+    await suggest(world)
     await world.tick(minutes=59)
     assert world.google.pushes == []
     await world.tick(minutes=2)
@@ -361,7 +352,7 @@ async def test_wrong_firebase_settings(world, caplog, wrong):
     assert await world.asked("notice") == [] and await pushes() == "on"
     setattr(world.google, wrong, 403)   # and once more if it breaks again
     world.google.good = "taken back"
-    await ask(world)
+    await suggest(world)
     await world.tick(minutes=1)
     assert await world.asked("notice") == [push.REFUSED]
 
@@ -371,7 +362,7 @@ async def test_refused_until_google_takes_a_push(world):
     async def pushes():
         return (await world.phone.http.get("/v1/status")).json()["pushes"]
     await connect(world)
-    await ask(world)
+    await suggest(world)
     world.google.status = 403
     await world.tick(seconds=30)
     await world.phone.http.get("/v1/questions?status=open")   # the app is opened
@@ -391,7 +382,7 @@ async def test_refused_until_google_takes_a_push(world):
 
 async def test_a_phone_that_is_gone_while_google_refuses(world):
     await connect(world)
-    await ask(world)
+    await suggest(world)
     world.google.status = 403
     await world.tick(seconds=30)
     world.google.status = 404
@@ -400,19 +391,19 @@ async def test_a_phone_that_is_gone_while_google_refuses(world):
     assert await rows(world, "SELECT count(*) FROM phone") == [(0,)]
     world.google.status = 200
     await connect(world, "phone-2")
-    await ask(world)
+    await suggest(world)
     await world.tick(seconds=30)
     assert [p["data"]["type"] for p in world.google.pushes] == ["check", "question"]
 
 
 async def test_firebase_settings_fixed_and_the_assistant_restarted(world):
     await connect(world)
-    await ask(world)
+    await suggest(world)
     world.google.status = 403
     await world.tick(seconds=30)
     world.google.status = 200
     await world.restart()
-    await ask(world)
+    await suggest(world)
     await world.tick(seconds=30)
     assert len(world.google.pushes) == 1 and await world.asked("notice") == []
 
@@ -422,22 +413,22 @@ async def test_one_sign_in_lasts_an_hour(world):
     google_time = [1_800_000_000.0]
     world.parts.service.pusher.phone.firebase._clock = lambda: google_time[0]
     for _ in range(3):
-        await ask(world)
+        await suggest(world)
         await world.tick(seconds=30)
     assert world.google.sign_ins == 1
     google_time[0] += 3600
-    await ask(world)
+    await suggest(world)
     await world.tick(seconds=30)
     assert world.google.sign_ins == 2
     world.google.good = "taken back"   # Google can end one early
-    await ask(world)
+    await suggest(world)
     await world.tick(seconds=30)
     assert world.google.sign_ins == 3 and len(world.google.pushes) == 5
 
 
 async def test_two_loops_at_once_push_once(world):
     await connect(world)
-    await ask(world)
+    await suggest(world)
     await asyncio.gather(*(world.parts.service.scheduler_once(world.clock.now) for _ in range(4)))
     assert len(world.google.pushes) == 1
 
@@ -488,9 +479,7 @@ async def test_without_firebase_the_app_still_works(conn):
         for minutes, label in ((1, "Eggs"), (2, "Rice")):   # reminders wait in the app until you open it
             await w.phone.http.post("/v1/timers", json={"id": str(uuid4()), "minutes": minutes, "label": label})
         await w.tick(minutes=2)
-        await w.tick(hours=3)
-        await w.rules()   # past 6 PM
-        assert set(await w.asked()) >= {"Timer: Eggs", "Timer: Rice", "5 tasks are left today (205 minutes). 1 has no estimate."}
+        assert set(await w.asked()) >= {"Timer: Eggs", "Timer: Rice"}
 
 
 @pytest.mark.parametrize("answer", [httpx.ConnectError("no route to 142.0.0.1"), httpx.Response(200, text="<html>"),

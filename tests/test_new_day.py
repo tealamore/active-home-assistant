@@ -174,7 +174,7 @@ async def test_after_three_days_off_nothing_moves(world):
     world.clock.now += timedelta(days=3, hours=11)   # Wednesday morning
     await asyncio.gather(world.tick(seconds=0), world.rules(), world.tick(seconds=30))   # everything starts at once
     assert world.asana.writes == []
-    assert await world.asked("brief") == ["Good morning. Nothing is due today."]
+    assert await world.asked() == []
 
 
 @pytest.mark.parametrize("evening,day", [("2026-03-08T05:00:00+00:00", "2026-03-08"), ("2026-11-01T04:00:00+00:00", "2026-11-01")])
@@ -227,7 +227,8 @@ async def test_a_task_due_at_a_time_keeps_it(world):
         (SUN, datetime(2026, 12, 13, 23, 30, tzinfo=timezone.utc))]
 
 
-async def test_more_than_ten_waits_for_you(world):
+async def test_more_than_ten_stay_on_their_date(world):
+    """And nothing asks about them."""
     for n in range(10, 19):
         world.asana.add(str(n), f"Chore {n} (5)", due_on=SAT)
     await world.sync()
@@ -236,6 +237,10 @@ async def test_more_than_ten_waits_for_you(world):
     assert await rows(world, "SELECT too_many FROM new_days WHERE day = %s", SUN) == [(True,)]
     await world.tick(minutes=11)
     assert world.asana.writes == []   # and it doesn't try again by itself
+    for _ in range(30):
+        await world.tick(minutes=30)
+        await world.rules()
+    assert await world.asked() == [] and world.asana.writes == []
 
 
 @pytest.mark.parametrize("theirs,moved", [("2", ["1", "3"]), ("1", ["2", "3"])])
@@ -412,67 +417,6 @@ async def test_a_repeating_task_whose_next_copy_still_has_the_old_ticks(world):
     assert copy["completed"] is False and copy["due_on"] == "2026-12-14"
 
 
-# ---------- undo ----------
-
-async def undo(world, name):
-    ((id,),) = await rows(world, "SELECT id FROM day_changes WHERE name = %s ORDER BY day DESC LIMIT 1", name)
-    return await world.parts.service.new_day.undo(id, world.clock.now)
-
-
-async def test_undoing_a_bump(world):
-    world.asana.tasks["2"].update(due_at="2026-12-12T23:30:00.000Z")
-    await world.sync()
-    await midnight(world)
-    assert await undo(world, "Gym (60)") is None and await undo(world, "Taxes") is None
-    assert world.asana.tasks["2"]["due_at"] == "2026-12-12T23:30:00+00:00" and due(world)["3"] == SAT
-    n = len(world.asana.writes)
-    await undo(world, "Taxes")   # twice
-    assert len(world.asana.writes) == n
-    await midnight(world)   # it stays where you put it back
-    assert due(world)["3"] == SAT and due(world)["2"] == SAT
-    assert await rows(world, "SELECT first_due_on FROM tasks WHERE external_id IN ('2', '3')") == [(None,), (None,)]
-
-
-async def test_undoing_a_bump_after_you_planned_it_again(world):
-    await midnight(world)
-    await world.http["plugin"].put("/asana/tasks/3", json={"data": {"due_on": "2026-12-25"}})
-    n = len(world.asana.writes)
-    assert await undo(world, "Taxes") == "Taxes has another date by now, so it stays there."
-    assert due(world)["3"] == "2026-12-25" and len(world.asana.writes) == n
-    assert await undo(world, "Taxes") is None
-
-
-async def test_undoing_a_finish_is_for_good(world):
-    await pomodoros(world, "part a (30x2)", "part a (30)", "part b (30x2)")
-    await midnight(world)
-    assert await undo(world, "Research (120)") is None
-    assert world.asana.tasks["1"]["completed"] is False
-    await midnight(world)
-    assert world.asana.tasks["1"]["completed"] is False and due(world)["1"] == "2026-12-14"
-
-
-@pytest.mark.parametrize("day", ["2026-12-20", "2026-12-01", None])
-async def test_undoing_a_finish_and_giving_it_another_date(world, day):
-    """It's yours from then on."""
-    await pomodoros(world, "part a (30x2)", "part a (30)", "part b (30x2)")
-    await midnight(world)
-    await undo(world, "Research (120)")
-    world.asana.tasks["1"]["due_on"] = day
-    await midnight(world)
-    assert due(world)["1"] == day
-
-
-async def test_undoing_a_finished_repeating_task_says_so(world):
-    world.asana.add("8", "Practice (30)", "Subtasks:\n- [ ] scales (20)", due_on=SAT, repeats_daily=True)
-    await world.sync()
-    await complete(world, task_gid="8", subtask="scales (20)")
-    await world.tick(seconds=31)
-    await midnight(world)
-    assert await undo(world, "Practice (30)") == (
-        "Asana has already made the next Practice (30). That copy is yours to delete.")
-    assert "80" in due(world)   # left to you
-
-
 # ---------- late since ----------
 
 async def test_moving_it_yourself(world):
@@ -499,7 +443,7 @@ async def test_the_command_shows_what_it_would_do_and_changes_nothing(world):
             "It's off. If it were on, today it would:", "  finish Research (120): 90 of 120 minutes done",
             f"  move Gym (60) from {SAT} to {SUN}", f"  move Taxes from {SAT} to {SUN}"]
         await settings.put(c, "bump_without_asking", 1)
-        assert "ask before moving" in await new_day.command(c, [], now, CHI)
+        assert "wouldn't move any" in await new_day.command(c, [], now, CHI)
         assert "change nothing" in await new_day.command(c, [], now - timedelta(days=9), CHI)
         assert (await new_day.command(c, ["on"], now, CHI)).startswith("On.") and await settings.number(c, "new_day") == 1
         assert (await new_day.command(c, ["off"], now, CHI)).startswith("Off.") and await settings.number(c, "new_day") == 0

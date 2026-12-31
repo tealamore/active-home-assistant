@@ -8,12 +8,12 @@ This writes to Asana by itself, so it's off until you turn it on:
 1. Copy Asana.
 2. Finish each of yesterday's tasks that got two thirds of its own estimate or more.
 3. Copy Asana again, because a repeating task's next copy has just appeared.
-4. Move yesterday's other open tasks to today, unless that's more than 10.
+4. Move yesterday's other open tasks to today, unless that's more than 10: then they all stay on their date.
 
 Older tasks are ignored.
 
-Both are silent. Each change is saved before Asana hears of it, and each part of a day is done
-once. So a restart, a crash or Asana being down halfway only means it carries on later.
+Both are silent. The log has each of them. Each change is saved before Asana hears of it, and each part of a
+day is done once. So a restart, a crash or Asana being down halfway only means it carries on later.
 """
 from __future__ import annotations
 
@@ -21,14 +21,13 @@ import asyncio
 import logging
 import sys
 from datetime import date, datetime, time, timedelta, timezone
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import psycopg
 from psycopg.rows import dict_row
 
 from . import crossed, settings, tasks
 from .asana.client import AsanaError
-from .asana.parse import display_name
 
 log = logging.getLogger(__name__)
 STARTS = time(0, 1)
@@ -129,7 +128,7 @@ class NewDay:
             late = [] if await cur.fetchone() is not None else [
                 t for t in await left_over(conn, day) if mine is None or t["external_id"] in mine]
             if len(late) > await settings.number(conn, "bump_without_asking"):
-                log.info("start of the day: %s tasks would move, so it asks first", len(late))
+                log.info("start of the day: %s tasks would move, so they stay on their date", len(late))
                 await conn.execute("UPDATE new_days SET too_many = true, bumped_at = %s WHERE day = %s", (now, day))
                 return
             for t in late:
@@ -176,61 +175,6 @@ class NewDay:
                         log.warning("start of the day: Asana refused task %s: %s", change["task_gid"], e)
                 await conn.execute("UPDATE day_changes SET state = %s WHERE id = %s", (state, change["id"]))
 
-    # ---------- answers to the morning question ----------
-
-    async def bump_these(self, gids: tuple[str, ...], now: datetime) -> None:
-        """You picked which late tasks to move, so only those do. They're saved first: if Asana is down
-        this raises, so that you hear it isn't done yet, and `run` carries on with them by itself."""
-        day = now.astimezone(self.tz).date()
-        async with self._one_at_a_time:
-            mine = await self._mine()
-            async with self.pool.connection() as conn:
-                for t in await left_over(conn, day):
-                    if t["external_id"] in gids and (mine is None or t["external_id"] in mine):
-                        await self._plan(conn, day, "bumped", t, day)
-                cur = await conn.execute(
-                    "UPDATE new_days SET too_many = false, bumped_at = NULL WHERE day = %s AND EXISTS (SELECT 1"
-                    " FROM day_changes c WHERE c.day = new_days.day AND c.kind = 'bumped' AND c.state = 'planned')"
-                    " RETURNING 1", (day,))
-                if await cur.fetchone() is None:
-                    return   # they're moved already, by you or by the first of two taps
-            if not await self.copy_asana(now):
-                raise AsanaError("couldn't copy Asana", transient=True)
-            await self._carry_out(day, "bumped", now)
-            async with self.pool.connection() as conn:
-                await conn.execute("UPDATE new_days SET bumped_at = %s WHERE day = %s", (now, day))
-
-    async def undo(self, id: UUID, now: datetime) -> str | None:
-        """Take one change back in Asana. Returns something to tell you, if there is anything."""
-        async with self.lock, self.pool.connection() as conn:
-            cur = await conn.execute("SELECT * FROM day_changes WHERE id = %s FOR UPDATE", (id,))
-            change = await cur.fetchone()
-            if change is None or change["state"] != "done":
-                return None
-            gid = change["task_gid"]
-            told = None
-            if change["kind"] == "finished":
-                await self.asana.reopen_task(gid)
-                await conn.execute("UPDATE tasks SET completed_at = NULL WHERE source = 'asana' AND external_id = %s",
-                                   (gid,))
-                cur = await conn.execute("SELECT 1 FROM tasks WHERE source = 'asana' AND name = %s AND external_id <> %s"
-                                         " AND completed_at IS NULL LIMIT 1", (change["name"], gid))
-                if await cur.fetchone() is not None:
-                    told = f"Asana has already made the next {change['name']}. That copy is yours to delete."
-            else:
-                cur = await conn.execute("SELECT due_on FROM tasks WHERE source = 'asana' AND external_id = %s", (gid,))
-                task = await cur.fetchone()
-                if task is not None and task["due_on"] != change["to_on"]:   # you've planned it again since
-                    told = f"{display_name(change['name'])} has another date by now, so it stays there."
-                elif change["from_at"] is None:
-                    await self.asana.set_due_on(gid, change["from_on"].isoformat())
-                else:
-                    await self.asana.set_due_at(gid, change["from_at"].astimezone(timezone.utc).isoformat())
-                if told is None:
-                    await tasks.moved(conn, gid, change["from_on"], change["from_at"], now.astimezone(self.tz).date())
-            await conn.execute("UPDATE day_changes SET state = 'undone' WHERE id = %s", (id,))
-            return told
-
 
 async def command(conn, args: list[str], now: datetime, tz) -> str:
     if args in (["on"], ["off"]):
@@ -249,7 +193,7 @@ async def command(conn, args: list[str], now: datetime, tz) -> str:
     lines += [f"  finish {t['name']}: {t['worked']} of {t['minutes']} minutes done" for t in done]
     lines += [f"  move {t['name']} from {t['due_on']} to {day}" for t in left]
     if len(left) > await settings.number(conn, "bump_without_asking"):
-        lines.append("  (that's many, so it would ask before moving any)")
+        lines.append("  (that's many, so it wouldn't move any)")
     return "\n".join(lines) if done or left else lines[0] + "\n  change nothing: no open task is from yesterday."
 
 

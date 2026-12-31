@@ -1,10 +1,12 @@
-"""The learned nudge engine, in two modes (the `nudge_engine` setting):
+"""The learned suggestions, in two modes (the `nudge_engine` setting):
 
-- 'shadow' (the default): the rules decide every nudge and the models watch.
-- 'bandit': the choice model picks the task for a nudge, I'm free and Something
-  else, and the timing model decides when to nudge. Quiet hours, rest and the
-  other limits in nudge.py stay hard rules.
+- 'shadow' (the default): the rules pick every task and the model watches.
+- 'bandit': the choice model picks the task, for I'm free, Something else and
+  the one notification in a game or video (sessions.py).
 - 'rules': nothing is logged or learned.
+
+There was a second model, for when to nudge. Nothing nudges by itself any more, so
+nothing asks it, and what it still had to learn from stays as it is in the log.
 
 Each suggestion is logged as a decision with its raw context, and its outcome
 becomes a reward:
@@ -21,12 +23,11 @@ the rules.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import numpy as np
 
-from .. import pick, scheduler, settings, tasks
-from ..decide import Decision
+from .. import scheduler, settings, tasks
 from . import priors
 from .context import base_context, unit_context
 from .features import Encoder, build_vocabulary
@@ -38,14 +39,7 @@ ENGINES = ("rules", "shadow", "bandit")
 DEFAULT_ENGINE = "shadow"
 REWARD_WINDOW = timedelta(hours=3)
 SYNC_GRACE = timedelta(minutes=15)   # a completion inside the window may reach us on a later sync
-SLOT = timedelta(minutes=30)
 EVENT = "bandit_reward"
-
-
-def slot_start(now: datetime) -> datetime:
-    """UTC time floored to the 30-minute slot."""
-    utc = now.astimezone(timezone.utc)
-    return utc.replace(minute=utc.minute - utc.minute % 30, second=0, microsecond=0)
 
 
 async def engine(conn) -> str:
@@ -66,15 +60,12 @@ async def vocabulary(conn) -> tuple[str, ...]:
     return build_vocabulary({r["category"]: r["n"] for r in await cur.fetchall()})
 
 
-async def knobs(conn) -> tuple[float, float]:
-    """(interruption_cost, exploration_scale) from settings, clamped to sane ranges."""
-    def number(value, default, low, high):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
-            return default
-        return min(high, max(low, float(value)))
-    cost = number(await settings.get(conn, "interruption_cost", 0.0), 0.0, -1.0, 1.0)
-    scale = number(await settings.get(conn, "exploration_scale", 1.0), 1.0, 0.1, 3.0)
-    return cost, scale
+async def exploration_scale(conn) -> float:
+    """How much it tries things, from settings, clamped to a sane range."""
+    value = await settings.get(conn, "exploration_scale", 1.0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return 1.0
+    return min(3.0, max(0.1, float(value)))
 
 
 class Bandit:
@@ -105,7 +96,7 @@ class Bandit:
         """Thompson-sample the choice model over the rules' pool."""
         async def choose(units, ahead):
             learners = await self.ensure_loaded(conn, now)
-            _, scale = await knobs(conn)
+            scale = await exploration_scale(conn)
             base = await base_context(conn, now, self.tz, self.location)
             day = now.astimezone(self.tz).date()
             raws = [{**base, **unit_context(u, day, ahead, rerolled=kind == "another")} for u in units]
@@ -117,57 +108,7 @@ class Bandit:
                               "mean": float(mean[i])}
         return choose
 
-    async def decide(self, conn, now: datetime, units: list, ahead: bool, extra: dict) -> Decision:
-        """Both choices by the learned models, for decide.decide."""
-        unit, live = await self.chooser(conn, now, "nudge")(pick.first_choice(units), ahead)
-        learners = await self.ensure_loaded(conn, now)
-        cost, scale = await knobs(conn)
-        model = learners["timing"].model
-        x = learners["timing"].encoder.encode(live["raw"])
-        send, sampled, mean = model.should_send(x, self.rng, threshold=cost, scale=scale)
-        p_send = model.send_propensity(x, self.rng, threshold=cost, scale=scale)
-        live["timing"] = {"sampled": sampled, "mean": mean}
-        # Only the chosen one's chance is known: working out all of them would take a draw for each.
-        options = [(u, live["propensity"] if u is unit else 0.0) for u in units]
-        return Decision(send, p_send if send else 1.0 - p_send, unit, options, ahead, live, extra)
-
     # ---------- logging and learning ----------
-
-    async def log_nudge(self, conn, decision: Decision, now: datetime, suggestion_id: int | None) -> None:
-        """Log a decision from decide.decide: a nudge with its suggestion, or a wait without one.
-        Its own savepoint, and errors are only reported: a nudge never fails because of its log."""
-        try:
-            async with conn.transaction():
-                await self._log_nudge(conn, decision, now, suggestion_id)
-        except Exception as e:
-            await self._report("logging a decision", e)
-
-    async def _log_nudge(self, conn, decision: Decision, now: datetime, suggestion_id: int | None) -> None:
-        if await engine(conn) == "rules":
-            return
-        learners = await self.ensure_loaded(conn, now)
-        live, unit = decision.live, decision.unit
-        if live is not None:
-            raw = dict(live["raw"])
-        else:
-            raw = await base_context(conn, now, self.tz, self.location, exclude_suggestion=suggestion_id)
-            raw.update(unit_context(unit, now.astimezone(self.tz).date(), decision.ahead))
-        raw.update(decision.extra)
-        x = learners["timing"].encoder.encode(raw)
-        common = dict(made_at=now, mode="shadow" if live is None else "live", raw=raw, task_id=unit.task.get("id"),
-                      suggestion_id=suggestion_id)
-        timing = await log_decision(
-            conn, model="timing", action="send" if decision.nudge else "wait", slot_start=slot_start(now),
-            propensity=decision.chance, sampled_score=live["timing"]["sampled"] if live else None,
-            mean_score=live["timing"]["mean"] if live else float(learners["timing"].model.mean() @ x), **common)
-        if timing is not None:
-            await log_options(conn, timing, decision.options)
-        if decision.nudge:
-            await log_decision(
-                conn, model="choice", action=unit.subject_key, propensity=decision.unit_chance,
-                sampled_score=live["sampled"] if live else None,
-                mean_score=live["mean"] if live else float(learners["choice"].model.mean() @ x), **common)
-            await scheduler.schedule(conn, EVENT, now + REWARD_WINDOW + SYNC_GRACE, {"suggestion_id": suggestion_id})
 
     async def _report(self, what: str, exc: Exception) -> None:
         log.warning("learned nudges: %s failed: %s", what, type(exc).__name__)
@@ -177,15 +118,13 @@ class Bandit:
     async def ensure_loaded(self, conn, now: datetime) -> dict[str, Learner]:
         if self.learners is None:
             encoder = Encoder(await vocabulary(conn))
-            learners = {"timing": Learner("timing", encoder, priors.timing),
-                        "choice": Learner("choice", encoder, priors.choice)}
-            for learner in learners.values():
-                await learner.load(conn, now)
-            self.learners = learners
+            learner = Learner("choice", encoder, priors.choice)
+            await learner.load(conn, now)
+            self.learners = {"choice": learner}
         return self.learners
 
     async def log_choice(self, conn, candidate, suggestion_id: int, now: datetime, kind: str) -> None:
-        """Log what was suggested when you said you were free, or asked for something else. Never fails."""
+        """Log what was suggested. Never fails."""
         try:
             async with conn.transaction():
                 await self._record(conn, candidate, suggestion_id, now, kind)
@@ -224,7 +163,7 @@ class Bandit:
 
     async def _resolve(self, conn, suggestion_id: int, outcome: str, now: datetime) -> int:
         cur = await conn.execute(
-            "SELECT id, model FROM bandit_decisions WHERE suggestion_id = %s AND resolved_at IS NULL ORDER BY id",
+            "SELECT id FROM bandit_decisions WHERE suggestion_id = %s AND model = 'choice' AND resolved_at IS NULL ORDER BY id",
             (suggestion_id,))
         open_decisions = await cur.fetchall()
         if not open_decisions:
@@ -232,7 +171,7 @@ class Bandit:
         learners = await self.ensure_loaded(conn, now)
         resolved = 0
         for d in open_decisions:
-            resolved += await learners[d["model"]].resolve(conn, d["id"], outcome, now)
+            resolved += await learners["choice"].resolve(conn, d["id"], outcome, now)
         return resolved
 
     def reward_handler(self):

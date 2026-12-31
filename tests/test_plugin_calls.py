@@ -122,6 +122,11 @@ async def test_a_restart_before_sending_loses_nothing(world):
     assert asana.completed == ["2"]
 
 
+async def test_a_description_can_be_cleared(world):
+    assert (await world.plugin.put("1", {"notes": ""})).status_code == 200
+    assert world.asana.tasks["1"]["notes"] == ""
+
+
 async def test_finishing_a_pomodoro_is_noticed_at_once_and_once(world):
     after = NOTES.replace("(30x2)", "(30)")
     assert (await world.plugin.put("1", {"notes": after})).status_code == 200

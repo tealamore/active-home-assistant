@@ -14,7 +14,7 @@ It updates itself together with the assistant. The code is in
 [`updater/`](../updater/), and it needs only Python and Docker.
 
 It never restarts the assistant within 15 minutes of something that's due, like a
-timer or a game's ring. You can pause updates in the app's settings.
+timer. You can pause updates in the app's settings.
 
 ## Set it up
 

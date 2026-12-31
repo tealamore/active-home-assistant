@@ -115,12 +115,10 @@ async def versions(conn) -> list[dict]:
 
 
 async def in_the_way(conn, now: datetime) -> datetime | None:
-    """When the last of what's coming up is over, if anything is due in the next 15 minutes. That includes
-    a game's ring, also while it rings."""
+    """When the last of what's coming up is over, if anything is due in the next 15 minutes."""
     cur = await conn.execute(
-        "SELECT max(at) AS at FROM (SELECT due_at AS at FROM scheduled_events WHERE status = 'pending' AND kind = ANY(%(kinds)s)"
-        "  AND NOT payload ? %(held)s"   # that one waits until you're home, however long that is
-        " UNION ALL SELECT show_at FROM questions WHERE status = 'open' AND kind = 'time_up') soon WHERE at <= %(soon)s",
+        "SELECT max(due_at) AS at FROM scheduled_events WHERE status = 'pending' AND kind = ANY(%(kinds)s) AND due_at <= %(soon)s"
+        " AND NOT payload ? %(held)s",   # that one waits until you're home, however long that is
         {"kinds": list(IN_THE_WAY), "soon": now + QUIET, "held": scheduler.HELD})
     last = (await cur.fetchone())["at"]
     return last and max(last, now) + timedelta(minutes=1)

@@ -135,12 +135,12 @@ async def store(conn, rows: list[ForecastHour], fetched_at: datetime) -> None:
         await conn.execute("DELETE FROM weather_forecast WHERE hour < %s", (fetched_at - KEEP,))
 
 
-async def coming(conn, now: datetime, start: datetime) -> list[tuple[datetime, str]]:
-    """When rain, snow or a storm begins in the day after `start`, by the hour, or None of it if the forecast
+async def coming(conn, now: datetime) -> list[tuple[datetime, str]]:
+    """When rain, snow or a storm begins in the coming day, by the hour, or none of it if the forecast
     is old. Each row is about the hour that ends at its time. A chance of `rain_percent` counts as rain."""
     cur = await conn.execute(
         "SELECT hour, precip_prob, weather_code FROM weather_forecast"
-        " WHERE hour > %s AND hour <= %s AND fetched_at >= %s ORDER BY hour", (start, start + AHEAD, now - STALE_AFTER))
+        " WHERE hour > %s AND hour <= %s AND fetched_at >= %s ORDER BY hour", (now, now + AHEAD, now - STALE_AFTER))
     likely = await settings.number(conn, "rain_percent")
     found = []
     for r in await cur.fetchall():
