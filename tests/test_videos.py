@@ -87,7 +87,7 @@ async def test_a_new_song_now_and_then_is_not_watching(world, pc):
         await minutes(world, 1, pc)
         pc.play(in_front=False, typing=True)
         await minutes(world, 4, pc)
-    assert await now(world) == (None, None) and pushed(world) == []
+    assert (await now(world))[1] is None and pushed(world) == []
 
 
 async def test_one_click_somewhere_else_changes_nothing(world, pc):
@@ -104,7 +104,7 @@ async def test_paused_does_not_count(world, pc):
     await minutes(world, 20, pc)
     pc.stop()
     await minutes(world, 3, pc)
-    assert await now(world) == (None, None)
+    assert (await now(world))[1] is None
     pc.play(in_front=True)
     pc.touch()
     await minutes(world, 9, pc)
@@ -168,37 +168,60 @@ async def test_a_game_wins_over_a_video(world, pc):
     assert (session["kind"], q["text"]) == ("game", "You've been playing for 30 minutes. Start laundry?")
 
 
-async def test_a_game_after_a_video_gets_its_own_30_minutes(world, pc):
-    pc.play(in_front=True)
-    await minutes(world, 20, pc)
-    video, _ = await now(world)
+async def test_a_game_and_then_a_video_is_one_sitting(world, pc):
+    """It was on the other screen all along, and with a controller nothing is typed. The time in both counts together."""
     pc.play(in_front=False)
     await world.pc.open()
-    await pc.report()
-    assert (await now(world))[0]["id"] == video["id"]   # not in the first 20 seconds: you may only have clicked on it
-    await minutes(world, 29.5, pc)
+    await minutes(world, 20, pc)
+    playing, _ = await now(world)
+    world.pc.game = None
+    await minutes(world, 9.5, pc)
     session, q = await now(world)
-    assert (session["kind"], q) == ("game", None)
+    assert (session["id"], session["kind"], q, pushed(world)) == (playing["id"], "video", None, [])
     await minutes(world, 1, pc)
-    assert (await now(world))[1]["text"].startswith("You've been playing for 30 minutes.")
-    world.pc.game = None
+    assert (await now(world))[1]["text"] == "You've been playing and watching for 30 minutes. Start laundry?"
+    await minutes(world, 120, pc)
+    assert await how_often(world) == 1
+
+
+async def back_and_forth(world, pc, video: float, game: float, times: int) -> None:
     pc.play(in_front=True)
-    await minutes(world, 9, pc)
-    assert (await now(world))[0] is None   # it can still come back
-    await minutes(world, 2, pc)
-    assert (await now(world))[0]["kind"] == "video"
-
-
-async def test_a_video_after_a_game_gets_its_own_30_minutes(world, pc):
-    """It was on the other screen all along, and with a controller nothing is typed. It counts from when you left the game."""
-    pc.play(in_front=False)
-    await world.pc.open()
-    await minutes(world, 20, pc)
+    for _ in range(times):
+        world.pc.game = None
+        await minutes(world, video, pc)
+        await world.pc.open()
+        await minutes(world, game, pc)
     world.pc.game = None
-    await minutes(world, 29, pc)
-    session, q = await now(world)
-    assert (session["kind"], q, pushed(world)) == ("video", None, [])
+
+
+@pytest.mark.parametrize("video, game", [(31, 0.5), (31, 5), (31, 15), (31, 40), (5, 31)])
+async def test_a_look_at_the_other_brings_nothing_more(world, pc, video, game):
+    await back_and_forth(world, pc, video, game, 3)
+    await minutes(world, 31, pc)
+    assert await how_often(world) == 1
+    assert await rows(world, "SELECT count(*) FROM sessions") == [(1,)]
+
+
+async def test_short_ones_add_up(world, pc):
+    """Videos with a minute of a game now and then."""
+    await back_and_forth(world, pc, 14, 1, 1)
+    await minutes(world, 14, pc)
+    assert (await now(world))[1] is None
     await minutes(world, 1.5, pc)
+    assert (await now(world))[1]["text"].startswith("You've been playing and watching for 30 minutes.")
+
+
+async def test_after_a_real_break_from_both_the_next_one_counts(world, pc):
+    await back_and_forth(world, pc, 31, 5, 1)
+    pc.stop()
+    await minutes(world, 11, pc)
+    assert (await now(world))[0] is None
+    pc.play(in_front=True)
+    pc.touch()
+    await minutes(world, 29, pc)
+    assert await how_often(world) == 1
+    await minutes(world, 1.5, pc)
+    assert await how_often(world) == 2
     assert (await now(world))[1]["text"].startswith("You've been watching for 30 minutes.")
 
 

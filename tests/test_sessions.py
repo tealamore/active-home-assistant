@@ -237,7 +237,8 @@ async def test_a_break_of_9_minutes_does_not_count(world):
     await passes(world, 20)
     await world.pc.close()
     await passes(world, 9)
-    assert await now(world) == (None, None)   # you aren't playing
+    session, q = await now(world)
+    assert session is not None and q is None   # the app still hears of it, so that its own timer stays quiet
     await world.pc.open()
     await passes(world, 9)
     assert (await now(world))[1] is None
@@ -269,6 +270,27 @@ async def test_closed_before_30_minutes(world):
     await world.pc.close()
     await passes(world, 60)
     assert await now(world) == (None, None) and pushed(world) == []
+
+
+@pytest.mark.parametrize("away", ["closed", "silent"])
+async def test_the_phone_hears_of_the_game_until_the_sitting_is_over(world, away):
+    """You also tapped "I'm starting to play". The phone asks 30 minutes later, and only tells you itself if there's no game."""
+    await world.pc.open()
+    await passes(world, 28)
+    session, _ = await now(world)
+    if away == "closed":
+        await world.pc.close()
+        await passes(world, 3)
+    else:
+        for _ in range(6):
+            await world.tick(seconds=30)
+    assert await now(world) == (session, None)
+    await world.pc.open()
+    await passes(world, 3)
+    assert await how_often(world) == 1
+    await world.pc.close()
+    await passes(world, 11)
+    assert (await now(world))[0] is None
 
 
 async def test_another_game_is_the_same_sitting(world):
@@ -341,7 +363,7 @@ async def test_only_the_watcher_stops(world, closed):
         await world.pc.report(stopping=True)   # with the game still in front
     for _ in range(9):
         await world.tick(minutes=1)
-    assert await now(world) == (None, None)
+    assert (await now(world))[1] is None
     for _ in range(60):
         await world.tick(minutes=1)
     assert await now(world) == (None, None) and pushed(world) == []
@@ -474,6 +496,7 @@ async def test_a_game_on_either_computer(world, laptop):
     await passes(world, 1, world.pc, laptop)
     assert (await now(world))[1]["kind"] == "nudge"
     await laptop.close(stopping=True)
+    await passes(world, 11)
     assert (await now(world))[0] is None
 
 

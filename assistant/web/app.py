@@ -33,7 +33,7 @@ class App:
         now = request.app.state.now()
         async with request.app.state.pool.connection() as conn:
             await self.questions.settle(conn, now)
-            return {"session": await self.questions.sessions.current(conn, now),
+            return {"session": await self.questions.sessions.current(conn),
                     "question": await self.questions.current(conn, now)}
 
     async def question(self, request: Request):

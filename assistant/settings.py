@@ -38,7 +38,6 @@ NUMBERS = {
     # Games and videos (sessions.py), in minutes unless they say otherwise.
     "play_minutes": 30,                  # in front of you this long, and it tells you, once
     "session_gap_minutes": 10,           # a break shorter than this is still the same session
-    "game_seconds": 20,                  # a game in front for less doesn't end a video
     "video_idle_minutes": 5,             # no typing or clicking this long: you're watching, on any screen
 }
 
