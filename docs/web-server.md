@@ -64,9 +64,10 @@ A video is a session too. You're watching if it has sound and
 - it's the tab you're in, and you're not typing on another computer, or
 - you haven't typed or clicked anywhere for 5 minutes, whichever screen it's on.
 
-With a video on while you type somewhere else, you're working, and that doesn't count. A game wins over a video once
-it's been in front for 20 seconds, and gets its own 30 minutes. A video that you fell asleep with leaves the morning
-alone until you type or click. The times are in [`assistant/settings.py`](../assistant/settings.py).
+With a video on while you type somewhere else, you're working, and that doesn't count. A game wins over a video, and
+the time in both counts together, so going from one to the other brings nothing extra. A video that
+you fell asleep with leaves the morning alone until you type or click. The times are in
+[`assistant/settings.py`](../assistant/settings.py).
 
 The lists of games, programs and sites are the same for every computer. See and
 change them with:
@@ -116,7 +117,7 @@ the assistant hands them out, so no other device has to reach GitHub.
 
 | Call | What happens |
 | --- | --- |
-| `GET /v1/current` | `{"session": session or null, "question": question or null}`: the game or video you're in now, as `{"id", "kind", "started_at", "state": "playing"}`, and the loudest question that's due, then the newest |
+| `GET /v1/current` | `{"session": session or null, "question": question or null}`: the game or video you're in, or left less than 10 minutes ago, as `{"id", "kind", "started_at", "state": "playing"}`, and the loudest question that's due, then the newest |
 | `GET /v1/questions/{id}` | One question, whatever became of it |
 | `POST /v1/questions/{id}/answer` | `{"status", "session", "question"}`, with the next question if there is one |
 | `GET /v1/tasks` | `{"day", "tasks", "others"}`: what's due today, once for each part you can pick, chores that run by themselves first. Never one that's past due. `others` is what's never suggested, but can be completed as a whole: blocked, without an estimate, a heading whose parts are in `tasks`, or pinned. Their `pick` is null, and `blocked` says which are blocked. `adding` is what you added that Asana doesn't have yet, and `refused` what it wouldn't have in the last 30 days, each with its `id`, `name` and `minutes`. `can_start` is false for a blocked task and for a chore whose machine isn't free. `at_home` says whether it's only suggested while you're home. |
@@ -153,7 +154,8 @@ the assistant hands them out, so no other device has to reach GitHub.
   is asked once more 2 hours later.
 - `another` with nothing left to offer is answered with a silent `notice`.
 - An `in_progress` question that takes long is followed by another one, "Still on Litter?", with the
-  extra option `going`. An answer to the first one then counts for that one.
+  extra option `going`. An answer to the first one then counts for that one. If you started it at home, both that and
+  the reminder that something should be done by now wait while you're out, and `expires_at` is null meanwhile.
 - A 400 means the answer can't be given to that question. Drop it.
 - A pushed question is one the app hasn't seen: a reply that carries a question,
   or reading it, takes the place of the push. Each push holds only

@@ -141,7 +141,8 @@ Only these come by themselves:
 - **Laundry and timers**, when they're done, or once you're home if you went out. The laundry reminds you a few times
   if you don't answer, and once more after a day.
 - **Problems**, like Asana not answering for half an hour.
-- **"Still on it?"**, about a chore that you said you're doing. More below.
+- **"Still on it?"**, about a chore that you said you're doing. More below. If you said that it runs by itself, like the
+  dishwasher, it's "Dishes should be done by now." after two hours.
 
 Laundry, timers and problems wait in the app until you've answered them. Nothing else asks for your attention: not a
 deadline, what's left for today, or what you could do next. Those are on your list whenever you open the app.
@@ -170,7 +171,7 @@ and **Stop for now**. That's half the estimate late and at least 5 minutes, so a
 5-minute task and after 90 for an hour. Without an estimate it's after 30 minutes, and it's never
 later than 4 hours. Still going starts the same wait again. If you don't answer, it asks once more
 15 minutes later, and 15 minutes after that it lets go of it. In quiet
-hours or a rest it asks once, without a sound.
+hours or a rest it asks once, without a sound. If you started it at home and went out, it asks once you're back.
 
 **To see why it asked, or why it didn't**, run `docker compose logs --since 3h assistant`. It has
 a line for each question, what you answered and until when that holds the others off, and never
@@ -184,7 +185,8 @@ Finishing something brings nothing new: ask when you want the next one.
 **In a game or a video**, the PC watcher sees what's in front of you. After 30 minutes of it (`play_minutes`) you get one
 ordinary notification with something from today's list to pause for, with **Doing it**, **Something else** and
 **Dismiss**. It doesn't ask how long you'll play, nothing rings, and nothing comes after it, whatever you do with it.
-A break of up to 10 minutes is still the same sitting. After a longer one, the next 30 minutes start.
+Going from a video to a game and back is all one sitting, and so is a break of up to 10 minutes. After a longer one, the
+next 30 minutes start.
 
 - With nothing left on today's list that you can do now, it says so, and that you can take a break whenever you like.
 - In quiet hours, a rest, or while you're doing a chore, hungry, tired or out, it's skipped, and doesn't come later.
@@ -257,10 +259,11 @@ The phone says it again every few hours. If it hasn't for 12 hours, or can't tel
 suggested as if you were home.
 
 **Timers and laundry wait for you.** If you start one at home and go out, it doesn't go off while
-you're out. It does within half a minute of the phone saying that you're home: "Washer's done. It finished at 3:10 PM." The laundry's reminders wait too. A timer you
-set while you're out goes off where you are. The phone can take a few minutes to notice that you left, and until
-then a timer counts as set at home. When nobody knows where you are, everything goes off as usual. If the
-phone says nothing for 12 hours, what waited goes off then, or at the end of quiet hours.
+you're out. It does within half a minute of the phone saying that you're home: "Washer's done. It finished at 3:10 PM."
+The laundry's reminders wait too, and so do "Still on Litter?" and "Dishes should be done by now." What you start while
+you're out goes off where you are. The phone can take a few minutes to notice that you left, and until then a timer
+counts as set at home. When nobody knows where you are, everything goes off as usual. If the phone says nothing for
+12 hours, what waited goes off then, or at the end of quiet hours.
 
 Everything you cross off is recorded in the `crossed_off` table: completed
 tasks, ticked subtasks, each pomodoro taken off a repeated subtask

@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from . import completion, crossed, messages, pick, rules, scheduler, settings, tasks, views, watcher, workflows
+from . import completion, crossed, messages, pick, possible, rules, scheduler, settings, tasks, views, watcher, workflows
 from .chore import NUDGES, Chore
 from .possible import Possible
 from .sessions import Sessions
@@ -36,6 +36,8 @@ ABOUT_A_TASK = [*NUDGES[:1], *NUDGES[2:]]   # these go away once their task is d
 CLOCKS = timedelta(minutes=1)   # your phone's clock and this one can differ
 STILL_ON_TIME = timedelta(minutes=5)
 LOUDNESS = {"normal": 0, "silent": 1}
+# A reminder about what you started at home waits while you're out (%s), unless you've been told already.
+NOT_WAITING = "NOT (from_home AND reminder AND told_at IS NULL AND %s)"
 LABELS = {
     "nudge": {"doing": "Doing it", "snooze": "Snooze", "not_this": "Not this", "another": "Something else"},
     "blocked_by": {"shower": "I want to shower", "hungry": "I'm hungry", "tired": "I'm tired", "other": "Other",
@@ -272,7 +274,15 @@ class Questions(Asker):
         check, lasts = await self._doing_time(conn, chore)
         return await self.ask(conn, "in_progress", chore, text, now, alert="silent", then=then,
                               lasts=lasts, suggestion_id=q["suggestion_id"], id=id, show_at=since, why=why,
-                              check_at=check and since + check, doing_since=began or since)
+                              check_at=check and since + check, doing_since=began or since,
+                              from_home=await self._from_home(conn, q, now))
+
+    async def _out(self, conn, now: datetime) -> bool:
+        return await possible.is_home(conn, now) is False   # not when nobody knows
+
+    async def _from_home(self, conn, q: dict, now: datetime) -> bool:
+        """Whether this was started at home. Then what it brings by itself waits while you're out, like a timer."""
+        return bool(q.get("from_home") or await possible.is_home(conn, now))
 
     async def _doing_time(self, conn, chore: Chore) -> tuple[timedelta | None, timedelta]:
         """How long after you start a chore it asks whether you're still on it, and how long until its note goes
@@ -288,15 +298,17 @@ class Questions(Asker):
         return check, check + 2 * await self._time(conn, "ask_again_minutes")
 
     async def over_time(self, conn, now: datetime) -> bool:
-        """Whether it's time to ask if you're still on something."""
-        cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND check_at <= %s", (now,))
+        """Whether it's time to ask if you're still on something. What you started at home waits while you're out."""
+        cur = await conn.execute("SELECT 1 FROM questions WHERE status = 'open' AND check_at <= %s AND NOT (from_home AND %s)",
+                                 (now, await self._out(conn, now)))
         return await cur.fetchone() is not None
 
     async def still_on_it(self, conn, now: datetime) -> None:
         """Ask about what's taking long, and once more if you don't answer. In quiet hours or a rest it only
         shows, without a sound, and isn't asked again."""
         async with self.alone(conn):
-            cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND check_at <= %s", (now,))
+            cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND check_at <= %s"
+                                     " AND NOT (from_home AND %s)", (now, await self._out(conn, now)))
             for q in await cur.fetchall():
                 if not await self.still_open(conn, _chore(q)):
                     continue   # `settle` closes it
@@ -306,7 +318,7 @@ class Questions(Asker):
                 await self.ask(conn, "in_progress", _chore(q), f"Still on {q['name']}?", now,
                                alert="silent" if quiet else "normal", then=_chore(q, "then_"),
                                show_at=since, lasts=wait if last else 2 * wait, check_at=None if last else since + wait,
-                               checks=q["checks"] + 1, doing_since=q["doing_since"],
+                               checks=q["checks"] + 1, doing_since=q["doing_since"], from_home=q["from_home"],
                                suggestion_id=q["suggestion_id"], why="it's taking longer than its estimate")
 
     async def _time(self, conn, key: str) -> timedelta:
@@ -316,9 +328,11 @@ class Questions(Asker):
 
     async def _due(self, conn, now: datetime, untold: bool = False, nudges: bool = True) -> dict | None:
         """What to show now: the loudest question that's due, then the newest."""
-        cur = await conn.execute("SELECT * FROM questions WHERE status = 'open' AND show_at <= %s"
-                                 " AND (told_at IS NULL OR NOT %s) AND (kind <> 'nudge' OR %s)", (now, untold, nudges))
-        return min(await cur.fetchall(), key=lambda q: (LOUDNESS[q["alert"]], -q["show_at"].timestamp()), default=None)
+        cur = await conn.execute(
+            "SELECT * FROM questions WHERE status = 'open' AND show_at <= %s AND (told_at IS NULL OR NOT %s)"
+            " AND (kind <> 'nudge' OR %s) AND " + NOT_WAITING,
+            (now, untold, nudges, await self._out(conn, now)))
+        return min(await cur.fetchall(), key=lambda q: (LOUDNESS.get(q["alert"], 0), -q["show_at"].timestamp()), default=None)
 
     async def current(self, conn, now: datetime) -> dict | None:
         q = await self._due(conn, now)
@@ -342,8 +356,8 @@ class Questions(Asker):
 
     async def listing(self, conn, now: datetime, recent: bool) -> list[dict]:
         """The open ones that are due, or the last 50 whatever became of them, newest first."""
-        cur = await conn.execute("SELECT * FROM questions WHERE show_at <= %s AND (%s OR status = 'open')"
-                                 " ORDER BY show_at DESC, created_at DESC LIMIT 50", (now, recent))
+        cur = await conn.execute(f"SELECT * FROM questions WHERE show_at <= %s AND (%s OR status = 'open') AND {NOT_WAITING}"
+                                 " ORDER BY show_at DESC, created_at DESC LIMIT 50", (now, recent, await self._out(conn, now)))
         return [await self.view(conn, q, now) for q in await cur.fetchall()]
 
     async def view(self, conn, q: dict, now: datetime) -> dict:
@@ -407,7 +421,7 @@ class Questions(Asker):
                 accepted = a.option == "completed" and q["gid"] is not None and await self._complete(conn, q, a, at, now)
             # Reading it here would count as your phone having it.
             following = await self.get(conn, next_id, now) if next_id and a.via == "app" else None
-            reply = {"status": "accepted" if accepted else "ignored", "session": await self.sessions.current(conn, now),
+            reply = {"status": "accepted" if accepted else "ignored", "session": await self.sessions.current(conn),
                      "question": following}
             await conn.execute(
                 "INSERT INTO answers (id, question_id, option, gid, name, answered_at, received_at, accepted, reply)"
@@ -596,7 +610,7 @@ class Questions(Asker):
             else:
                 await crossed.record_step(conn, q["gid"], f"{q['name']}: started", now)
                 await self.ask(conn, "in_progress", _chore(q), f"{q['name']} should be done by now.", now, show_at=until,
-                               reminder=True)
+                               reminder=True, from_home=await self._from_home(conn, q, now))
 
     async def _on_workflow(self, conn, q, a, at, now, named) -> UUID | None:
         """The step's own timers count from when you tapped."""
@@ -633,6 +647,9 @@ class Questions(Asker):
         run any number of times."""
         async with self.alone(conn):
             await self.sessions.check(conn, now)
+            if await self._out(conn, now):   # `still_on_it` waits until you're home, so this doesn't run out before
+                await conn.execute("UPDATE questions SET expires_at = NULL WHERE status = 'open' AND from_home"
+                                   " AND check_at <= %s", (now,))
             cur = await conn.execute(
                 "UPDATE questions SET status = 'expired' WHERE status = 'open' AND expires_at <= %s RETURNING *", (now,))
             for q in await cur.fetchall():

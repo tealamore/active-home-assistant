@@ -562,6 +562,17 @@ async def test_the_reminder_for_a_running_chore_waits_for_morning(world):
     assert (await world.phone.current())["text"] == "Bread machine should be done by now."
 
 
+async def test_one_that_an_earlier_version_left_ringing(world):
+    """After going back to that version and forward again. It's shown like any other."""
+    world.asana.add("9", "Bread machine (10)", due_on=DAY)
+    await world.sync()
+    q = await nudge(world, "Bread machine")
+    async with world.pool.connection() as c:
+        await c.execute("UPDATE questions SET alert = 'ring' WHERE id = %s", (q["id"],))
+    r = await world.phone.http.get("/v1/current")
+    assert r.status_code == 200 and r.json()["question"]["id"] == q["id"]
+
+
 async def test_the_reminder_for_a_running_chore_outlasts_another_chore(world):
     """You start another chore while it shows. It's still there after that."""
     world.asana.add("9", "Bread machine (10)", due_on=DAY)
